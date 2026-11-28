@@ -58,10 +58,12 @@ class TaskPrerequisiteMissing(TaskUnavailable):
     """A known, deterministic nonsecret prerequisite failed before dispatch."""
 
     def __init__(self, reason: str) -> None:
-        if reason != "notifications_required":
+        if reason not in {"notifications_required", "protected_transport_unavailable"}:
             raise ValueError("Unknown task prerequisite")
         self.reason = reason
-        super().__init__("Configure Telegram or Discord notifications before starting this alert")
+        super().__init__("Configure Telegram or Discord notifications before starting this alert"
+                         if reason == "notifications_required" else
+                         "This operation is not supported by the protected cookie worker")
 
 
 class TaskConflict(RuntimeError):
@@ -529,7 +531,7 @@ class TaskController:
                     )
                 if is_production:
                     self._recovery_store.reject_production(account, request_id)
-                if exc.reason == "notifications_required":
+                if exc.reason in {"notifications_required", "protected_transport_unavailable"}:
                     raise TaskPrerequisiteMissing(exc.reason) from exc
                 raise TaskRejected(exc.reason) from exc
             except BaseException:

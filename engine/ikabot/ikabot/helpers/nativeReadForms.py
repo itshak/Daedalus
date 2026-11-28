@@ -9,12 +9,12 @@ from urllib.parse import parse_qsl
 from ikabot.config import actionRequest
 
 PARAM_VIEWS = frozenset({
-    "barracks", "shipyard", "temple", "tavern", "buildingSpeedup", "workshop",
+    "barracks", "shipyard", "temple", "tavern", "townHall", "buildingSpeedup", "workshop",
     "militaryAdvisor", "cityMilitary", "buildingGround", "deployment", "branchOffice", "branchOfficeOwnOffers",
 })
 URL_VIEWS = frozenset("view=" + view for view in (
     "saveCityBuildingsPositions", "researchAdvisor", "academy", "temple",
-    "branchOffice", "finances", "resource", "tradegood", "takeOffer",
+    "branchOffice", "finances", "resource", "tradegood", "takeOffer", "buildingDetail", "noViewChange",
 ))
 
 
@@ -28,12 +28,12 @@ def _position(value):
 
 def validate_params(params, *, noIndex=False):
     view = params.get("view")
-    if view == "tavern":
+    if view in ("tavern", "townHall"):
         if (noIndex or set(params) != {"view", "cityId", "position", "backgroundView", "currentCityId", "ajax"}
                 or not _id(params["cityId"]) or str(params["cityId"]) != str(params["currentCityId"])
                 or not _position(params["position"]) or params["backgroundView"] != "city"
                 or str(params["ajax"]) != "1"):
-            raise ValueError("Unsupported cookie-only tavern view")
+            raise ValueError("Unsupported cookie-only tavern or town hall view")
         return
     if view == "cityMilitary":
         if (noIndex or set(params) != {"view", "activeTab", "cityId", "currentTab",
@@ -118,6 +118,20 @@ def validate_url(url, *, noIndex=False):
                 or ("cityId" in query and not _id(query["cityId"]))):
             raise ValueError("Unsupported island read URL")
         return
+    if view in ("buildingDetail", "noViewChange"):
+        base = {"view", "backgroundView", "currentCityId", "templateView", "actionRequest", "ajax"}
+        if (noIndex or not _id(query.get("currentCityId")) or query.get("backgroundView") != "city"):
+            raise ValueError("Unsupported construction reference view")
+        if view == "buildingDetail":
+            if (set(query) != base | {"buildingId", "helpId"}
+                    or not re.fullmatch(r"[0-9]{1,6}", query["buildingId"])
+                    or not _id(query["helpId"])
+                    or query["templateView"] not in ("ikipedia", "buildingDetail")):
+                raise ValueError("Unsupported building reference view")
+        elif (set(query) != base | {"researchType"} or query["researchType"] != "economy"
+              or query["templateView"] != "researchAdvisor"):
+            raise ValueError("Unsupported construction research view")
+        return
     fields = {"view", "cityId", "backgroundView", "currentCityId", "actionRequest", "ajax"}
     if view in ("academy", "temple", "branchOffice"):
         fields.add("position")
@@ -153,3 +167,10 @@ def validate_url(url, *, noIndex=False):
             or not re.fullmatch(r"[0-9]{1,6}", query["type"])
             or query["resource"] not in ("resource", "1", "2", "3", "4")):
         raise ValueError("Unsupported market offer view")
+
+
+def world_area_read(url):
+    return isinstance(url, str) and re.fullmatch(
+        r"action=WorldMap&function=getJSONArea&x_min=(?:0&x_max=50|50&x_max=100)"
+        r"&y_min=(?:0&y_max=50|50&y_max=100)", url,
+    ) is not None

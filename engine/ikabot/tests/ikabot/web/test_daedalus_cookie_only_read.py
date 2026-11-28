@@ -443,3 +443,136 @@ def test_original_tavern_read_has_no_extra_token():
     with patch.object(Session, "_Session__checkCookie", side_effect=AssertionError("legacy login")):
         TavernManager(session)._get_tavern_data({"id": "123"}, {"position": 4})
     http.post.assert_called_once_with(session.urlBase, data={}, params={"view": "tavern", "cityId": "123", "position": 4, "backgroundView": "city", "currentCityId": "123", "ajax": "1"}, verify=True, timeout=12, allow_redirects=False)
+
+
+def test_reviewed_station_uses_original_upstream_form_including_empty_unit_slots():
+    from unittest.mock import Mock
+    from ikabot.config import actionRequest
+    from ikabot.function.stationArmy import sendArmy
+
+    http = FakeHTTP(text='<span id="avatarName">ExamplePlayer</span> currentCityId: 123, actionRequest: "abcdefgh1234"')
+    session = session_with_existing_cookie(http)
+    session.username = "ExamplePlayer"
+    http.post = Mock(return_value=SimpleNamespace(
+        url=session.urlBase, status_code=200, text="[]", content=b"[]", history=[]))
+    for ground in (True, False):
+        mode = "army" if ground else "fleet"
+        cargo = {f"cargo_{mode}_301": 5, f"cargo_{mode}_301_upkeep": 3,
+                 f"cargo_{mode}_302": 0, f"cargo_{mode}_302_upkeep": 0}
+        reference = Mock()
+        args = ({"id": "123"}, {"id": "456", "islandId": "4"}, ground, cargo)
+        sendArmy(reference, *args)
+        original = reference.post.call_args.kwargs["params"]
+        with patch.object(Session, "_Session__checkCookie", side_effect=AssertionError("legacy login")):
+            sendArmy(session, *args, reviewed=True)
+            expected = dict(original, actionRequest="abcdefgh1234")
+            http.post.assert_called_with(session.urlBase, data={}, params=expected,
+                                         verify=True, timeout=12, allow_redirects=False)
+            before = http.post.call_count
+            for forged in (dict(original, destinationCityId="123"),
+                           dict(original, cargo_forged=1), dict(original, deploymentType="other"),
+                           dict(original, **{f"cargo_{mode}_301": -1})):
+                with pytest.raises(ValueError):
+                    session.post(params=forged, retry_on_failure=False)
+            assert http.post.call_count == before
+            assert original["actionRequest"] == actionRequest
+    assert http.post.call_count == 2
+
+
+def test_reviewed_empty_market_listing_reuses_upstream_form_and_readback():
+    from unittest.mock import Mock
+    from ikabot.function import sellResources, nativeMarket
+    from ikabot.config import actionRequest
+
+    http = FakeHTTP(text='<span id="avatarName">ExamplePlayer</span> currentCityId: 123, actionRequest: "abcdefgh1234"')
+    session = session_with_existing_cookie(http)
+    session.username = "ExamplePlayer"
+    session.setStatus = Mock()
+    http.post = Mock(return_value=SimpleNamespace(
+        url=session.urlBase, status_code=200, text="[]", content=b"[]", history=[]))
+    city = {"id": "123", "pos": 4, "availableResources": [1000]*5}
+    original = {"cityId":"123", "position":4, "action":"CityScreen", "function":"updateOffers",
+                "resourceTradeType":"444", "resource":"0", "resourcePrice":"10",
+                "tradegood1TradeType":"444", "tradegood1":"0", "tradegood1Price":"11",
+                "tradegood2TradeType":"444", "tradegood2":300, "tradegood2Price":9,
+                "tradegood3TradeType":"444", "tradegood3":"0", "tradegood3Price":"17",
+                "tradegood4TradeType":"444", "tradegood4":"0", "tradegood4Price":"5",
+                "backgroundView":"city", "currentCityId":"123", "templateView":"branchOfficeOwnOffers",
+                "currentTab":"tab_branchOfficeOwnOffers", "actionRequest":actionRequest, "ajax":"1"}
+    with (patch.object(nativeMarket, "market_snapshot", return_value={
+              "currently_on_sale":0, "sell_market_capacity":1000, "city":city, "price_min":3, "price_max":20}),
+          patch.object(sellResources, "getMarketInfo", return_value="fixture"),
+          patch("ikabot.helpers.market.onSellInMarket", return_value=[0]*5),
+          patch.object(sellResources, "onSellInMarket", side_effect=[[0]*5]*4+[[0,0,300,0,0]]),
+          patch.object(sellResources, "storageCapacityOfMarket", return_value=1000),
+          patch.object(Session, "_Session__checkCookie", side_effect=AssertionError("legacy login"))):
+        sellResources.do_it2(session, 300, 9, 2, 1000, city, reviewed=True)
+    http.post.assert_called_once_with(session.urlBase, data={}, params=dict(original, actionRequest="abcdefgh1234"),
+                                     verify=True, timeout=12, allow_redirects=False)
+    session.setStatus.assert_called_with("Reviewed market listing observed")
+    for forged in (dict(original, resource=5), dict(original, tradegood2TradeType="333"),
+                   dict(original, tradegood2Price=0)):
+        with pytest.raises(ValueError):
+            session.post(params=forged, retry_on_failure=False)
+    assert http.post.call_count == 1
+
+
+@pytest.mark.parametrize("url", [
+    "view=buildingDetail&buildingId=0&helpId=1&backgroundView=city&currentCityId=123&templateView=ikipedia&actionRequest=REQUESTID&ajax=1",
+    "view=buildingDetail&buildingId=7&helpId=1&backgroundView=city&currentCityId=123&templateView=buildingDetail&actionRequest=REQUESTID&ajax=1",
+    "view=noViewChange&researchType=economy&backgroundView=city&currentCityId=123&templateView=researchAdvisor&actionRequest=REQUESTID&ajax=1",
+    "action=WorldMap&function=getJSONArea&x_min=0&x_max=50&y_min=50&y_max=100",
+    "view=city&cityId=123",
+])
+def test_supported_reference_reads_never_enter_legacy_transport(url):
+    from unittest.mock import Mock
+    http = FakeHTTP(text='<span id="avatarName">ExamplePlayer</span> actionRequest: "abcdefgh1234"')
+    session = session_with_existing_cookie(http)
+    session.username = "ExamplePlayer"
+    http.post = Mock(return_value=SimpleNamespace(
+        url=session.urlBase, status_code=200, text="[]", content=b"[]", history=[]))
+    with patch.object(Session, "_Session__checkCookie", side_effect=AssertionError("legacy login")):
+        assert session.post(url) == "[]"
+        with pytest.raises((ValueError, RuntimeError)):
+            session.post(url+"&action=unexpected")
+    http.post.assert_called_once_with(session.urlBase + url.replace("REQUESTID", "abcdefgh1234"),
+                                     data={}, params={}, verify=True, timeout=12, allow_redirects=False)
+
+
+def test_unreviewed_post_cannot_reach_legacy_login_or_network():
+    from unittest.mock import Mock
+    http = FakeHTTP()
+    session = session_with_existing_cookie(http)
+    http.post = Mock()
+    with patch.object(Session, "_Session__checkCookie", side_effect=AssertionError("legacy login")):
+        for kwargs in ({"params":{"action":"Options","function":"activateVacationMode"}},
+                       {"url":"action=CollectDailyTasksFavor&taskId=28"},
+                       {"params":{"action":"Premium","function":"buildingSpeedup"}},
+                       {"url":"view=unknown"}, {"payloadPost":{"action":"unexpected"}}):
+            with pytest.raises(RuntimeError, match="no request submitted"):
+                session.post(**kwargs)
+    assert not http.calls
+    http.post.assert_not_called()
+
+
+def test_cookie_get_rejects_mutation_and_refreshes_only_read_token():
+    from ikabot.config import actionRequest
+    http = FakeHTTP(text='<span id="avatarName">ExamplePlayer</span> actionRequest: "abcdefgh1234"')
+    session = session_with_existing_cookie(http)
+    session.username = "ExamplePlayer"
+    with patch.object(Session, "_Session__checkCookie", side_effect=AssertionError("legacy login")):
+        for kwargs in ({"url":"action=CityScreen&function=updateOffers"},
+                       {"params":{"view":"city","action":"Options"}},
+                       {"url":"%61ction=Options"}):
+            with pytest.raises(ValueError, match="audited"):
+                session.get(**kwargs)
+        assert http.calls == []
+        session.get("view=shrineOfOlympus&actionRequest=" + actionRequest + "&ajax=1")
+        assert len(http.calls) == 2
+        assert "actionRequest=abcdefgh1234" in http.calls[-1][0]
+        source = {"view":"academy","actionRequest":actionRequest}
+        session.get(params=source)
+        assert http.calls[-1][1]["params"]["actionRequest"] == "abcdefgh1234"
+        assert source["actionRequest"] == actionRequest
+        with pytest.raises(ValueError, match="Duplicate"):
+            session.get("view=city&actionRequest="+actionRequest,params=source)

@@ -24,7 +24,7 @@ export async function POST(request:NextRequest){
     // success or retain a session for an uninvited or disabled operator.
     let role: string|null = null;
     try { role = await operatorRole(supabase, data.user.id); } catch { /* fail closed */ }
-    if(!role){ await supabase.auth.signOut({scope:"local"}); return denied(); }
+    if(data.user.is_anonymous===true||!role){ await supabase.auth.signOut({scope:"local"}); return denied(); }
     // Never return Supabase access/refresh tokens to JavaScript. Operator
     // membership is checked on every privileged request by authorizedOperator.
     return NextResponse.json({signedIn:true},{headers});

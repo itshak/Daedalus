@@ -164,6 +164,9 @@ def waitForConstruction(session, city_id, final_lvl, construction_queue=None):
     -------
     city : dict
     """
+    # Free-speedup activation has no protected response adapter. Preserve
+    # the upstream normal wait branch for verified cookie-only workers.
+    allow_speedup = CONSTRUCTION_FREE_SPEEDUP and getattr(session, "_daedalus_cookies_only", False) is not True
     while True:
 
         html = session.get(city_url + city_id)
@@ -192,7 +195,7 @@ def waitForConstruction(session, city_id, final_lvl, construction_queue=None):
         )
         session.setStatus(status)
 
-        if CONSTRUCTION_FREE_SPEEDUP and 0 < seconds_to_wait <= 300:
+        if allow_speedup and 0 < seconds_to_wait <= 300:
             if tryFreeBuildingSpeedup(session, city_id, construction_building):
                 session.setStatus(status + " , free speedup sent")
                 msg = "{}: Finished {} for 0 Ambrosia".format(
@@ -211,7 +214,7 @@ def waitForConstruction(session, city_id, final_lvl, construction_queue=None):
             construction_building["level"] + 1,
         )
         sendToBotDebug(session, msg, debugON_constructionList)
-        if CONSTRUCTION_FREE_SPEEDUP:
+        if allow_speedup:
             wait(max(5, seconds_to_wait - 300))
         else:
             wait(max(5, seconds_to_wait + 10))

@@ -44,3 +44,11 @@ On 2026-11-28 the owner explicitly deferred personal/live acceptance and authori
 - [ ] O1/O5: Verify the new app-wide master authorization, legacy item migration, ten-account sign-in without repeated per-account prompts after migration, quit/relaunch and upgrade consent, and denial behavior on physical macOS. Legacy ACLs and ad-hoc code identity may still require OS approval; no authorization bypass. Track in [#124](https://github.com/itshak/Daedalus/issues/124).
 
 Use #60 for baseline field tests and #124 for incremental v0.1.1 and Keychain acceptance. #98 is a distinct explicitly deferred proxy feature, not a completed acceptance test.
+
+
+Provider settings readback (2026-11-28): the owner disabled public signup.
+Live Auth settings verified HTTP 200, disable_signup=true, anonymous sign-ins
+disabled, and email confirmation required. Issue #129 is closed. No change
+to existing users or memberships was performed. Leaked-password protection
+is unavailable on the current Free plan; no paid upgrade has been authorized.
+Actual authenticated operator acceptance remains deferred.

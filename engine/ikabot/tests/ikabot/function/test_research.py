@@ -84,3 +84,15 @@ class TestResearchTask(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_protected_experiment_rejected_before_any_game_request():
+    import pytest
+    from unittest.mock import Mock
+    from ikabot.function.research import prepare_research
+
+    session = Mock()
+    session._daedalus_cookies_only = True
+    with pytest.raises(ValueError, match="cannot yet be verified"):
+        prepare_research(session, cities_ids=["42"], qty=1)
+    assert not session.mock_calls

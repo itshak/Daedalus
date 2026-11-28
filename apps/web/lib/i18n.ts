@@ -565,6 +565,7 @@ export const RU: Readonly<Record<string, string>> = {
   "I approve starting this automation": "Подтверждаю запуск автоматизации",
   "Start automation": "Запустить автоматизацию",
   "At least two authenticated cities are required.": "Необходимы как минимум два подтверждённых города.",
+  "This operation is unavailable on protected cookie workers.": "Операция недоступна для защищённого сеанса.",
   "Task prerequisites are not ready. Check the account and notifications.": "Условия запуска не выполнены. Проверьте аккаунт и уведомления.",
   "Complete the required settings before review.": "Заполните обязательные настройки перед проверкой.",
   "The engine checks current game data again at launch. Capacity and travel estimates are not yet available here.": "При запуске движок повторно проверяет игровые данные. Вместимость и время в пути пока недоступны.",

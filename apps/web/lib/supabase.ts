@@ -32,6 +32,7 @@ export async function authorizedOperator() {
   if (!supabase) return { state: "not-configured" as const };
   const { data: { user }, error } = await supabase.auth.getUser();
   if (error || !user) return { state: "unauthenticated" as const };
+  if (user.is_anonymous === true) return { state: "forbidden" as const };
   const role = await operatorRole(supabase, user.id);
   if (!role) return { state: "forbidden" as const };
   return { state: "authorized" as const, user, role };

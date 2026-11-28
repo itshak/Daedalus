@@ -244,7 +244,7 @@ class DaedalusClient:
         data = self._read(f"accounts/{account_id}/tasks/preflight?task={quote(task)}")
         if (data.get("account_id") != account_id or data.get("task") != task
                 or type(data.get("ready")) is not bool
-                or data.get("reason") not in {"none", "notifications_required"}
+                or data.get("reason") not in {"none", "notifications_required", "protected_transport_unavailable"}
                 or type(data.get("unresolved_request")) is not bool):
             raise APIConnectionError("Backend returned invalid prerequisite status")
         return data

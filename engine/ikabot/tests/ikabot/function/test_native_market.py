@@ -131,3 +131,12 @@ class TestLiveMarket(unittest.TestCase):
                         dict(BUY, resource="4", tipo="sulfur")
                     ], 300,
                 )
+
+
+def test_protected_sell_to_buyers_requires_an_observable_receipt():
+    session = Mock()
+    session._daedalus_cookies_only = True
+    with patch.object(market, "market_snapshot", side_effect=AssertionError("unverified write")):
+        with __import__("pytest").raises(ValueError, match="Only reviewed"):
+            market.prepare_sellResources(session, "sell_to_offers", amount_to_sell=1,
+                                         offers=[SELL], resource_type=0, city_to_buy_from=CITY)
