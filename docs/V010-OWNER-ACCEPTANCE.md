@@ -46,11 +46,9 @@ On 2026-11-28 the owner explicitly deferred personal/live acceptance and authori
 Use #60 for baseline field tests and #124 for incremental v0.1.1 and Keychain acceptance. #98 is a distinct explicitly deferred proxy feature, not a completed acceptance test.
 
 
-Provider settings readback (2026-11-28): public signup is still enabled,
-anonymous sign-ins are disabled. Disable **Allow new users to sign up**
-in the Daedalus project's Supabase Auth sign-in settings before approving
-invite-only production access. Existing invited accounts and memberships
-must be preserved. The app already denies accounts without an active
-membership; provider enrollment is a separate gate. Leaked password
-protection is unavailable on the current Free plan; no paid upgrade has been
-authorized. See E2 for engineering evidence.
+Provider settings readback (2026-11-28): the owner disabled public signup.
+Live Auth settings verified HTTP 200, disable_signup=true, anonymous sign-ins
+disabled, and email confirmation required. Issue #129 is closed. No change
+to existing users or memberships was performed. Leaked-password protection
+is unavailable on the current Free plan; no paid upgrade has been authorized.
+Actual authenticated operator acceptance remains deferred.
