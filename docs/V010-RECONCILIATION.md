@@ -27,6 +27,11 @@ Reviewed against main `69d7552` (PR #110), 2026-11-26. This is a consolidation, 
 
 The parity source also contains `original-tasks.md` and `prior-checklist.md`. The original registry/option/API/adapter/transport/operation scopes and cross-platform contract criteria are retained in E1; auth/security/provider boundaries in E2; per-family integration and synthetic tests in E3; replay/recovery in E4; visual/accessibility in E5 and O5; CI/packaging/rollout/documentation in E6 and O6; all owner/live criteria in O1–O6. Previously checked follow-up slices stay checked in history. No original criterion is dropped or represented as fully accepted.
 
+- 2026-11-28-add-production-workforce-management: [deferred acceptance record](../openspec/changes/archive/2026-11-28-add-production-workforce-management/consolidation-record.md), issue #124.
+- 2026-11-28-fix-native-worker-recovery: [deferred acceptance record](../openspec/changes/archive/2026-11-28-fix-native-worker-recovery/consolidation-record.md), issue #124.
+- 2026-11-28-restore-warehouse-fill-tasks: [deferred acceptance record](../openspec/changes/archive/2026-11-28-restore-warehouse-fill-tasks/consolidation-record.md), issue #124.
+- 2026-11-28-unify-macos-keychain: [deferred acceptance record](../openspec/changes/archive/2026-11-28-unify-macos-keychain/consolidation-record.md), issue #124.
+
 ## Canonical delta disposition
 
 | Source | Capability | Requirement | Result |
@@ -80,18 +85,13 @@ The parity source also contains `original-tasks.md` and `prior-checklist.md`. Th
 | redesign-macos-desktop-experience | desktop-client | First-class all-account and selected-account workflows | Reconciled into canonical spec; not proof of implementation. |
 | redesign-macos-desktop-experience | desktop-client | Automatic headless Gameforge authentication with human CAPTCHA only | Superseded by canonical Observable headless Gameforge authentication with visible failure recovery (PR #85). |
 | verify-and-release-cross-platform-parity | controller-api | Exact revision release verification | Reconciled into canonical spec; not proof of implementation. |
-
-- 2026-11-28-add-production-workforce-management: [deferred acceptance record](../openspec/changes/archive/2026-11-28-add-production-workforce-management/consolidation-record.md), issue #124.
 | add-production-workforce-management | web-control-center | Scoped production management | Implemented; owner acceptance deferred to issue #124. |
 | add-production-workforce-management | engine-integration | Reuse reviewed upstream worker assignments | Implemented; owner acceptance deferred to issue #124. |
 | add-production-workforce-management | desktop-client | Native production management | Implemented; owner acceptance deferred to issue #124. |
 | add-production-workforce-management | automation-controller | Resource-priority workforce allocation | Implemented; owner acceptance deferred to issue #124. |
-
-- 2026-11-28-fix-native-worker-recovery: [deferred acceptance record](../openspec/changes/archive/2026-11-28-fix-native-worker-recovery/consolidation-record.md), issue #124.
 | fix-native-worker-recovery | desktop-client | Periodic authoritative account status refresh | Implemented; owner acceptance deferred to issue #124. |
 | fix-native-worker-recovery | automation-controller | Native session loss uses the existing safe-job reconciliation | Implemented; owner acceptance deferred to issue #124. |
 | fix-native-worker-recovery | account-sessions | Unified native worker recovery ownership | Implemented; owner acceptance deferred to issue #124. |
-
-- 2026-11-28-restore-warehouse-fill-tasks: [deferred acceptance record](../openspec/changes/archive/2026-11-28-restore-warehouse-fill-tasks/consolidation-record.md), issue #124.
 | restore-warehouse-fill-tasks | controller-api | Explicit recovery eligibility | Implemented; owner acceptance deferred to issue #124. |
 | restore-warehouse-fill-tasks | automation-controller | Safe restoration of eligible warehouse-fill jobs | Implemented; owner acceptance deferred to issue #124. |
+| unify-macos-keychain | desktop-client | Unified macOS credential authorization | Implemented; owner acceptance deferred to issue #124. |
