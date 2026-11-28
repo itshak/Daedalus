@@ -5,6 +5,7 @@ not expose remain unknown; in particular a slider capacity is not a current
 assignment and is not evidence of an independently configurable extra pool.
 """
 
+from ikabot.helpers.previewReads import preview_reads
 from ikabot.config import island_url
 from ikabot.function.modifyProduction import _read_worker_slider, _submit_worker_assignment
 from ikabot.helpers.varios import wait
@@ -300,6 +301,7 @@ def execute_city_production(session, plan, journal):
     return result
 
 
+@preview_reads
 def preview_priority_production(session, city_id, rows):
     if not isinstance(rows, list) or not 1 <= len(rows) <= 16:
         raise ValueError("Choose 1 to 16 production cities")

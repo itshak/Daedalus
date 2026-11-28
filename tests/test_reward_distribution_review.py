@@ -182,9 +182,36 @@ def test_producer_preview_uses_one_stock_observation_per_city(monkeypatch):
 def test_distribution_preview_read_budget_stops_further_requests(monkeypatch):
     session = Mock(username="ExamplePlayer", padre=False)
     times = iter([0, 0, 81])
-    monkeypatch.setattr(distributeResources.time, "monotonic", lambda: next(times))
-    reads = distributeResources._DistributionPreviewReads(session)
+    from ikabot.helpers import previewReads
+
+    monkeypatch.setattr(previewReads.time, "monotonic", lambda: next(times))
+    reads = previewReads.PreviewReads(session)
     with pytest.raises(TimeoutError, match="read budget"):
         reads.get()
     session.get.assert_called_once_with()
+    session.post.assert_not_called()
+
+
+def test_shared_preview_scope_does_not_forward_mutations_and_is_discarded():
+    from ikabot.config import city_url
+    from ikabot.helpers.previewReads import preview_reads
+
+    session = Mock(username="Mine",padre=False)
+    session.get.side_effect = ["first","second","third"]
+    @preview_reads
+    def nested(s):
+        return s.get(city_url+"101")
+    @preview_reads
+    def review(s):
+        first = nested(s)
+        assert nested(s) == first
+        with pytest.raises(ValueError):
+            s.post(params={"action":"CityScreen","function":"updateOffers"})
+        with pytest.raises(ValueError):
+            s.get("action=CityScreen&function=updateOffers")
+        return first
+    assert review(session) == "first"
+    assert review(session) == "second"
+    assert session.get(city_url+"101") == "third"
+    assert session.get.call_count == 3
     session.post.assert_not_called()

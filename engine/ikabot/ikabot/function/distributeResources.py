@@ -2,8 +2,6 @@
 # -*- coding: utf-8 -*-
 
 import traceback
-import re
-import time
 
 from ikabot.config import *
 from ikabot.helpers.botComm import *
@@ -16,6 +14,7 @@ from ikabot.helpers.process import set_child_mode
 from ikabot.helpers.resources import *
 from ikabot.helpers.signals import setInfoSignal
 from ikabot.helpers.taskConfig import asBool, requireOwnCity
+from ikabot.helpers.previewReads import preview_reads
 from ikabot.helpers.varios import addThousandSeparator, getDateTime
 from ikabot.function.sendResources import RESOURCE_KEYS
 
@@ -56,46 +55,13 @@ def reviewed_distribution_routes(routes):
             for r in routes]
 
 
-class _DistributionPreviewReads:
-    """Read-only, request-scoped reuse of exact upstream city reads."""
-    def __init__(self, session, *, budget=80):
-        self._session = session
-        self._deadline = time.monotonic() + budget
-        self._pages = {}
-        self.padre = session.padre
-        self.username = session.username
-
-    def time_remaining(self):
-        return self._deadline - time.monotonic()
-
-    def get(self, url="", **kwargs):
-        cacheable = not kwargs and (url == "" or url == "view=merchantNavy"
-                                   or re.fullmatch(re.escape(city_url) + r"[0-9]{1,12}", url))
-        if self.time_remaining() <= 0:
-            raise TimeoutError("Distribution preview exceeded its read budget")
-        if cacheable and url in self._pages:
-            return self._pages[url]
-        result = self._session.get(url, **kwargs) if url else self._session.get(**kwargs)
-        if self.time_remaining() <= 0:
-            raise TimeoutError("Distribution preview exceeded its read budget")
-        if cacheable:
-            self._pages[url] = result
-        return result
-
-
+@preview_reads
 def preview_distribution(session, draft):
     from ikabot.function.sendResources import preview_native_shipments
-    from ikabot.helpers import pedirInfo
 
-    pedirInfo.ids_cache = None
-    reads = _DistributionPreviewReads(session)
-    try:
-        clean, planned = _prepare_distribution(reads, **draft)
-        routes = reviewed_distribution_routes(planned)
-        return preview_native_shipments(reads, routes, clean["useFreighters"],
-                                        timing_budget=reads.time_remaining)
-    finally:
-        pedirInfo.ids_cache = None
+    clean, planned = _prepare_distribution(session, **draft)
+    routes = reviewed_distribution_routes(planned)
+    return preview_native_shipments(session, routes, clean["useFreighters"])
 
 
 def prepare_distributeResources(session, resource, mode="even", cities_ids=None, useFreighters=False, routes=None, reviewed_routes=None):

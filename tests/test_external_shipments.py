@@ -272,3 +272,43 @@ def test_full_route_model_rejects_unsafe_assumptions():
     row["destination_space"][0] = 249
     with pytest.raises(ValueError, match="full-route model"):
         validate_shipment_plan(draft,plan)
+
+
+def test_multi_route_preview_reuses_volatile_stock_and_fleet_observation(monkeypatch):
+    from collections import Counter
+    from copy import deepcopy
+
+    from ikabot.config import city_url
+    from ikabot.helpers import naval, taskConfig
+
+    from daedalus.reviewed_operations import validate_shipment_plan
+
+    ids = ["1", "2", "3"]
+    names = {i: {"name": "Town "+i} for i in ids}
+    counts = Counter()
+    session = Mock(username="Mine", padre=False)
+
+    def read(url=""):
+        counts[url] += 1
+        if not url:
+            return ('GlobalMenu_freeTransporters">'+str(2 if counts[url] == 1 else 4)
+                    +'< maxTransporters">3<')
+        cid = url.removeprefix(city_url)
+        assert cid in ids
+        return {"id": cid, "name": names[cid]["name"], "position": [],
+                "availableResources": [1000+counts[url]]*5,
+                "freeSpaceForResources": [1000-counts[url]]*5}
+    session.get.side_effect = read
+    monkeypatch.setattr(shipments, "getIdsOfCities", lambda *_: (ids,names))
+    monkeypatch.setattr(taskConfig, "getIdsOfCities", lambda *_: (ids,names))
+    monkeypatch.setattr(taskConfig, "getCity", deepcopy)
+    monkeypatch.setattr(shipments, "getShipCapacity", lambda *_: (100,1000))
+    assert shipments.getAvailableShips is naval.getAvailableShips
+    draft = {"routes": [{"from":1,"to":2,"resources":[100,0,0,0,0]},
+                        {"from":1,"to":3,"resources":[200,0,0,0,0]}],
+             "useFreighters":False}
+    plan = shipments.preview_native_shipments(session, **draft)
+    assert validate_shipment_plan(draft,plan) == plan
+    assert counts == Counter({"":1,**{city_url+i:1 for i in ids}})
+    assert plan["available_ships"] == 2
+    session.post.assert_not_called()

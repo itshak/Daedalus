@@ -1,9 +1,11 @@
 """Read-only policy observations using existing upstream game helpers."""
+from ikabot.helpers.previewReads import preview_reads
 from ikabot.helpers import pedirInfo
 from ikabot.helpers.taskConfig import getCityById
 from ikabot.helpers.varios import decodeUnicodeEscape
 
 
+@preview_reads
 def preview_recurring(session, task, draft):
     pedirInfo.ids_cache = None
     own_ids, cities = pedirInfo.getIdsOfCities(session)
