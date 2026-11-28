@@ -263,3 +263,14 @@ and ordinary CLI behavior are retained and tested. Unsupported legacy
 mission, reward, trade, experiment, recurring donation and vacation writes
 are explicitly gated; see BETA-OPERATION-SCOPE.md. Live response evidence is
 required before enabling those variants.
+
+### Distribution preview consistency (v0.1.2 regression)
+
+A read-only producer-wine preview on a live six-city account returned five
+routes but failed the existing strict stock consistency validator: repeated
+source-city reads saw ongoing production. The distribution preview now reuses
+one request-scoped set of original upstream GET observations, computes the
+allocation once, and discards the cache before launch. It retains the original
+upstream allocation, stock/recipient checks and exact reviewed-route approval.
+Optional timing is skipped near the preview deadline; the UI has an explicit
+preview timeout. No shipment or game mutation was performed during diagnosis.

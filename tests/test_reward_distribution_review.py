@@ -126,3 +126,65 @@ def test_review_ticket_scope_and_replay(monkeypatch,tmp_path,task,endpoint,draft
         assert len(starts)==1
     finally:
         controller.close()
+
+
+def test_producer_preview_uses_one_stock_observation_per_city(monkeypatch):
+    from collections import Counter
+    from copy import deepcopy
+
+    from ikabot.config import city_url
+    from ikabot.function import sendResources as shipments
+    from ikabot.helpers import pedirInfo, taskConfig
+
+    ids = [str(i) for i in range(101, 107)]
+    inventory = {i: {"name": "City " + i, "tradegood": 1 if i == "101" else 2} for i in ids}
+    counts = Counter()
+    session = Mock(username="ExamplePlayer", padre=False)
+
+    def read(url="", **kwargs):
+        assert not kwargs
+        counts[url] += 1
+        if url == "":
+            return 'root'
+        cid = url.removeprefix(city_url)
+        return {"id": cid, "name": "City " + cid, "islandId": "42", "position": [],
+                "availableResources": [100, 6000 + counts[url] if cid == "101" else 100, 100, 100, 100],
+                "freeSpaceForResources": [10000, 10000 - counts[url], 10000, 10000, 10000],
+                "wineConsumptionPerHour": 10, "storageCapacity": 20000}
+
+    session.get.side_effect = read
+
+    def owned(s, *_args):
+        assert s.get() == 'root'
+        return ids, inventory
+
+    for module in (distributeResources, shipments, taskConfig):
+        monkeypatch.setattr(module, "getIdsOfCities", owned)
+    monkeypatch.setattr(distributeResources, "getCity", deepcopy)
+    monkeypatch.setattr(taskConfig, "getCity", deepcopy)
+    monkeypatch.setattr(shipments, "getShipCapacity", lambda s: (100, 1000))
+    monkeypatch.setattr(shipments, "getAvailableShips", lambda s: 10)
+    monkeypatch.setattr(shipments, "getTotalShips", lambda s: 10)
+
+    draft = {"resource": "wine", "mode": "producers", "cities_ids": list(map(int, ids)), "useFreighters": False}
+    first = distributeResources.preview_distribution(session, draft)
+    assert len(validate_distribution(draft, first)) == 5
+    assert counts == Counter({"": 1, **{city_url+i: 1 for i in ids}})
+    assert len({tuple(r["stock"]) for r in first["routes"]}) == 1
+    second = distributeResources.preview_distribution(session, draft)
+    assert len(validate_distribution(draft, second)) == 5
+    assert counts == Counter({"": 2, **{city_url+i: 2 for i in ids}})
+    assert first["routes"][0]["stock"] != second["routes"][0]["stock"]
+    assert pedirInfo.ids_cache is None
+    session.post.assert_not_called()
+
+
+def test_distribution_preview_read_budget_stops_further_requests(monkeypatch):
+    session = Mock(username="ExamplePlayer", padre=False)
+    times = iter([0, 0, 81])
+    monkeypatch.setattr(distributeResources.time, "monotonic", lambda: next(times))
+    reads = distributeResources._DistributionPreviewReads(session)
+    with pytest.raises(TimeoutError, match="read budget"):
+        reads.get()
+    session.get.assert_called_once_with()
+    session.post.assert_not_called()

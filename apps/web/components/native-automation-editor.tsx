@@ -14,7 +14,8 @@ type Props = {account:string; accountName:string; task:NativeTask; enabled:boole
 const zeros = () => [0,0,0,0,0];
 const route = (key:number):Route => ({key,from:0,to:0,resources:zeros()});
 async function api(path:string, body?:unknown):Promise<unknown> {
-  const response=await fetch("/api/controller/"+path,{cache:"no-store",...(body===undefined?{}:{
+  const preview=path.endsWith("/reward-distribution-plan")||path.endsWith("/shipment-plan");
+  const response=await fetch("/api/controller/"+path,{cache:"no-store",...(preview?{signal:AbortSignal.timeout(120000)}:{}),...(body===undefined?{}:{
     method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)
   })});
   if (!response.ok) {
@@ -170,7 +171,8 @@ export function NativeAutomationEditor({account,accountName,task,enabled,role,ba
       if(mounted.current){setShipment(data);setReview({config,summary,fingerprint});}
     }catch(error){
       if(mounted.current){
-        const reason=error instanceof Error?error.message:"";
+        const reason=error instanceof Error&&["TimeoutError","AbortError"].includes(error.name)
+          ?"Preview timed out. No automation was started.":error instanceof Error?error.message:"";
         setMessage(fillPreviewMessage(reason)??(["Preview timed out. No automation was started.","Preview settings were rejected. Refresh and review the selected account."].includes(reason)?reason:
           task==="fillCityWarehouse"?"Warehouse preview unavailable. No transfer was started. Refresh and try again.":"Shipment preview unavailable. Check stock, recipients and fleet."));
       }

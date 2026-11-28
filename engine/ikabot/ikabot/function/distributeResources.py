@@ -2,6 +2,8 @@
 # -*- coding: utf-8 -*-
 
 import traceback
+import re
+import time
 
 from ikabot.config import *
 from ikabot.helpers.botComm import *
@@ -54,19 +56,54 @@ def reviewed_distribution_routes(routes):
             for r in routes]
 
 
+class _DistributionPreviewReads:
+    """Read-only, request-scoped reuse of exact upstream city reads."""
+    def __init__(self, session, *, budget=80):
+        self._session = session
+        self._deadline = time.monotonic() + budget
+        self._pages = {}
+        self.padre = session.padre
+        self.username = session.username
+
+    def time_remaining(self):
+        return self._deadline - time.monotonic()
+
+    def get(self, url="", **kwargs):
+        cacheable = not kwargs and (url == "" or url == "view=merchantNavy"
+                                   or re.fullmatch(re.escape(city_url) + r"[0-9]{1,12}", url))
+        if self.time_remaining() <= 0:
+            raise TimeoutError("Distribution preview exceeded its read budget")
+        if cacheable and url in self._pages:
+            return self._pages[url]
+        result = self._session.get(url, **kwargs) if url else self._session.get(**kwargs)
+        if self.time_remaining() <= 0:
+            raise TimeoutError("Distribution preview exceeded its read budget")
+        if cacheable:
+            self._pages[url] = result
+        return result
+
+
 def preview_distribution(session, draft):
     from ikabot.function.sendResources import preview_native_shipments
-
     from ikabot.helpers import pedirInfo
 
     pedirInfo.ids_cache = None
-    clean = prepare_distributeResources(session, **draft)
-    ids = clean["cities_ids"] or getIdsOfCities(session)[0]
-    routes = reviewed_distribution_routes(plan_routes(session, RESOURCE_KEYS.index(clean["resource"]), clean["mode"], ids))
-    return preview_native_shipments(session, routes, clean["useFreighters"])
+    reads = _DistributionPreviewReads(session)
+    try:
+        clean, planned = _prepare_distribution(reads, **draft)
+        routes = reviewed_distribution_routes(planned)
+        return preview_native_shipments(reads, routes, clean["useFreighters"],
+                                        timing_budget=reads.time_remaining)
+    finally:
+        pedirInfo.ids_cache = None
 
 
 def prepare_distributeResources(session, resource, mode="even", cities_ids=None, useFreighters=False, routes=None, reviewed_routes=None):
+    clean, _ = _prepare_distribution(session, resource, mode, cities_ids, useFreighters, routes, reviewed_routes)
+    return clean
+
+
+def _prepare_distribution(session, resource, mode="even", cities_ids=None, useFreighters=False, routes=None, reviewed_routes=None):
     """Checks the config of a distributeResources task started from the CLI
     Parameters
     ----------
@@ -130,7 +167,7 @@ def prepare_distributeResources(session, resource, mode="even", cities_ids=None,
         "cities_ids": None if cities_ids is None else ids,
         "useFreighters": asBool(useFreighters, "useFreighters"),
         **({"reviewed_routes": reviewed_routes} if reviewed_routes is not None else {}),
-    }
+    }, current_routes
 
 
 @task("distributeResources", prepare=prepare_distributeResources)
