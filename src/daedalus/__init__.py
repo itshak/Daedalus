@@ -1,3 +1,3 @@
 """Daedalus multi-account IkaBot control center."""
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"

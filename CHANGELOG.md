@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.2 — proposed coordinated beta (unreleased)
+
+- One application-wide macOS Keychain master, encrypted scoped local records and isolated helper reuse; legacy migration may require existing ACL approval.
+- Exact upstream deployment and empty-market listing forms on protected workers; bounded reads, normal upstream construction waiting and explicit refusal of unsupported legacy mutation paths.
+- Reject anonymous provider identities even with operator membership; live invite-only Supabase settings verified.
+- Grouped pinned CI dependencies, updated canonical desktop requirements and release documentation.
+
+The proposed release is not published or deployed. Final exact-revision CI, packaging verification and safe rollout gates remain mandatory. Physical Mac, real game and reboot acceptance remain deferred (#60, #124); unsupported protected operations are tracked in #130. Leaked-password protection remains unavailable on the current Supabase Free plan.
+
 ## 0.1.1 — coordinated beta
 
 - Unified account scope across web and native clients, including scoped reads and reviewed mutation invalidation.

@@ -95,3 +95,7 @@ The parity source also contains `original-tasks.md` and `prior-checklist.md`. Th
 | restore-warehouse-fill-tasks | controller-api | Explicit recovery eligibility | Implemented; owner acceptance deferred to issue #124. |
 | restore-warehouse-fill-tasks | automation-controller | Safe restoration of eligible warehouse-fill jobs | Implemented; owner acceptance deferred to issue #124. |
 | unify-macos-keychain | desktop-client | Unified macOS credential authorization | Implemented; owner acceptance deferred to issue #124. |
+
+## Final engineering closure
+
+All six E1–E6 tasks are archived in [the verified engineering record](../openspec/changes/archive/2026-11-28-finish-v010-engineering/tasks.md). PR #128 at e8da88b and exact main 62fa013 each passed seven workflows. Supabase invite-only settings verified; issue #129 closed. Unsupported protected-worker variants remain in #130. Owner acceptance remains unperformed (#60, #124); deferred proxy scope #98 is not certified complete. No stable approval or v0.1.2 publication is inferred.
