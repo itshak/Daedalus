@@ -253,3 +253,10 @@ The live deployment and actual Mac acceptance remain separately owner-controlled
 ## v0.1.1 engineering consolidation
 
 The combined implementation revision `2118dea` passed all 22 applicable PR checks and the complete offline controller suite (959 passed, 5 skipped). Production, warehouse restoration and native worker recovery are archived; the owner explicitly deferred real-game and physical Mac acceptance to [issue #124](https://github.com/itshak/Daedalus/issues/124). Release publication and deployment require exact-revision verification. The independent E1/E2/E6 engineering backlog is not declared complete.
+
+## Planned v0.2.0 — not implemented
+
+The proposed `redesign-task-monitor-and-activity-telemetry` change is future scope
+only. See [PR #117](https://github.com/itshak/Daedalus/pull/117). Its tasks are
+unimplemented; this planning branch authorizes no feature work, version bump or
+production deployment. It is separate from the v0.1.1 engineering backlog.
