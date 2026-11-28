@@ -188,6 +188,9 @@ def prepare_sellResources(
     city_to_buy_from=None, price=None, sell_market_capacity=None, city=None, reviewed_market=False,
 ):
     """Read market again and reject outdated buyer offers or listing prices."""
+    if (getattr(session, "_daedalus_cookies_only", False) is True
+            and (mode != "create_offer" or reviewed_market is not True)):
+        raise ValueError("Only reviewed empty-market listings are supported on protected cookie workers")
     if mode not in {"sell_to_offers", "create_offer"}:
         raise ValueError("Choose an IkaBot market selling mode")
     amount = _amount(amount_to_sell, "selling amount", minimum=1)

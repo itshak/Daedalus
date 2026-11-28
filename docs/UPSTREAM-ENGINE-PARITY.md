@@ -244,3 +244,22 @@ Workshop cookie-only requests stop on uncertain responses or when the next upgra
 
 ### Reviewed production compensation
 The production executor continues to use the shared upstream worker assignment form and wait helper. The cookie-only session adapter emits a typed local refusal only for pre-POST identity, city-context or token preflight failures. This proves the reviewed write was not submitted, unlike an HTTP response, timeout or unchanged slider. The production journal allows a bounded compensation stage only following a verified refusal and fresh exact city readback; a complete compensation requires a confirmed restore receipt. No workerPlan server-rejection code is inferred from transport feedback. Synthetic rejection, changed-readback, incomplete-restoration and ambiguity cases are covered in `tests/test_production_workforce.py`. Real game response semantics remain a separate acceptance gate.
+
+
+### Final protected cookie boundary audit
+
+The existing shared upstream station sender and reviewed empty-market listing
+executor supply the only new mutation forms. Exact form validators and original
+upstream submitters are regression tested through the actual protected Session;
+no second game algorithm or arbitrary request proxy is added. Previously
+unrecognized POST forms now fail before the legacy session pipeline. Exact
+original town hall, city, building reference, economic research, and map
+quadrant reads retain bounded same-world transport. Existing GET reads with
+the shared token placeholder obtain a fresh verified token; GET actions are
+not allowed to bypass the POST boundary. Protected shrine favor reads no
+longer disguise malformed responses as zero. Optional free speedup is
+skipped only on cookie-only workers; the original normal construction wait
+and ordinary CLI behavior are retained and tested. Unsupported legacy
+mission, reward, trade, experiment, recurring donation and vacation writes
+are explicitly gated; see BETA-OPERATION-SCOPE.md. Live response evidence is
+required before enabling those variants.

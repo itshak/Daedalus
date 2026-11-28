@@ -38,6 +38,7 @@ export function NativeAutomationEditor({account,accountName,task,enabled,role,ba
   const {t}=useLanguage();
   const [cities,setCities]=useState<City[]>([]);
   const [ready,setReady]=useState(false);
+  const [protectedUnavailable,setProtectedUnavailable]=useState(false);
   const [loading,setLoading]=useState(Boolean(account&&enabled));
   const [loadError,setLoadError]=useState(false);
   const [routes,setRoutes]=useState<Route[]>([route(1)]);
@@ -89,6 +90,7 @@ export function NativeAutomationEditor({account,accountName,task,enabled,role,ba
     ]).then(([p,c])=>{
       if (!alive)return;
       setReady(readyPreflight(p,account,task));
+      setProtectedUnavailable(!!p&&typeof p==="object"&&"reason" in p&&p.reason==="protected_transport_unavailable");
       if (cityTask) setCities(scopedCities(c,account));
     }).catch(()=>{if(alive)setLoadError(true);}).finally(()=>{if(alive)setLoading(false);});
     return ()=>{alive=false;mounted.current=false;};
@@ -259,7 +261,7 @@ export function NativeAutomationEditor({account,accountName,task,enabled,role,ba
     finally{if(mounted.current)setBusy(false);inFlight.current=false;}
   };
   return <section className="native-automation-editor">
-    {batchTargets?<p>{batchValid?t("Each selected account is checked before any launch."):t("Select 1–32 enabled accounts.")}</p>:loading?<p role="status">{t("Retrieving authenticated controller data…")}</p>:loadError||!ready?<p role="alert">{t("Task prerequisites are not ready. Check the account and notifications.")}</p>:<p>{t("Ready to review")}</p>}
+    {batchTargets?<p>{batchValid?t("Each selected account is checked before any launch."):t("Select 1–32 enabled accounts.")}</p>:loading?<p role="status">{t("Retrieving authenticated controller data…")}</p>:loadError||!ready?<p role="alert">{t(protectedUnavailable?"This operation is unavailable on protected cookie workers.":"Task prerequisites are not ready. Check the account and notifications.")}</p>:<p>{t("Ready to review")}</p>}
     {cityTask&&task!=="sendResources"&&!(task==="resourceTransportManager"&&mode==="consolidate")&&!loading&&cities.length<2&&<p role="alert">{t("At least two authenticated cities are required.")}</p>}
     <fieldset disabled={busy||locked||(batchTargets?!batchValid:loading||!enabled)||role==="viewer"}>
       <legend>{t("Settings")}</legend>

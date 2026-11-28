@@ -327,3 +327,20 @@ class TestNativeConstructionPreview(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "stale"):
                 construction.prepare_constructionList(self.session, **invalid)
         self.session.post.assert_not_called()
+
+
+def test_protected_worker_uses_normal_upstream_wait_even_if_speedup_enabled():
+    session = Mock()
+    session._daedalus_cookies_only = True
+    active = {"cityName": "Athens", "position": [{"name": "Town hall", "level": 2, "completed": 1200}]}
+    finished = {"cityName": "Athens", "position": []}
+    with (
+        patch.object(construction, "CONSTRUCTION_FREE_SPEEDUP", True),
+        patch.object(construction.time, "time", return_value=1000),
+        patch.object(construction, "getCity", side_effect=[active, finished, finished]),
+        patch.object(construction, "tryFreeBuildingSpeedup", side_effect=AssertionError("unverified speedup")),
+        patch.object(construction, "sendToBotDebug"),
+        patch.object(construction, "wait") as wait,
+    ):
+        assert construction.waitForConstruction(session, "14075", 3) is finished
+    wait.assert_called_once_with(210)

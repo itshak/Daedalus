@@ -44,3 +44,13 @@ On 2026-11-28 the owner explicitly deferred personal/live acceptance and authori
 - [ ] O1/O5: Verify the new app-wide master authorization, legacy item migration, ten-account sign-in without repeated per-account prompts after migration, quit/relaunch and upgrade consent, and denial behavior on physical macOS. Legacy ACLs and ad-hoc code identity may still require OS approval; no authorization bypass. Track in [#124](https://github.com/itshak/Daedalus/issues/124).
 
 Use #60 for baseline field tests and #124 for incremental v0.1.1 and Keychain acceptance. #98 is a distinct explicitly deferred proxy feature, not a completed acceptance test.
+
+
+Provider settings readback (2026-11-28): public signup is still enabled,
+anonymous sign-ins are disabled. Disable **Allow new users to sign up**
+in the Daedalus project's Supabase Auth sign-in settings before approving
+invite-only production access. Existing invited accounts and memberships
+must be preserved. The app already denies accounts without an active
+membership; provider enrollment is a separate gate. Leaked password
+protection is unavailable on the current Free plan; no paid upgrade has been
+authorized. See E2 for engineering evidence.

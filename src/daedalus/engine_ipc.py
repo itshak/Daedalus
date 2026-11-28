@@ -80,7 +80,7 @@ class EngineTaskRejected(RuntimeError):
     """Proven engine-side rejection before any child task process starts."""
 
     def __init__(self, reason: str):
-        if reason not in {"invalid_configuration", "notifications_required"}:
+        if reason not in {"invalid_configuration", "notifications_required", "protected_transport_unavailable"}:
             raise EngineIPCUnavailable("Engine task rejection contained an invalid reason")
         self.reason = reason
         super().__init__("Engine rejected this task before launch")
@@ -1584,12 +1584,13 @@ class ControlledIPCClient(ExistingIPCClient):
             or str(result.get("task", "")).casefold() != task.casefold()
             or type(result.get("ready")) is not bool
             or type(result.get("notifications_required")) is not bool
-            or result.get("reason") not in {"none", "notifications_required"}
+            or result.get("reason") not in {"none", "notifications_required", "protected_transport_unavailable"}
             or not isinstance(result.get("checked"), list)
             or any(not isinstance(item, str) for item in result["checked"])
-            or set(result["checked"]) - {"notifications"}
-            or (not result["ready"]) != (result["reason"] == "notifications_required")
+            or set(result["checked"]) - {"notifications", "protected_transport"}
+            or (not result["ready"]) != (result["reason"] != "none")
             or (result["reason"] == "notifications_required" and not result["notifications_required"])
+            or (result["reason"] == "protected_transport_unavailable" and (result["notifications_required"] or "protected_transport" not in result["checked"]))
         ):
             raise EngineIPCUnavailable("Invalid authenticated task preflight reply")
         return {"task": task, "ready": result["ready"],

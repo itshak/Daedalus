@@ -1853,6 +1853,14 @@ class IPCServer:
         canonical = names.get(name.casefold())
         if canonical is None:
             raise ValueError("Unknown built-in task")
+        from ikabot.helpers.nativeMutationForms import COOKIE_UNSUPPORTED_TASKS
+
+        if (getattr(session, "_daedalus_cookies_only", False) is True
+                and canonical in COOKIE_UNSUPPORTED_TASKS):
+            return {"status": "ok", "world": f"s{session.mundo}-{session.servidor}",
+                    "player": session.username, "task": canonical, "ready": False,
+                    "reason": "protected_transport_unavailable", "notifications_required": False,
+                    "checked": ["protected_transport"]}
         requires_notifications = canonical in {
             "alertAttacks", "alertLowWine", "searchForIslandSpaces",
             "testTelegramBot", "testDiscordBot",
@@ -1987,7 +1995,7 @@ class IPCServer:
             # must not create an ambiguous receipt for this known condition.
             readiness = self._task_preflight_existing(request)
             if not readiness["ready"]:
-                return {"status": "rejected", "reason": "notifications_required"}
+                return {"status": "rejected", "reason": readiness["reason"]}
         prepare = getattr(task_func, "prepare", None)
         if prepare is not None:
             # errors found here go back to the CLI instead of only to the task's log

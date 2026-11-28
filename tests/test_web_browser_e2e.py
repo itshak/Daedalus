@@ -40,7 +40,7 @@ def web_stack(tmp_path):
     token = secrets.token_urlsafe(40)
     access = jwt()
     counts = Counter()
-    state = {"disabled": False, "running": False, "request_id":None, "ambiguous":False,
+    state = {"anonymous": False, "disabled": False, "running": False, "request_id":None, "ambiguous":False,
              "hidden_accounts": set(), "hold_alpha": False,
              "alpha_started": threading.Event(), "alpha_release": threading.Event(),
              "alpha_finished": threading.Event()}
@@ -64,7 +64,7 @@ def web_stack(tmp_path):
             if path=="/auth/v1/token":
                 if body.get("email")!=USER["email"] or body.get("password")!="fixture-only-password":
                     return self.reply({"message":"Invalid login","code":"invalid_credentials"},400)
-                return self.reply({"access_token":access,"refresh_token":"fixture-refresh","expires_in":3600,"token_type":"bearer","user":USER})
+                return self.reply({"access_token":access,"refresh_token":"fixture-refresh","expires_in":3600,"token_type":"bearer","user":{**USER,"is_anonymous":state["anonymous"]}})
             if path=="/auth/v1/logout":
                 return self.reply({})
             if self.headers.get("Authorization")!="Bearer "+token:
@@ -108,7 +108,7 @@ def web_stack(tmp_path):
         def do_GET(self):
             path=urlsplit(self.path).path
             if path=="/auth/v1/user":
-                return self.reply(USER if self.headers.get("Authorization")=="Bearer "+access else {},200 if self.headers.get("Authorization")=="Bearer "+access else 401)
+                return self.reply({**USER,"is_anonymous":state["anonymous"]} if self.headers.get("Authorization")=="Bearer "+access else {},200 if self.headers.get("Authorization")=="Bearer "+access else 401)
             if path=="/rest/v1/web_operators":
                 return self.reply(None if state["disabled"] else {"role":"owner"})
             if self.headers.get("Authorization")!="Bearer "+token:
@@ -197,6 +197,10 @@ def test_authenticated_dashboard_browser(web_stack):
     assert context.request.get(origin+"/api/controller/accounts").status==401
     assert context.request.post(origin+"/api/login",headers={"Origin":"https://foreign.invalid"},data=login).status==403
     state["disabled"]=False
+    state["anonymous"]=True
+    assert context.request.post(origin+"/api/login",headers={"Origin":origin},data=login).status==401
+    assert not any(c["name"].startswith("sb-") for c in context.cookies())
+    state["anonymous"]=False
     page=context.new_page();page.set_default_timeout(10_000);page.goto(origin+"/login")
     page.get_by_label("Email address").fill(USER["email"])
     page.get_by_label("Password",exact=True).fill("fixture-only-password")
@@ -332,6 +336,9 @@ def test_authenticated_dashboard_browser(web_stack):
     page.get_by_text("Launch not confirmed. Check Activity and existing tasks before retrying.").wait_for()
     assert page.get_by_role("button",name="Start automation").is_disabled()
     assert counts["POST /api/v1/accounts/alpha/tasks"]==2
+    state["anonymous"]=True
+    assert context.request.get(origin+"/api/controller/accounts").status==401
+    state["anonymous"]=False
     state["disabled"]=True
     assert context.request.get(origin+"/api/controller/accounts").status==401
 

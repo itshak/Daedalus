@@ -274,3 +274,12 @@ def test_closed_adopted_lease_can_be_replaced(fixtures):
     controller.start("alpha", "alertAttacks", {}, str(uuid.uuid4()), confirmed=True)
     assert controller.owned_sessions() == (replacement,)
     assert len(ipc.sent) == 2
+
+
+def test_protected_transport_unavailable_is_deterministic_before_dispatch(fixtures):
+    controller, ipc, _owner, temp = fixtures
+    ipc.preflight_task = lambda *_: {"ready": False, "reason": "protected_transport_unavailable"}
+    with pytest.raises(TaskPrerequisiteMissing, match="protected cookie worker"):
+        controller.start("alpha", "alertAttacks", {}, str(uuid.uuid4()), confirmed=True)
+    assert not ipc.sent
+    assert TaskLedger(temp / "ledger.sqlite3").entries("alpha") == []

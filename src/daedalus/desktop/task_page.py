@@ -2642,6 +2642,8 @@ class TasksPage(QWidget):
             self.prerequisite_label.setText(
                 "Ready for review. Final checks run before launch."
             )
+        elif result.get("reason") == "protected_transport_unavailable":
+            self.prerequisite_label.setText("This operation is unavailable for protected cookie workers; no task will be started.")
         elif result.get("reason") == "notifications_required":
             self.prerequisite_label.setText(
                 "Needs setup: attack/wine alerts require Telegram or Discord notifications. "

@@ -1482,6 +1482,31 @@ class Session:
             params = {}
         if not isinstance(params, dict):
             raise ValueError("Invalid cookie-only world query")
+        # GET is a read transport, not an alternative mutation path. Only
+        # the audited POST adapters may submit game actions.
+        pairs = urllib.parse.parse_qsl(url, keep_blank_values=True)
+        if any(str(key).casefold() in {"action", "function"} for key, _ in pairs + list(params.items())):
+            raise ValueError("Game actions require an audited protected POST")
+        # Some existing upstream reads (e.g. shrine/academy views) use the
+        # shared actionRequest placeholder. Resolve it without legacy login.
+        token_fields = [value for key, value in pairs if key == "actionRequest"]
+        if "actionRequest" in params:
+            token_fields.append(params["actionRequest"])
+        if len(token_fields) > 1:
+            raise ValueError("Duplicate protected read request token")
+        if token_fields and token_fields[0] == actionRequest:
+            from ikabot.helpers.serverIdentity import attest_player_from_world_html
+            identity_html = self._daedalus_cookie_only_get()
+            match = re.search(r'actionRequest"?:\s*"([A-Za-z0-9_-]{8,128})"', identity_html)
+            if not attest_player_from_world_html(identity_html, self.username) or match is None:
+                raise RuntimeError("Protected read account or token unavailable")
+            if "actionRequest" in params:
+                params = dict(params, actionRequest=match.group(1))
+            else:
+                url, replacements = re.subn(r"(^|&)actionRequest=" + re.escape(actionRequest) + r"(?=&|$)",
+                                             lambda m: m.group(1) + "actionRequest=" + match.group(1), url)
+                if replacements != 1:
+                    raise ValueError("Unsupported protected read token encoding")
         target = self.urlBase.replace("index.php", "") + url if noIndex else self.urlBase + url
         if noQuery:
             target = target.replace("?", "")
@@ -1794,8 +1819,12 @@ class Session:
                 raise ValueError("Unsupported cookie-only advisor options")
             return self._daedalus_cookie_advisor_post(url)
         if getattr(self, "_daedalus_cookies_only", False) is True:
-            from ikabot.helpers.nativeReadForms import PARAM_VIEWS, URL_VIEWS, validate_url
+            from ikabot.helpers.nativeReadForms import PARAM_VIEWS, URL_VIEWS, validate_url, world_area_read
 
+            if world_area_read(url):
+                if payloadPost or params or ignoreExpire or noIndex or fullResponse or noQuery or kwargs:
+                    raise ValueError("Unsupported cookie-only world map options")
+                return self._daedalus_cookie_read_ajax(url=url)
             if isinstance(params, dict) and params.get("view") in PARAM_VIEWS:
                 if url or payloadPost or ignoreExpire or fullResponse or noQuery or kwargs:
                     raise ValueError("Unsupported cookie-only queue options")
@@ -1823,6 +1852,15 @@ class Session:
                 return self._daedalus_cookie_read_ajax(
                     url=url, params=params if not url else None, noIndex=noIndex, reviewed_city=city,
                 )
+        if getattr(self, "_daedalus_cookies_only", False) is True:
+            # An unreviewed form must never fall into the legacy login,
+            # warm-connection, token or retry pipeline on a verified worker.
+            # Read-only city navigation is the original exact upstream form.
+            if (isinstance(url, str) and re.fullmatch(r"view=city&cityId=[1-9][0-9]{0,11}", url)
+                    and not (params or payloadPost or ignoreExpire or noIndex or fullResponse or noQuery or kwargs)):
+                return self._daedalus_cookie_read_ajax(url=url)
+            from ikabot.helpers.nativeMutationForms import ReviewedMutationNotSubmitted
+            raise ReviewedMutationNotSubmitted("Unsupported protected cookie POST; no request submitted")
         if not retry_on_failure:
             kwargs["allow_redirects"] = False
         url_original = url

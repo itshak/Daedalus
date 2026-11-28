@@ -11,7 +11,7 @@
     },
     "function/constructionList.py": {
       "tryFreeBuildingSpeedup": "9d1b9f853f8b42f86e14b02caeed26e02756515fe3c902f44664e23715215ca9",
-      "waitForConstruction": "f4f190e8d8606429f9d2f0c93bffd03e3f126ac2840c4b2cda0b94e414cfd49c"
+      "waitForConstruction": "33864bf8b250a4bd87cdc58f04c786d5beace866d7e4193ac4a1679bcede9781"
     },
     "function/reorganizeCityBuildings.py": {
       "_compute_moves": "364f418ac4837cf9e734dd0e7eaa680afb9a1b40783cf412e8560c0947d0a0b3"
