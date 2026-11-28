@@ -113,7 +113,9 @@ def test_direct_dmg_distribution_is_release_only_after_verified_main_build():
     assert "github.event_name == 'push'" in publish
     assert "github.event_name == 'workflow_dispatch'" in publish
     assert "contents: write" in publish
-    assert "actions/download-artifact@v4" in publish
+    import re
+
+    assert re.search(r"actions/download-artifact@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+", publish)
     assert "gh release create" in publish
     assert "--prerelease" in publish
     assert "gh release upload" in publish
