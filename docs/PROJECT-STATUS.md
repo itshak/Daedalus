@@ -1,12 +1,12 @@
 # Implementation status and OpenSpec reconciliation
 
-Last reviewed: **2026-11-28**, against merged desktop and beta baseline `f22f098` and final preparation work. The repository is preparing beta `0.1.1`; the currently published beta is `0.1.0`; stable release is **NOT TESTED / NOT APPROVED**.
+Last reviewed: **2026-11-28**. Published coordinated beta **0.1.1** at `e122bf4`; later Mac-only Keychain preview at `d10cd6d`. Stable acceptance is **NOT TESTED / NOT APPROVED**.
 
 ## Current engineering backlog
 
-**Active OpenSpec implementation changes:** [`unify-macos-keychain`](../openspec/changes/unify-macos-keychain/tasks.md), [`finish-v010-engineering`](../openspec/changes/finish-v010-engineering/tasks.md). Six prior proposals were archived as superseded, not certified complete; all 122 previously unchecked tasks have a disposition. See [reconciliation and evidence](V010-RECONCILIATION.md), [permanent operation coverage](operation-coverage.json) and [owner-only acceptance](V010-OWNER-ACCEPTANCE.md) ([issue #60](https://github.com/itshak/Daedalus/issues/60)). Engineering closure does not waive stable release acceptance. E3 automated integration coverage, E4 recovery engineering and E5 automated UI QA are implemented; E1 remaining upstream compatibility, E2 deployment security and E6 release engineering remain open.
+**Active OpenSpec implementation changes:** [`finish-v010-engineering`](../openspec/changes/finish-v010-engineering/tasks.md). Six prior proposals were archived as superseded, not certified complete; all 122 previously unchecked tasks have a disposition. See [reconciliation and evidence](V010-RECONCILIATION.md), [permanent operation coverage](operation-coverage.json) and [owner-only acceptance](V010-OWNER-ACCEPTANCE.md) ([issue #60](https://github.com/itshak/Daedalus/issues/60)). Engineering closure does not waive stable release acceptance. E3 automated integration coverage, E4 recovery engineering and E5 automated UI QA are implemented; E1 remaining upstream compatibility and E2 deployment security remain open; E6 release pipeline and v0.1.1 rollout are verified, with the final engineering release gate retained until E1/E2 are resolved.
 
-Merged revision `f22f098` has a published Mac preview DMG/checksum, successful native desktop, engine, package, web and security workflows. A Windows Python 3.12 post-merge test hit a cold Node subprocess timeout; the final preparation change extends that bounded test allowance and requires a fresh CI result. The live backend was healthy in a read-only check; its checkout had identical backend/engine source to main. Actual game-changing task effects, full reboot, live restoration and final authenticated UI acceptance remain unverified. No new production changes were performed for the consolidation.
+Coordinated v0.1.1 is published and deployed: exact main `e122bf4`, seven successful workflows, checksum-verified DMG, Vercel production READY and active backend. A subsequent native-only fix `d10cd6d` passed six applicable workflows; its matching preview DMG was checksum-verified. Read-only backend health reported ten authenticated workers. The backend and web remain at the compatible coordinated release. Real game effects, full reboot and physical Mac acceptance remain unverified.
 
 ### Implemented baseline
 
@@ -36,6 +36,7 @@ The following changes have implemented and archived OpenSpec requirements. The h
 
 | Change ID | Shipped capability | Original PR |
 | --- | --- | --- |
+| `unify-macos-keychain` | Single Mac Keychain master, scoped authenticated ciphertext, legacy migration and isolated helper reuse; actual Mac consent deferred to [#124](https://github.com/itshak/Daedalus/issues/124) | [#125](https://github.com/itshak/Daedalus/pull/125) |
 | `add-production-workforce-management` | Scoped production inventory, reviewed workforce allocation, staged compensation and reconciliation; live review deferred to [#124](https://github.com/itshak/Daedalus/issues/124) | [#120](https://github.com/itshak/Daedalus/pull/120) |
 | `fix-native-worker-recovery` | Native worker ownership, delayed verified recovery and authoritative status polling; live review deferred to [#124](https://github.com/itshak/Daedalus/issues/124) | [#122](https://github.com/itshak/Daedalus/pull/122) |
 | `restore-warehouse-fill-tasks` | Durable bounded warehouse restoration, fresh cargo reconciliation and uncertainty fencing; live review deferred to [#124](https://github.com/itshak/Daedalus/issues/124) | [#121](https://github.com/itshak/Daedalus/pull/121) |
@@ -252,4 +253,4 @@ The live deployment and actual Mac acceptance remain separately owner-controlled
 
 ## v0.1.1 engineering consolidation
 
-The combined implementation revision `2118dea` passed all 22 applicable PR checks and the complete offline controller suite (959 passed, 5 skipped). Production, warehouse restoration and native worker recovery are archived; the owner explicitly deferred real-game and physical Mac acceptance to [issue #124](https://github.com/itshak/Daedalus/issues/124). Release publication and deployment require exact-revision verification. The independent E1/E2/E6 engineering backlog is not declared complete.
+The combined implementation revision `2118dea` passed all 22 applicable PR checks and the complete offline controller suite (959 passed, 5 skipped). Production, warehouse restoration and native worker recovery are archived; the owner explicitly deferred real-game and physical Mac acceptance to [issue #124](https://github.com/itshak/Daedalus/issues/124). The exact merged release `e122bf4` passed seven workflows, was published and deployed to backend and Vercel. The Mac-only preview `d10cd6d` passed six applicable workflows. Remaining engineering gaps E1/E2 and final E6 closure remain tracked.

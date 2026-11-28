@@ -39,3 +39,8 @@ Provider-level configuration: verify open signup and anonymous sign-in are disab
 ## v0.1.1 deferred acceptance
 
 On 2026-11-28 the owner explicitly deferred personal/live acceptance and authorized the next coordinated beta. [Issue #124](https://github.com/itshak/Daedalus/issues/124) is assigned to the owner. O1/O3/O5 cover native worker takeover, token recovery, and the matching physical Mac build. O2 covers actual production slider semantics, reviewed allocations and verified restoration, plus real warehouse cargo attribution and capacity. O6 records actual deployed revision and rollback. These are unperformed, not passed; stable certification is NOT TESTED / NOT APPROVED.
+
+### Native Keychain follow-up (PR #125)
+- [ ] O1/O5: Verify the new app-wide master authorization, legacy item migration, ten-account sign-in without repeated per-account prompts after migration, quit/relaunch and upgrade consent, and denial behavior on physical macOS. Legacy ACLs and ad-hoc code identity may still require OS approval; no authorization bypass. Track in [#124](https://github.com/itshak/Daedalus/issues/124).
+
+Use #60 for baseline field tests and #124 for incremental v0.1.1 and Keychain acceptance. #98 is a distinct explicitly deferred proxy feature, not a completed acceptance test.

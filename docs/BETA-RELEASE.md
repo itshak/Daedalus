@@ -1,6 +1,6 @@
-# First beta release preparation
+# Coordinated beta release procedure
 
-Target: Git tag `v0.1.0`, Python `0.1.0`, web `0.1.0`. The owner requested the exact numeric version; the GitHub release SHALL remain marked as a prerelease pending live acceptance. This document prepares a prerelease, not stable certification or evidence of publication.
+For every coordinated release, align the Git tag, Python/runtime and web versions. Current published beta: [v0.1.1](https://github.com/itshak/Daedalus/releases/tag/v0.1.1), exact revision `e122bf4c5e799be3d09e51b726da0e0bce7a0c65`. GitHub releases SHALL remain prereleases pending live acceptance; beta rollout is not stable certification.
 
 ## Build and verification
 
@@ -13,7 +13,7 @@ Target: Git tag `v0.1.0`, Python `0.1.0`, web `0.1.0`. The owner requested the e
 
 Keep the prior verified backend revision, DMG and Vercel deployment available. Back up protected account configuration and durable receipt state using the existing secure operational procedure. Stage compatible backend/web revisions before promotion. Do not migrate or overwrite protected production state as part of release packaging. If the rollout fails, restore the previous compatible backend and Vercel deployment; preserve receipt history and require operator review of uncertain operations rather than replaying them.
 
-The remaining engineering work is tracked in `finish-v010-engineering`; real game effects and physical Mac acceptance remain separately in [owner acceptance](V010-OWNER-ACCEPTANCE.md). No versioned beta release has been published by this preparation alone.
+The remaining engineering work is tracked in `finish-v010-engineering`; real game effects and physical Mac acceptance remain separately in [owner acceptance](V010-OWNER-ACCEPTANCE.md). The coordinated v0.1.1 publication and deployment evidence is recorded below.
 
 CI workflow updates for browser E2E and bundle provenance assertions are committed on the engineering branch through the authorized GitHub integration. The server CLI retains its limited OAuth scope; GitHub branch protection remains in force. Require actual successful CI on the final revision.
 
@@ -30,7 +30,7 @@ python scripts/prepare_beta_release.py --revision "$(git rev-parse HEAD)" --crea
 
 The first command verifies the main SHA, current CI, matching preview tag and downloaded DMG checksum. The second creates an unpublished GitHub prerelease draft using those exact bytes. To refresh an existing unpublished beta draft after a newer reviewed main revision passes all checks, use `--refresh-draft` instead of `--create-draft`. It refuses to replace a published release or move an existing tag and re-downloads the refreshed assets to verify their checksum. Publication and production rollout remain separate approval actions.
 
-For owner testing before final publication, use the matching verified [merged Mac preview 26663b8](https://github.com/itshak/Daedalus/releases/tag/desktop-preview-26663b8e7b01), and check the [beta operation scope](BETA-OPERATION-SCOPE.md). This is a beta test candidate, not evidence that all game operations or the live deployment are accepted.
+For owner testing of the latest desktop-only Keychain fix, use the verified [Mac preview d10cd6d](https://github.com/itshak/Daedalus/releases/tag/desktop-preview-d10cd6da159a), and check the [beta operation scope](BETA-OPERATION-SCOPE.md). This is a beta test candidate, not evidence that all game operations or the live deployment are accepted.
 
 ## Version-gated Vercel deployment policy
 
@@ -44,3 +44,10 @@ The clean server-only installation must pass `daedalus doctor --smoke` in a fres
 ## Subsequent beta versions
 
 The same immutable release staging procedure accepts later coordinated 0.x versions (including v0.1.1), with matching Python, runtime, web package and both lockfile version fields. It still requires the exact current main SHA, all seven successful workflows, matching preview tag and DMG checksum. It cannot publish a stable release or replace a published version. A version bump and release approval are separate from this preparation.
+
+## Verified v0.1.1 rollout (2026-11-28)
+
+- All seven workflows at e122bf4 completed successfully; coordinated prerelease published with matching DMG and checksum (SHA-256 `c0c3cf54ecf4e97f38fafa8e78d2a60b351266a1ea3b8fc818a597cfab07374a`).
+- Production backend verified active at v0.1.1; Vercel production READY at e122bf4 with the public domain alias. Prior backend package/revision and private durable receipt backups preserved. Protected credential store was not overwritten.
+- Desktop-only Keychain preview d10cd6d passed all six applicable post-merge workflows and its DMG checksum. No API change or coordinated version bump; the immutable versioned v0.1.1 release remains untouched.
+- Owner acceptance remains open (#60 and #124). Final engineering release gate remains in E6 until E1/E2 are complete.
