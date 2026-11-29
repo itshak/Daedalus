@@ -18,7 +18,7 @@ STATUSES = frozenset({
     "canceled", "operator_reconciled",
 })
 _IDENTITY = re.compile(r"[0-9a-f]{64}")
-_ACCOUNT = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+_ACCOUNT = re.compile(r"[a-z][a-z0-9_-]{0,47}")
 
 
 def _uuid(value: str) -> bool:
@@ -32,12 +32,12 @@ def metric_coverage() -> dict[str, object]:
     """Actual available telemetry, not desired domain coverage or game results."""
     return {"version": SCHEMA_VERSION, "operations": {
         name: {
-            "coverage": "not_instrumented" if operation_workflow(name)["desktop"] == "native"
+            "coverage": "partial_receipt_observations" if operation_workflow(name)["desktop"] == "native"
             else "unavailable",
             "planned_metrics": ["receipt_status", "last_observed_at"]
             if operation_workflow(name)["desktop"] == "native" else [],
             "domain_metrics": None,
-            "unavailable_reason": "observation_not_connected"
+            "unavailable_reason": "domain_and_recovery_not_instrumented"
             if operation_workflow(name)["desktop"] == "native" else "not_managed_automation",
         } for name in sorted(ALL_REVIEWED_NAMES)
     }}
@@ -81,6 +81,8 @@ class TaskTelemetry:
             if version == 0:
                 with conn:
                     conn.execute("BEGIN IMMEDIATE")
+                    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' LIMIT 1").fetchone():
+                        raise TelemetryUnavailable("Existing database is not a telemetry journal")
                     conn.execute("""CREATE TABLE IF NOT EXISTS logical_tasks (
                         account_id TEXT NOT NULL, identity TEXT NOT NULL,
                         logical_id TEXT NOT NULL, operation TEXT NOT NULL,
@@ -150,11 +152,31 @@ class TaskTelemetry:
             )
             return True
 
+    def collection(self, account_id: str, identity: str, *,
+                   before: int | None = None, limit: int = 50) -> dict:
+        self._scope(account_id, identity)
+        if (type(limit) is not int or not 1 <= limit <= 100
+                or (before is not None and (type(before) is not int or not 1 <= before < 2**53))):
+            raise ValueError("Invalid telemetry query")
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT rowid,logical_id,operation,status,last_observed_at FROM logical_tasks "
+                "WHERE account_id=? AND identity=? AND rowid<? ORDER BY rowid DESC LIMIT ?",
+                (account_id, identity, before or 2**53-1, limit+1),
+            ).fetchall()
+        return {"schema_version": SCHEMA_VERSION, "account_id": account_id,
+                "completeness": "partial",
+                "tasks": [{"logical_task_id": row[1], "operation": row[2],
+                           "receipt_status": row[3], "last_observed_at": row[4],
+                           "execution_status": None, "domain_metrics": None}
+                          for row in rows[:limit]],
+                "next_before": rows[limit-1][0] if len(rows) > limit else None}
+
     def detail(self, account_id: str, identity: str, logical_id: str,
                *, before: int | None = None, limit: int = 50) -> dict:
         self._scope(account_id, identity)
         if (not _uuid(logical_id) or type(limit) is not int or not 1 <= limit <= 100
-                or (before is not None and (type(before) is not int or not 1 <= before < 2**63))):
+                or (before is not None and (type(before) is not int or not 1 <= before < 2**53))):
             raise ValueError("Invalid telemetry query")
         with closing(self._connect()) as conn:
             task = conn.execute(
@@ -168,7 +190,7 @@ class TaskTelemetry:
                 "SELECT event_id,status,observed_at FROM receipt_events "
                 "WHERE account_id=? AND identity=? AND logical_id=? AND event_id<? "
                 "ORDER BY event_id DESC LIMIT ?",
-                (account_id, identity, logical_id, before or 2**63-1, limit+1),
+                (account_id, identity, logical_id, before or 2**53-1, limit+1),
             ).fetchall()
         return {
             "schema_version": SCHEMA_VERSION, "logical_task_id": logical_id,
@@ -178,3 +200,51 @@ class TaskTelemetry:
                        for row in rows[:limit]],
             "next_before": rows[limit-1][0] if len(rows) > limit else None,
         }
+
+
+class ReceiptObserver:
+    """Bounded, best-effort handoff; never write SQLite on a dispatch thread."""
+
+    def __init__(self, journal: TaskTelemetry, *, capacity: int = 1024):
+        from queue import Queue
+        from threading import Event, Thread
+
+        self.journal = journal
+        self.degraded = Event()
+        self._stopping = Event()
+        self._pending = Queue(maxsize=capacity)
+        self._worker = Thread(target=self._run, name="daedalus-telemetry", daemon=True)
+        self._worker.start()
+
+    def record(self, account_id: str, identity: str, logical_id: str,
+               operation: str, status: str) -> None:
+        from queue import Full
+
+        if self._stopping.is_set():
+            self.degraded.set()
+            return
+        try:
+            self._pending.put_nowait((account_id, identity, logical_id, operation, status))
+        except Full:
+            self.degraded.set()
+
+    def _run(self) -> None:
+        from queue import Empty
+
+        while not self._stopping.is_set() or not self._pending.empty():
+            try:
+                observation = self._pending.get(timeout=0.1)
+            except Empty:
+                continue
+            try:
+                self.journal.observe(*observation)
+            except (OSError, sqlite3.Error, TelemetryUnavailable, ValueError):
+                self.degraded.set()
+            finally:
+                self._pending.task_done()
+
+    def close(self) -> None:
+        self._stopping.set()
+        self._worker.join(timeout=0.5)
+        if self._worker.is_alive():
+            self.degraded.set()

@@ -76,3 +76,19 @@ def test_quota_rejection_is_atomic(tmp_path, monkeypatch):
     with pytest.raises(TelemetryUnavailable):
         journal.observe("a", IDENTITY, rid, "trainArmy", "started")
     assert journal.detail("a", IDENTITY, rid)["receipt_status"] == "dispatching"
+
+
+def test_foreign_database_is_not_modified(tmp_path):
+    directory = tmp_path / "private"
+    directory.mkdir(mode=0o700)
+    path = directory / "foreign.sqlite3"
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE authoritative_receipts (id TEXT)")
+    path.chmod(0o600)
+    journal = TaskTelemetry(path)
+    with pytest.raises(TelemetryUnavailable):
+        journal.observe("a", IDENTITY, str(uuid4()), "trainArmy", "dispatching")
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 0
+        assert conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() == [
+            ("authoritative_receipts",)]

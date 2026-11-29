@@ -91,6 +91,8 @@ def main(argv: list[str] | None = None) -> int:
         help="Opt in to authorized start/list/stop of existing-session IkaBot tasks",
     )
     serve.add_argument("--task-ledger", help="Private SQLite idempotency ledger outside checkout")
+    serve.add_argument("--task-telemetry", metavar="PATH",
+                       help="Opt-in experimental private receipt telemetry journal (disabled by default)")
     serve.add_argument(
         "--enable-auto-recovery", action="store_true",
         help="Enable verified 5-minute recovery (automatic with monitored task control)",
@@ -342,6 +344,8 @@ def main(argv: list[str] | None = None) -> int:
                 parser.error("--enable-task-control requires --connect-existing-ipc")
             if args.task_ledger and not args.enable_task_control:
                 parser.error("--task-ledger requires --enable-task-control")
+            if args.task_telemetry and not args.enable_task_control:
+                parser.error("--task-telemetry requires --enable-task-control")
             if args.monitor_existing_sessions and not args.enable_task_control:
                 parser.error("--monitor-existing-sessions requires --enable-task-control")
             if args.enable_auto_recovery and args.disable_auto_recovery:
@@ -434,6 +438,7 @@ def main(argv: list[str] | None = None) -> int:
                     configured, owner, ipc, ledger_path=args.task_ledger,
                     active_validation=args.monitor_existing_sessions,
                     recovery_store=recovery_store,
+                    telemetry_path=args.task_telemetry,
                 )
                 if args.monitor_existing_sessions:
                     from daedalus.auth_assistance import AssistanceBroker

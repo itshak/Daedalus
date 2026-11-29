@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import os
 import secrets
+import sqlite3
 import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
@@ -67,6 +68,7 @@ from daedalus.task_control import (
     TaskRejected,
     TaskUnavailable,
 )
+from daedalus.task_telemetry import SCHEMA_VERSION, TelemetryUnavailable
 from daedalus.warehouse import CityWarehouseSnapshot
 
 logger = logging.getLogger("daedalus.api")
@@ -612,6 +614,8 @@ def create_app(
             "structured_engine_dispatch": task_controller is not None,
             "session_monitoring": recovery_monitor is not None,
             "synthetic_demo": demo_mode,
+            "task_telemetry_version": (SCHEMA_VERSION
+                if getattr(task_controller, "telemetry_enabled", False) else None),
         }
 
     @app.get("/api/v1/engine/connected-accounts", dependencies=[Depends(authorized)])
@@ -1795,6 +1799,29 @@ def create_app(
             raise HTTPException(status_code=422, detail="Invalid activity filter") from exc
         except (TaskUnavailable, OSError) as exc:
             raise HTTPException(status_code=503, detail="Activity unavailable") from exc
+
+    def telemetry_page(account_id: str, logical_id: str | None, before: int | None, limit: int):
+        controller = require_task_controller(account_id)
+        if not getattr(controller, "telemetry_enabled", False):
+            raise HTTPException(status_code=503, detail="Task telemetry disabled")
+        try:
+            return controller.logical_tasks(account_id, logical_id=logical_id, before=before, limit=limit)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Logical task not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="Invalid telemetry query") from exc
+        except (TaskUnavailable, TelemetryUnavailable, OSError, sqlite3.Error) as exc:
+            raise HTTPException(status_code=503, detail="Task telemetry unavailable") from exc
+
+    @app.get("/api/v1/accounts/{account_id}/logical-tasks", dependencies=[Depends(authorized)])
+    def logical_tasks(account_id: str, before: int | None = None, limit: int = 50):
+        return telemetry_page(account_id, None, before, limit)
+
+    @app.get("/api/v1/accounts/{account_id}/logical-tasks/{logical_id}",
+             dependencies=[Depends(authorized)])
+    def logical_task_detail(account_id: str, logical_id: str,
+                            before: int | None = None, limit: int = 50):
+        return telemetry_page(account_id, logical_id, before, limit)
 
     @app.get("/api/v1/accounts/{account_id}/tasks", dependencies=[Depends(authorized)])
     def list_account_tasks(account_id: str) -> dict[str, object]:

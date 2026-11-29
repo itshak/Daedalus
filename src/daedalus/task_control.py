@@ -28,6 +28,7 @@ from daedalus.account_sessions import (
 from daedalus.accounts import Account
 from daedalus.engine_ipc import ControlledIPCClient, EngineTaskRejected
 from daedalus.engine_registry import inspect_engine
+from daedalus.task_telemetry import ReceiptObserver, TaskTelemetry
 
 _REQUEST_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
 _SECRET_WORDS = frozenset({
@@ -399,6 +400,7 @@ class TaskController:
         ledger_path: str | Path | None = None,
         active_validation: bool = False,
         recovery_store: Any | None = None,
+        telemetry_path: str | Path | None = None,
     ) -> None:
         self._active_validation = active_validation
         self._recovery_store = recovery_store
@@ -416,6 +418,37 @@ class TaskController:
             capability.name for capability in inspect_engine()
             if capability.kind == "background_task"
         }
+
+        if telemetry_path is not None and Path(telemetry_path).resolve() == self._ledger.path.resolve():
+            raise ValueError("Telemetry must use a separate database")
+        self._telemetry = (ReceiptObserver(TaskTelemetry(telemetry_path))
+                           if telemetry_path is not None else None)
+
+    @property
+    def telemetry_enabled(self) -> bool:
+        return self._telemetry is not None
+
+    def _observe_receipt(self, account: Account, request_id: str, task: str,
+                         status: str, *, manual: bool = True) -> None:
+        # Recovery requests need an authoritative desired-job binding before
+        # they can be attached. Never invent a fresh logical task for a resume.
+        if self._telemetry is not None and manual:
+            self._telemetry.record(account.id, queue_identity(account), request_id, task, status)
+
+    def logical_tasks(self, account_id: str, *, logical_id: str | None = None,
+                      before: int | None = None, limit: int = 50) -> dict:
+        account = self._accounts[account_id]
+        if self._telemetry is None:
+            raise TaskUnavailable("Task telemetry is disabled")
+        observer = self._telemetry
+        if logical_id is None:
+            page = observer.journal.collection(account.id, queue_identity(account),
+                                               before=before, limit=limit)
+        else:
+            page = observer.journal.detail(account.id, queue_identity(account), logical_id,
+                                           before=before, limit=limit)
+        return {**page, "account_id": account_id,
+                "observation_degraded": observer.degraded.is_set()}
 
     def _account(self, account_id: str) -> Account:
         account = self._accounts.get(account_id)
@@ -569,11 +602,14 @@ class TaskController:
         if not isinstance(request_id, str) or not _REQUEST_ID.fullmatch(request_id):
             raise ValueError("Invalid queued request ID")
         with self._mutex:
-            if not any(row["account_id"] == account_id and row["request_id"] == request_id
-                       and row["identity"] == queue_identity(self._accounts[account_id])
-                       for row in self._ledger.queued()):
+            account = self._accounts[account_id]
+            queued = next((row for row in self._ledger.queued()
+                           if row["account_id"] == account_id and row["request_id"] == request_id
+                           and row["identity"] == queue_identity(account)), None)
+            if queued is None:
                 raise ValueError("Queued request unavailable")
             self._ledger.cancel_queued(account_id, request_id)
+            self._observe_receipt(account, request_id, queued["task"], "canceled")
         return {"account_id": account_id, "request_id": request_id, "status": "canceled"}
 
     def queue_tick(self) -> None:
@@ -620,6 +656,7 @@ class TaskController:
                     # original durable receipt and uncertainty fence.
                     try:
                         self._ledger.cancel_queued(aid, rid, status="rejected")
+                        self._observe_receipt(account, rid, task, "rejected")
                     except ValueError:
                         pass
                 except Exception:  # noqa: BLE001, S112 - one disconnected account must not block other lanes
@@ -724,7 +761,9 @@ class TaskController:
                     if not prereq["ready"]:
                         raise TaskPrerequisiteMissing(prereq["reason"])
                     self._lease(account)
-                    return self._ledger.enqueue(account, request_id, task, digest, approved, lane)
+                    receipt = self._ledger.enqueue(account, request_id, task, digest, approved, lane)
+                    self._observe_receipt(account, request_id, task, "queued")
+                    return receipt
                 raise TaskPrerequisiteMissing("transport_conflict")
             if task in TRANSPORT_TASKS and self._recovery_store is not None:
                 self._recovery_store.settle_warehouse_jobs(account)
@@ -754,12 +793,14 @@ class TaskController:
                 fresh, receipt = self._ledger.reserve(account.id, request_id, task, digest, queued=True)
                 if not fresh:
                     return receipt
+                self._observe_receipt(account, request_id, task, "dispatching")
             if is_production:
                 try:
                     self._recovery_store.prepare_production(account, request_id, clean["production_plans"])
                 except (ValueError, OSError, sqlite3.Error) as exc:
                     if _queued:
                         self._ledger.finish(account.id, request_id, status="rejected")
+                        self._observe_receipt(account, request_id, task, "rejected")
                     raise TaskUnavailable("Unable to persist production review") from exc
             if is_fixed and track_desired:
                 # Record the immutable original intent before engine dispatch.
@@ -768,18 +809,22 @@ class TaskController:
                 except (ValueError, OSError, sqlite3.Error) as exc:
                     if _queued:
                         self._ledger.finish(account.id, request_id, status="rejected")
+                        self._observe_receipt(account, request_id, task, "rejected")
                     raise TaskUnavailable("Unable to persist fixed transfer intent") from exc
             if not _queued:
                 fresh, receipt = self._ledger.reserve(account.id, request_id, task, digest)
             if not fresh:
                 # Never dispatch again after an ambiguous failure or controller restart.
                 return receipt
+            if not _queued:
+                self._observe_receipt(account, request_id, task, "dispatching", manual=track_desired)
             try:
                 started = self._ipc.start_managed_task(account, task, clean, request_id)
             except EngineTaskRejected as exc:
                 # This specific typed IPC reply proves there was no process
                 # start. Do not block a corrected future request.
                 self._ledger.finish(account.id, request_id, status="rejected")
+                self._observe_receipt(account, request_id, task, "rejected", manual=track_desired)
                 if is_fixed and track_desired:
                     self._recovery_store.finish_fixed_transfer(
                         account, request_id, status="rejected",
@@ -792,6 +837,7 @@ class TaskController:
             except BaseException:
                 # Unknown IPC results could have started a real game operation.
                 self._ledger.finish(account.id, request_id, status="unconfirmed")
+                self._observe_receipt(account, request_id, task, "unconfirmed", manual=track_desired)
                 if is_fixed and track_desired:
                     self._recovery_store.finish_fixed_transfer(
                         account, request_id, status="unconfirmed",
@@ -801,6 +847,7 @@ class TaskController:
                 account.id, request_id, status="started",
                 task_id=str(started["task_id"]), pid=int(started["pid"]),
             )
+            self._observe_receipt(account, request_id, task, "started", manual=track_desired)
             receipt = {"account_id": account.id, "request_id": request_id,
                        "task": task, "status": "started",
                        "task_id": started["task_id"], "pid": started["pid"]}
@@ -918,6 +965,8 @@ class TaskController:
     def close(self) -> None:
         """Release controller leases on shutdown (engine task state persists separately)."""
         self.stop_queue()
+        if self._telemetry is not None:
+            self._telemetry.close()
         with self._mutex:
             for owned in self._owned.values():
                 owned.close()
