@@ -1,3 +1,4 @@
+import {TRANSPORT_CONFLICT_MESSAGE} from "@/lib/preview-request";
 import {controllerTimeout,isReviewPreview,fillPreviewMessage} from "@/lib/preview-request";
 import {validRewardDistributionRequest} from "@/lib/reward-distribution-review";
 import {proxyProfileRoute,validProxyDraft} from "@/lib/proxy-profiles";
@@ -144,8 +145,9 @@ async function proxy(request: NextRequest, context: RouteContext) {
     if (!upstream.ok) {
       audit(upstream.status);
       const detail=parts.at(-1)==="reward-distribution-plan"&&upstream.status===503&&result&&typeof result==="object"&&"detail" in result?fillPreviewMessage(result.detail):null;
+      const transportConflict=upstream.status===409&&result&&typeof result==="object"&&"detail" in result&&result.detail===TRANSPORT_CONFLICT_MESSAGE?TRANSPORT_CONFLICT_MESSAGE:null;
       const militaryError=upstream.status===503&&parts.length===3&&parts[0]==="accounts"?(parts[2]==="military"?"Military inventory unavailable. Check account connection and refresh.":parts[2]==="ship-movements"?"Military movements unavailable. Check account connection and refresh.":null):null;
-      return NextResponse.json({error:detail??militaryError??"Backend request could not complete",status:upstream.status},{status:upstream.status>=400&&upstream.status<=599?upstream.status:502,headers:responseHeaders});
+      return NextResponse.json({error:transportConflict??detail??militaryError??"Backend request could not complete",status:upstream.status},{status:upstream.status>=400&&upstream.status<=599?upstream.status:502,headers:responseHeaders});
     }
     audit(upstream.status);
     return NextResponse.json(result, { status: upstream.status, headers: responseHeaders });

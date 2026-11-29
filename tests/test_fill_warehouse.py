@@ -221,7 +221,7 @@ def test_fill_preview_actual_worker_handler_to_controller_api(offline, monkeypat
             with pytest.raises(ValueError):
                 validate_ticket({**result.json(), "recovery_reason": "unknown"}, "alpha", "fillCityWarehouse", DRAFT)
             assert [r["action"] for r in requests] == [
-                "task_preflight_existing", "list_sessions", "list_cities_existing", "preview_fill_existing",
+                "task_preflight_existing", "list_tasks_existing", "list_sessions", "list_cities_existing", "preview_fill_existing",
             ]
 
             def bad_source(_s, cid):

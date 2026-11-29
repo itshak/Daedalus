@@ -680,6 +680,8 @@ def create_app(
                     raise FillPreviewUnavailable("fill_session_unavailable") from None
                 raise
             if preflight.get("ready") is not True or preflight.get("unresolved_request") is not False:
+                if preflight.get("reason") == "transport_conflict":
+                    raise HTTPException(status_code=409, detail=str(TaskPrerequisiteMissing("transport_conflict")))
                 if task == "fillCityWarehouse":
                     raise FillPreviewUnavailable("fill_preflight_unavailable")
                 raise ValueError("Prerequisites unavailable")

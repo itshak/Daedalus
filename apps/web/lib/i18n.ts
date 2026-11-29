@@ -2,6 +2,9 @@
 export type Locale = "en" | "ru";
 export const LOCALE_COOKIE = "daedalus-locale";
 export const RU: Readonly<Record<string, string>> = {
+  "Another transport task is running on this account. Finish or stop it before starting this operation.": "На этом аккаунте уже выполняется другая транспортная задача. Дождитесь её завершения или остановите её перед запуском этой операции.",
+  "transport_conflict": "Уже выполняется другая транспортная задача",
+
   "All selected accounts": "Все выбранные аккаунты",
   "Apply the same settings independently to every selected account.": "Применить одинаковые настройки отдельно к каждому выбранному аккаунту.",
   "All owned cities in each account": "Все собственные города каждого аккаунта",

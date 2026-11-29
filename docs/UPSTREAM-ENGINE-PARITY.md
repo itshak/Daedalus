@@ -334,3 +334,14 @@ activity API once after a failed or mismatched launch response. Only an exact
 matching started or rejected receipt resolves uncertainty. A definitive
 rejection is shown separately and independent approved accounts may continue;
 an unknown outcome still stops further dispatch. No launch is retried.
+
+### Warehouse transport conflict preflight
+
+Warehouse filling already excludes overlapping managed transport jobs to
+preserve its fixed-cargo journal and incoming-space accounting. Apply the
+same controller predicate before review and before dispatch. Report the
+typed transport_conflict prerequisite (including a deterministic HTTP 409
+when a conflict appears after review) rather than suggesting an uncertain
+launch. Do not interrupt, replay or automatically stop existing transport
+jobs. Zero currently free vessels remains compatible with a reviewed
+warehouse transfer when the account otherwise meets the prerequisites.

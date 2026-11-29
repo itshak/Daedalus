@@ -283,3 +283,19 @@ def test_protected_transport_unavailable_is_deterministic_before_dispatch(fixtur
         controller.start("alpha", "alertAttacks", {}, str(uuid.uuid4()), confirmed=True)
     assert not ipc.sent
     assert TaskLedger(temp / "ledger.sqlite3").entries("alpha") == []
+
+
+def test_transport_conflict_is_visible_before_review_and_launch(fixtures):
+    controller, ipc, _, temp = fixtures
+    ipc.list_managed_tasks = lambda account: [{"task": "distributeResources", "status": "running"}]
+    readiness = controller.preflight("alpha", "fillCityWarehouse")
+    assert readiness["ready"] is False
+    assert readiness["reason"] == "transport_conflict"
+    with pytest.raises(TaskPrerequisiteMissing, match="Another transport task"):
+        controller.start("alpha", "fillCityWarehouse", {}, str(uuid.uuid4()), confirmed=True)
+    assert not ipc.sent
+    assert not TaskLedger(temp / "ledger.sqlite3").entries("alpha")
+    ipc.list_managed_tasks = lambda account: [{"task": "distributeResources", "status": "finished"}]
+    assert controller.preflight("alpha", "fillCityWarehouse")["ready"] is True
+    ipc.list_managed_tasks = lambda account: [{"task": "fillCityWarehouse", "status": "running"}]
+    assert controller.preflight("alpha", "distributeResources")["reason"] == "transport_conflict"
