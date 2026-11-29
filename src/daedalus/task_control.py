@@ -58,12 +58,14 @@ class TaskPrerequisiteMissing(TaskUnavailable):
     """A known, deterministic nonsecret prerequisite failed before dispatch."""
 
     def __init__(self, reason: str) -> None:
-        if reason not in {"notifications_required", "protected_transport_unavailable"}:
+        if reason not in {"notifications_required", "protected_transport_unavailable", "transport_conflict"}:
             raise ValueError("Unknown task prerequisite")
         self.reason = reason
-        super().__init__("Configure Telegram or Discord notifications before starting this alert"
-                         if reason == "notifications_required" else
-                         "This operation is not supported by the protected cookie worker")
+        super().__init__({
+            "notifications_required": "Configure Telegram or Discord notifications before starting this alert",
+            "protected_transport_unavailable": "This operation is not supported by the protected cookie worker",
+            "transport_conflict": "Another transport task is running on this account. Finish or stop it before starting this operation.",
+        }[reason])
 
 
 class TaskConflict(RuntimeError):
@@ -400,12 +402,22 @@ class TaskController:
             return tuple(lease for lease in self._owned.values()
                          if lease.phase is not SessionPhase.CLOSED)
 
+    def _transport_conflict(self, account: Account, task: str) -> bool:
+        if task not in TRANSPORT_TASKS:
+            return False
+        active = {row.get("task") for row in self._ipc.list_managed_tasks(account)
+                  if row.get("status") in {"running", "stopping"}}
+        return "fillCityWarehouse" in active or (
+            task == "fillCityWarehouse" and bool(active & TRANSPORT_TASKS))
+
     def preflight(self, account_id: str, task: str) -> dict[str, object]:
         """Never reserve a dispatch; return only checked prerequisites."""
         if task not in self._supported:
             raise ValueError("Unsupported engine task")
         account = self._account(account_id)
         result = self._ipc.preflight_task(account, task)
+        if result["ready"] and self._transport_conflict(account, task):
+            result = {**result, "ready": False, "reason": "transport_conflict"}
         return {"account_id": account_id, **result,
                 "unresolved_request": self._ledger.has_unresolved(account_id) or (
                     self._recovery_store is not None and self._recovery_store.production_blocked(account))}
@@ -480,12 +492,9 @@ class TaskController:
                     for row in self._ipc.list_managed_tasks(account)):
                 raise TaskUnavailable("Stop existing worker assignment tasks first")
             if task in TRANSPORT_TASKS:
-                active = {row.get("task") for row in self._ipc.list_managed_tasks(account)
-                          if row.get("status") in {"running", "stopping"}}
-                if ("fillCityWarehouse" in active or
-                        (task == "fillCityWarehouse" and active & TRANSPORT_TASKS)):
-                    raise TaskUnavailable("Stop overlapping warehouse transport tasks first")
-                if self._recovery_store is not None and "fillCityWarehouse" not in active:
+                if self._transport_conflict(account, task):
+                    raise TaskPrerequisiteMissing("transport_conflict")
+                if self._recovery_store is not None:
                     self._recovery_store.settle_warehouse_jobs(account)
                     if not track_desired and self._recovery_store.warehouse_transport_uncertain(account):
                         raise TaskUnavailable("Uncertain warehouse cargo requires reconciliation")

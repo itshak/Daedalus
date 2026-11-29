@@ -1,6 +1,6 @@
 "use client";
 import {confirmedLaunch,activityReceipt} from "../lib/launch-receipt";
-import {fillPreviewMessage,fillPreviewHttpMessage} from "../lib/preview-request";
+import {fillPreviewMessage,fillPreviewHttpMessage,TRANSPORT_CONFLICT_MESSAGE} from "../lib/preview-request";
 import {parseRewardDistributionReview,policyTask,reviewRoute} from "../lib/reward-distribution-review";
 import {QueueReviewButton} from "./reviewed-batch-queue";
 import Image from "next/image";
@@ -19,6 +19,10 @@ async function api(path:string, body?:unknown):Promise<unknown> {
     method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)
   })});
   if (!response.ok) {
+    if(response.status===409){
+      const data=await response.clone().json().catch(()=>null);
+      if(data?.error===TRANSPORT_CONFLICT_MESSAGE)throw new Error(TRANSPORT_CONFLICT_MESSAGE);
+    }
     if(path.endsWith("/reward-distribution-plan")||path.endsWith("/shipment-plan")){
       const data=await response.json().catch(()=>null);
       const message=fillPreviewMessage(data?.error);
@@ -40,6 +44,7 @@ export function NativeAutomationEditor({account,accountName,task,enabled,role,ba
   const [cities,setCities]=useState<City[]>([]);
   const [ready,setReady]=useState(false);
   const [protectedUnavailable,setProtectedUnavailable]=useState(false);
+  const [transportConflict,setTransportConflict]=useState(false);
   const [loading,setLoading]=useState(Boolean(account&&enabled));
   const [loadError,setLoadError]=useState(false);
   const [routes,setRoutes]=useState<Route[]>([route(1)]);
@@ -91,6 +96,7 @@ export function NativeAutomationEditor({account,accountName,task,enabled,role,ba
     ]).then(([p,c])=>{
       if (!alive)return;
       setReady(readyPreflight(p,account,task));
+      setTransportConflict(!!p&&typeof p==="object"&&"reason" in p&&p.reason==="transport_conflict");
       setProtectedUnavailable(!!p&&typeof p==="object"&&"reason" in p&&p.reason==="protected_transport_unavailable");
       if (cityTask) setCities(scopedCities(c,account));
     }).catch(()=>{if(alive)setLoadError(true);}).finally(()=>{if(alive)setLoading(false);});
@@ -239,13 +245,16 @@ export function NativeAutomationEditor({account,accountName,task,enabled,role,ba
       }
       const current=await api(prefix+"/tasks/preflight?task="+encodeURIComponent(task));
       if(!mounted.current)return;
-      if(!readyPreflight(current,account,task)){setMessage("Readiness changed; refresh and review again.");return;}
+      if(!readyPreflight(current,account,task)){
+        setMessage(current&&typeof current==="object"&&"reason" in current&&current.reason==="transport_conflict"?TRANSPORT_CONFLICT_MESSAGE:"Readiness changed; refresh and review again.");return;
+      }
       const rid=crypto.randomUUID();
       setLaunchRequestId(rid);
+      let knownConflict=false;
       const outcome=await confirmedLaunch(
-        ()=>review.previewId?api(prefix+"/tasks/"+reviewRoute(task),{preview_id:review.previewId,confirmed:true,request_id:rid}):needsShipmentReview&&shipment?.preview_id?api(prefix+"/tasks/"+(task==="distributeResources"?"distribution-start":"shipment-start"),{preview_id:shipment.preview_id,confirmed:true,request_id:rid}):api(prefix+"/tasks",{task,config:review.config,confirmed:true,request_id:rid}),
+        async()=>{try{return await (review.previewId?api(prefix+"/tasks/"+reviewRoute(task),{preview_id:review.previewId,confirmed:true,request_id:rid}):needsShipmentReview&&shipment?.preview_id?api(prefix+"/tasks/"+(task==="distributeResources"?"distribution-start":"shipment-start"),{preview_id:shipment.preview_id,confirmed:true,request_id:rid}):api(prefix+"/tasks",{task,config:review.config,confirmed:true,request_id:rid}));}catch(error){if(error instanceof Error&&error.message===TRANSPORT_CONFLICT_MESSAGE)knownConflict=true;throw error;}},
         ()=>api(prefix+"/activity?limit=50"),account,task,rid);
-      if(mounted.current)showLaunchOutcome(outcome);
+      if(mounted.current){if(knownConflict&&outcome==="uncertain"){setLaunchOutcome("rejected");setMessage(TRANSPORT_CONFLICT_MESSAGE);}else showLaunchOutcome(outcome);}
     } catch {if(mounted.current)showLaunchOutcome("uncertain");}
     finally {if(mounted.current)setBusy(false);inFlight.current=false;}
   };
@@ -263,7 +272,7 @@ export function NativeAutomationEditor({account,accountName,task,enabled,role,ba
     finally{if(mounted.current)setBusy(false);inFlight.current=false;}
   };
   return <section className="native-automation-editor">
-    {batchTargets?<p>{batchValid?t("Each selected account is checked before any launch."):t("Select 1–32 enabled accounts.")}</p>:loading?<p role="status">{t("Retrieving authenticated controller data…")}</p>:loadError||!ready?<p role="alert">{t(protectedUnavailable?"This operation is unavailable on protected cookie workers.":"Task prerequisites are not ready. Check the account and notifications.")}</p>:<p>{t("Ready to review")}</p>}
+    {batchTargets?<p>{batchValid?t("Each selected account is checked before any launch."):t("Select 1–32 enabled accounts.")}</p>:loading?<p role="status">{t("Retrieving authenticated controller data…")}</p>:loadError||!ready?<p role="alert">{t(transportConflict?TRANSPORT_CONFLICT_MESSAGE:protectedUnavailable?"This operation is unavailable on protected cookie workers.":"Task prerequisites are not ready. Check the account and notifications.")}</p>:<p>{t("Ready to review")}</p>}
     {cityTask&&task!=="sendResources"&&!(task==="resourceTransportManager"&&mode==="consolidate")&&!loading&&cities.length<2&&<p role="alert">{t("At least two authenticated cities are required.")}</p>}
     <fieldset disabled={busy||locked||(batchTargets?!batchValid:loading||!enabled)||role==="viewer"}>
       <legend>{t("Settings")}</legend>
