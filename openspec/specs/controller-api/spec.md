@@ -351,15 +351,19 @@ Managed world scans SHALL store only bounded aggregate island observations in an
 
 ### Requirement: Reviewed reward, distribution and trade operations
 
-The controller SHALL obtain bounded account-scoped daily advisor, exact distribution or market observations before issuing a short-lived operation-specific launch ticket. Both native clients SHALL independently validate the reviewed quantities, scope and applicable cost or storage observations and MAY queue separately reviewed accounts. A ticket SHALL NOT authorize another account or operation. Generic launch SHALL reject these operations. The worker SHALL reject a changed distribution allocation or changed market quote before the affected submission. A reviewed listing SHALL NOT overwrite existing listings. Observations SHALL NOT be presented as guaranteed future rewards or proof of game-side execution.
+The controller SHALL obtain bounded account-scoped daily advisor, exact distribution or market observations before issuing a short-lived operation-specific launch ticket. Both native clients SHALL independently validate the reviewed quantities, scope and applicable cost or storage observations and MAY queue separately reviewed accounts. A ticket SHALL NOT authorize another account or operation. Generic launch SHALL reject these operations. The worker SHALL preserve the exact approved distribution routes and quantities, revalidating fresh ownership, producer eligibility, stock, wine reserve and destination storage before launch instead of demanding an identical recalculated allocation. The worker SHALL reject infeasible reviewed cargo or a changed market quote before the affected submission. A reviewed listing SHALL NOT overwrite existing listings. Observations SHALL NOT be presented as guaranteed future rewards or proof of game-side execution.
 
 #### Scenario: Independent multi-account review
 - **WHEN** each selected account has its own valid reviewed ticket
 - **THEN** the batch dispatches only those reviewed configurations with independent receipts
 
-#### Scenario: A quote or allocation changes
-- **WHEN** the worker finds a changed reviewed quote or distribution allocation
+#### Scenario: A quote or approved cargo becomes infeasible
+- **WHEN** the worker finds a changed reviewed market quote or the approved distribution cargo no longer fits current stock, reserve or storage
 - **THEN** the worker stops rather than substituting a different transaction
+
+#### Scenario: Passive production changes a recalculated distribution
+- **WHEN** the originally approved cargo remains feasible
+- **THEN** the worker dispatches exactly the approved routes without recalculating the allocation.
 
 ### Requirement: Account-attested policy reviews
 Research, tavern, miracle, shrine and workshop native workflows SHALL issue account-scoped, expiring review tickets using existing authenticated inventory observations and strict typed drafts. Both clients SHALL independently check the selected scope and relevant observed choices, state or targets. Independent reviewed batches SHALL preserve account-specific configurations and receipts. Generic launch SHALL NOT bypass the reviewed endpoints. Current observations SHALL NOT be presented as guarantees of future eligibility, cost or successful game execution.
