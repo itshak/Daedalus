@@ -75,8 +75,14 @@ def getFavor(session, cityid, pos):
         get_fav = session.get(fav_url, noIndex=True)
         load_fav = json.loads(get_fav, strict=False)
         favor = load_fav[2][1]["currentFavor"]
+        if getattr(session, "_daedalus_cookies_only", False) is True:
+            if type(favor) not in (str, int) or not re.fullmatch(r"[0-9]{1,10}", str(favor)):
+                raise ValueError("Invalid protected shrine favor")
+            return int(favor)
         return favor
     except Exception as e:
+        if getattr(session, "_daedalus_cookies_only", False) is True:
+            raise RuntimeError("Protected shrine favor could not be observed") from None
         print(e)
         return 0
 

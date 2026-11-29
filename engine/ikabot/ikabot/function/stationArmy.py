@@ -1,3 +1,4 @@
+from ikabot.helpers.previewReads import preview_reads
 from ikabot.helpers.decorators import configurator, task
 from ikabot.helpers import pedirInfo
 from ikabot.helpers.taskConfig import requireOwnCity, getCityById
@@ -257,6 +258,7 @@ def _station_batch(session, city_id, destination_city_id, ground, all_origins=Fa
     return plan, routes
 
 
+@preview_reads
 def preview_native_station(session, city_id, destination_city_id, ground, all_origins=False, both=False):
     return _station_batch(session, city_id, destination_city_id, ground, all_origins, both)[0]
 

@@ -21,10 +21,10 @@ jobs:
     env:
       QT_QPA_PLATFORM: cocoa
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
       - name: Install source and Mac builder
@@ -100,14 +100,14 @@ jobs:
           hdiutil detach "$mount_dir"
           trap - EXIT
       - name: Upload drag-and-drop macOS DMG
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Daedalus-macos-dmg
           path: dist/Daedalus-macos-preview.dmg
           if-no-files-found: error
           retention-days: 7
       - name: Upload legacy ZIP preview as an alternative
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Daedalus-macos-app-preview
           path: dist/Daedalus-macos-preview.zip
@@ -126,7 +126,7 @@ jobs:
       contents: write
     steps:
       - name: Retrieve verified DMG from the successful macOS build
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: Daedalus-macos-dmg
           path: release-assets

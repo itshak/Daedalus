@@ -632,3 +632,26 @@ def test_active_validation_transient_http_failure_is_not_negative_session_eviden
     })
     assert reply["status"] == "error"
     assert "session_valid" not in reply
+
+
+def test_cookie_worker_preflight_reports_unsupported_legacy_operations():
+    from ikabot.helpers.nativeMutationForms import COOKIE_UNSUPPORTED_TASKS
+
+    session = make_session()
+    session._daedalus_cookies_only = True
+    server = IPCServer(default_session=session)
+    with patch("ikabot.helpers.ipc.Session.from_saved", side_effect=AssertionError("login!")):
+        for task in COOKIE_UNSUPPORTED_TASKS:
+            result = server.handle_request({
+                "action": "task_preflight_existing", "world": "s301-en",
+                "player": "ExamplePlayer", "task": task,
+            })
+            assert result["ready"] is False
+            assert result["reason"] == "protected_transport_unavailable"
+            assert result["checked"] == ["protected_transport"]
+            assert result["notifications_required"] is False
+        assert server.handle_request({
+            "action": "task_preflight_existing", "world": "s301-en",
+            "player": "ExamplePlayer", "task": "stationArmy",
+        })["ready"] is True
+    assert not server._daedalus_tasks

@@ -40,11 +40,11 @@ def web_stack(tmp_path):
     token = secrets.token_urlsafe(40)
     access = jwt()
     counts = Counter()
-    state = {"disabled": False, "running": False, "request_id":None, "ambiguous":False,
+    state = {"anonymous": False, "disabled": False, "running": False, "request_id":None, "ambiguous":False,
              "hidden_accounts": set(), "hold_alpha": False,
              "alpha_started": threading.Event(), "alpha_release": threading.Event(),
              "alpha_finished": threading.Event()}
-    state.update(production_reviews={}, invalid_production=False, production_blocked=False)
+    state.update(production_reviews={}, invalid_production=False, production_blocked=False, distribution_mode=False, distribution_reviews={}, distribution_blocked=False, queue_distribution=False, task_queue={})
     accounts = [{"id":name,"email":name+"@example.invalid","player":"Same player","world":world,"enabled":True,"session_status":"authenticated"} for name,world in [("alpha","s1-en"),("beta","s2-en")]]
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*_):
@@ -64,7 +64,7 @@ def web_stack(tmp_path):
             if path=="/auth/v1/token":
                 if body.get("email")!=USER["email"] or body.get("password")!="fixture-only-password":
                     return self.reply({"message":"Invalid login","code":"invalid_credentials"},400)
-                return self.reply({"access_token":access,"refresh_token":"fixture-refresh","expires_in":3600,"token_type":"bearer","user":USER})
+                return self.reply({"access_token":access,"refresh_token":"fixture-refresh","expires_in":3600,"token_type":"bearer","user":{**USER,"is_anonymous":state["anonymous"]}})
             if path=="/auth/v1/logout":
                 return self.reply({})
             if self.headers.get("Authorization")!="Bearer "+token:
@@ -86,9 +86,47 @@ def web_stack(tmp_path):
                 state["production_reviews"][aid] = ticket
                 return self.reply({"account_id": "wrong" if state["invalid_production"] else aid,
                     "city_id":city,"task":"modifyProduction","ready":True,"plans":plans,"preview_id":ticket,"expires_in":120})
+            if path.endswith("/reward-distribution-plan") and state["distribution_mode"]:
+                aid=path.split("/")[4]
+                ids=[1,3] if aid=="alpha" else [2,4]
+                draft=body["draft"]
+                assert body["task"]=="distributeResources"
+                assert draft=={"resource":"wine","mode":"producers","cities_ids":ids,"useFreighters":False}
+                ticket=("a" if aid=="alpha" else "b")*43
+                state["distribution_reviews"][aid]=ticket
+                observation={"routes":[{"from":ids[0],"to":ids[1],"resources":[0,100,0,0,0],
+                    "origin_name":"Producer "+aid,"destination_name":"Target "+aid,"stock":[0,200,0,0,0],
+                    "destination_space":[1000]*5,"first_load_limit":100,"minimum_loads":1}],
+                    "capacity":100,"available_ships":1,"total_ships":2,"ready":True,"useFreighters":False}
+                return self.reply({"account_id":aid,"task":body["task"],"draft":draft,
+                    "observation":observation,"preview_id":ticket,"expires_in":120})
+            if path.endswith("/tasks/distribution-start") and state["distribution_mode"]:
+                aid=path.split("/")[4]
+                assert body["confirmed"] is True and body["preview_id"]==state["distribution_reviews"][aid]
+                if state["queue_distribution"]:
+                    row={"request_id":body["request_id"],"task":"distributeResources","lane":"transport"}
+                    state["task_queue"].setdefault(aid,[]).append(row)
+                    return self.reply({"account_id":aid,"task":row["task"],"request_id":row["request_id"],
+                                       "status":"queued","task_id":None,"pid":None})
+                return self.reply({"account_id":aid,"task":"distributeResources","request_id":body["request_id"],"status":"started"})
+            if "/tasks/requests/" in path and path.endswith(("/cancel","/move")):
+                aid=path.split("/")[4]
+                rid=path.split("/")[-2]
+                rows=state["task_queue"].get(aid,[])
+                row=next((r for r in rows if r["request_id"]==rid),None)
+                assert body["confirmed"] is True
+                if row is None:return self.reply({},409)
+                if path.endswith("/cancel"):
+                    rows.remove(row)
+                    return self.reply({"account_id":aid,"request_id":rid,"status":"canceled"})
+                offset=-1 if body["direction"]=="up" else 1
+                i=rows.index(row)
+                if 0<=i+offset<len(rows):rows[i],rows[i+offset]=rows[i+offset],rows[i]
+                return self.reply({"account_id":aid,"entries":rows})
             if path=="/api/v1/tasks/reviewed-batch-check":
                 entries=body["entries"]
-                assert all(state["production_reviews"][r["account_id"]]==r["preview_id"] for r in entries)
+                reviews=state["distribution_reviews"] if state["distribution_mode"] else state["production_reviews"]
+                assert all(reviews[r["account_id"]]==r["preview_id"] for r in entries)
                 return self.reply({"account_ids":[r["account_id"] for r in entries],
                     "blocked":[{"account_id":entries[0]["account_id"],"reason":"review_unavailable"}] if state["production_blocked"] else []})
             if path.endswith("/tasks/worker-start"):
@@ -108,7 +146,7 @@ def web_stack(tmp_path):
         def do_GET(self):
             path=urlsplit(self.path).path
             if path=="/auth/v1/user":
-                return self.reply(USER if self.headers.get("Authorization")=="Bearer "+access else {},200 if self.headers.get("Authorization")=="Bearer "+access else 401)
+                return self.reply({**USER,"is_anonymous":state["anonymous"]} if self.headers.get("Authorization")=="Bearer "+access else {},200 if self.headers.get("Authorization")=="Bearer "+access else 401)
             if path=="/rest/v1/web_operators":
                 return self.reply(None if state["disabled"] else {"role":"owner"})
             if self.headers.get("Authorization")!="Bearer "+token:
@@ -116,7 +154,11 @@ def web_stack(tmp_path):
             counts[path]+=1
             if path=="/api/v1/accounts":return self.reply({"accounts":[a for a in accounts if a["id"] not in state["hidden_accounts"]]})
             if path=="/api/v1/health":return self.reply({"mode":"task_control_opt_in","version":"0.1.0"})
-            if path=="/api/v1/capabilities":return self.reply({"operations":[{"name":"alertAttacks","workflow":{"web":"native"}},{"name":"fillCityWarehouse","workflow":{"web":"native"}}]})
+            if path=="/api/v1/capabilities":
+                names=["alertAttacks","fillCityWarehouse"]
+                if state["distribution_mode"]:
+                    names.extend(["distributeResources","sendResources"])
+                return self.reply({"operations":[{"name":name,"workflow":{"web":"native"}} for name in names]})
             if path.startswith("/api/v1/warehouses/"):
                 aid=path.split("/")[-1];is_a=aid=="alpha"
                 if is_a and state["hold_alpha"]:
@@ -140,9 +182,16 @@ def web_stack(tmp_path):
                 return self.reply({"account_id":aid,"observed_at":int(time.time()),"cities":[{"city_id":1,"city_name":"Athens" if aid=="alpha" else "Sparta","troops":[{"unit":"Synthetic Swordsman","amount":17}],"fleet":[{"unit":"Synthetic Ship","amount":3}]}]})
             if path.endswith("/cities"):
                 aid=path.split("/")[-2]
+                if state["distribution_mode"]:
+                    return self.reply({"account_id":aid,"cities":[{"id":i,"name":"City "+str(i)} for i in ([1,3] if aid=="alpha" else [2,4])]})
                 return self.reply({"account_id":aid,"cities":[{"id":1 if aid=="alpha" else 2,"name":"Athens" if aid=="alpha" else "Sparta"}]})
             if path.endswith("/preflight"):
+                if state["distribution_mode"] and state["distribution_blocked"] and path.split("/")[-3]=="beta":
+                    return self.reply({"account_id":"beta","task":"distributeResources","ready":False,"reason":"blocked","unresolved_request":False})
                 return self.reply({"account_id":path.split("/")[-3],"task":parse_qs(urlsplit(self.path).query).get("task",[""])[0],"ready":True,"reason":"Fixture ready","unresolved_request":False})
+            if path.endswith("/task-queue"):
+                aid=path.split("/")[-2]
+                return self.reply({"account_id":aid,"entries":state["task_queue"].get(aid,[])})
             if path.endswith("/activity"):
                 aid=path.split("/")[-2]
                 events=[{"task":"alertAttacks","request_id":state["request_id"],"status":"unconfirmed" if state["ambiguous"] else "started","created_at":1000,"updated_at":1001}] if aid=="alpha" and state["request_id"] else []
@@ -197,6 +246,10 @@ def test_authenticated_dashboard_browser(web_stack):
     assert context.request.get(origin+"/api/controller/accounts").status==401
     assert context.request.post(origin+"/api/login",headers={"Origin":"https://foreign.invalid"},data=login).status==403
     state["disabled"]=False
+    state["anonymous"]=True
+    assert context.request.post(origin+"/api/login",headers={"Origin":origin},data=login).status==401
+    assert not any(c["name"].startswith("sb-") for c in context.cookies())
+    state["anonymous"]=False
     page=context.new_page();page.set_default_timeout(10_000);page.goto(origin+"/login")
     page.get_by_label("Email address").fill(USER["email"])
     page.get_by_label("Password",exact=True).fill("fixture-only-password")
@@ -332,6 +385,9 @@ def test_authenticated_dashboard_browser(web_stack):
     page.get_by_text("Launch not confirmed. Check Activity and existing tasks before retrying.").wait_for()
     assert page.get_by_role("button",name="Start automation").is_disabled()
     assert counts["POST /api/v1/accounts/alpha/tasks"]==2
+    state["anonymous"]=True
+    assert context.request.get(origin+"/api/controller/accounts").status==401
+    state["anonymous"]=False
     state["disabled"]=True
     assert context.request.get(origin+"/api/controller/accounts").status==401
 
@@ -468,3 +524,74 @@ def test_production_priority_review_browser(web_stack):
     page.get_by_text("Reviewed production tasks started. Check execution history for completion.",exact=True).wait_for()
     assert counts["POST /api/v1/accounts/alpha/tasks/worker-start"]==0
     assert counts["POST /api/v1/accounts/beta/tasks/worker-start"]==1
+
+
+def test_all_selected_accounts_distribution_browser(web_stack):
+    context, origin, counts, state = web_stack
+    state["distribution_mode"]=True
+    login=context.request.post(origin+"/api/login",headers={"Origin":origin},
+        data={"email":USER["email"],"password":"fixture-only-password"})
+    assert login.ok
+    page=context.new_page()
+    page.set_default_timeout(15_000)
+    page.goto(origin)
+    page.get_by_role("navigation",name="Main navigation").get_by_role("button",name="Automations").click()
+    page.get_by_role("button",name="Distribute Resources",exact=False).click()
+    account=page.get_by_label("Account",exact=True)
+    account.select_option(label="All selected accounts")
+    page.get_by_text("All owned cities in each account",exact=True).wait_for()
+    state["distribution_blocked"]=True
+    page.get_by_role("button",name="Preview all selected accounts").click()
+    page.get_by_text("Every selected account must have a valid preview before any launch.",exact=True).wait_for()
+    assert not state["distribution_reviews"]
+    state["distribution_blocked"]=False
+    page.get_by_role("button",name="Preview all selected accounts").click()
+    page.get_by_text("Producer alpha → Target alpha: 100",exact=False).wait_for()
+    page.get_by_text("Producer beta → Target beta: 100",exact=False).wait_for()
+    page.get_by_label("I approve starting this automation for all selected accounts").check()
+    # Changing account target must discard the group consent.
+    account.select_option("alpha")
+    assert page.get_by_role("button",name="Start all selected accounts").count()==0
+    account.select_option(label="All selected accounts")
+    page.get_by_role("button",name="Preview all selected accounts").click()
+    page.get_by_label("I approve starting this automation for all selected accounts").check()
+    page.get_by_role("button",name="Start all selected accounts").click()
+    page.get_by_role("heading",name="Batch receipts").wait_for()
+    assert counts["POST /api/v1/accounts/alpha/tasks/distribution-start"]==1
+    assert counts["POST /api/v1/accounts/beta/tasks/distribution-start"]==1
+    page.get_by_role("button",name="Send Resources",exact=False).click()
+    assert page.get_by_label("Account",exact=True).locator('option[value="@selected"]').count()==0
+
+
+def test_persistent_queue_receipt_and_management_browser(web_stack):
+    context, origin, counts, state = web_stack
+    state["distribution_mode"]=True
+    state["queue_distribution"]=True
+    assert context.request.post(origin+"/api/login",headers={"Origin":origin},
+        data={"email":USER["email"],"password":"fixture-only-password"}).ok
+    page=context.new_page()
+    page.set_default_timeout(15000)
+    page.goto(origin)
+    page.get_by_role("navigation",name="Main navigation").get_by_role("button",name="Automations").click()
+    page.get_by_role("button",name="Distribute Resources",exact=False).click()
+    page.get_by_label("Account",exact=True).select_option(label="All selected accounts")
+    page.get_by_role("button",name="Preview all selected accounts").click()
+    page.get_by_label("I approve starting this automation for all selected accounts").check()
+    page.get_by_role("button",name="Start all selected accounts").click()
+    page.get_by_role("heading",name="Batch receipts").wait_for()
+    assert page.get_by_text("queued",exact=False).count()>=2
+    assert counts["POST /api/v1/accounts/alpha/tasks/distribution-start"]==1
+    first=state["task_queue"]["alpha"][0]["request_id"]
+    second="00000000-0000-4000-8000-000000000002"
+    state["task_queue"]["alpha"].append({"request_id":second,"task":"fillCityWarehouse","lane":"transport"})
+    page.get_by_role("navigation",name="Main navigation").get_by_role("button",name="Activity").click()
+    panel=page.locator("section").filter(has=page.get_by_role("heading",name="Task queue",exact=True))
+    panel.get_by_text(second,exact=False).wait_for()
+    panel.get_by_role("button",name="Move up").last.click()
+    page.get_by_text("Queue order updated.",exact=True).wait_for()
+    assert [row["request_id"] for row in state["task_queue"]["alpha"]]==[second,first]
+    page.on("dialog",lambda dialog:dialog.accept())
+    panel.get_by_role("button",name="Cancel queued task").first.click()
+    page.get_by_text("Queued task canceled.",exact=True).wait_for()
+    assert [row["request_id"] for row in state["task_queue"]["alpha"]]==[first]
+    assert len(state["task_queue"]["beta"])==1

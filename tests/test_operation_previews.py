@@ -65,6 +65,9 @@ def test_reviewed_construction_api_uses_opaque_scoped_plan(tmp_path):
         def has_account(self, account):
             return True
 
+        def list_managed_tasks(self, account):
+            return []
+
         def start_managed_task(self, account, task, config, request_id):
             starts.append((account.id, task, config, request_id))
             return {"task_id": "a" * 24, "pid": 1234, "task": task, "status": "running"}
@@ -137,8 +140,8 @@ def test_every_reviewed_start_route_binds_account_operation_and_ticket(monkeypat
     config.write_text('schema = 1\n[[accounts]]\nid = "alpha"\nworld = "s1-en"\nplayer = "Same player"\n[[accounts]]\nid = "beta"\nworld = "s2-en"\nplayer = "Same player"\n')
     starts = []
 
-    def start(account_id, task, config, request_id, *, confirmed):
-        assert confirmed
+    def start(account_id, task, config, request_id, *, confirmed, queue_reviewed=False):
+        assert confirmed and queue_reviewed
         starts.append((account_id, task, config, request_id))
         return {"status": "started", "task": task, "account_id": account_id, "request_id": request_id}
 

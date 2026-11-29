@@ -160,3 +160,19 @@ def test_typed_pre_spawn_rejection_never_exposes_raw_engine_details(tmp_path):
         assert "sensitive" not in str(exc.value)
         assert [c["action"] for c in calls] == [
             "task_preflight_existing", "start_task_existing"]
+
+
+def test_protected_transport_reason_survives_identity_and_schema_validation(tmp_path):
+    def responder(message):
+        if message["action"] == "task_preflight_existing":
+            return {"status":"ok","world":ACCOUNT.world,"player":ACCOUNT.player,
+                    "task":message["task"],"ready":False,
+                    "reason":"protected_transport_unavailable",
+                    "notifications_required":False,"checked":["protected_transport"]}
+        return {"status":"rejected","reason":"protected_transport_unavailable"}
+    with server(tmp_path, responder) as (path, _calls):
+        client = ControlledIPCClient(path)
+        assert client.preflight_task(ACCOUNT,"buyResources")["reason"] == "protected_transport_unavailable"
+        with pytest.raises(EngineTaskRejected) as exc:
+            client.start_managed_task(ACCOUNT,"buyResources",{},"12345678-1234-4123-8123-123456789abc")
+        assert exc.value.reason == "protected_transport_unavailable"

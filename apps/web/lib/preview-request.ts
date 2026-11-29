@@ -37,3 +37,5 @@ export function fillPreviewHttpMessage(status:number):string {
   if(status===502||status===504||status===524)return "Warehouse preview connection failed. No transfer was started.";
   return "Warehouse preview backend failed. No transfer was started.";
 }
+
+export const TRANSPORT_CONFLICT_MESSAGE="Another transport task is running on this account. Finish or stop it before starting this operation.";

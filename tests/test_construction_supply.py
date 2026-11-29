@@ -133,6 +133,7 @@ def test_controller_supply_ticket_and_owned_source_validation(game, monkeypatch,
         "world": p["world"], "username": p["player"], "city_id": p["city_id"],
         "plan": engine.preview_native_construction(session, p["city_id"], p["upgrades"], p.get("supply"))})
     monkeypatch.setattr(ipc, "has_account", lambda _a: True)
+    monkeypatch.setattr(ipc, "list_managed_tasks", lambda _a: [])
     monkeypatch.setattr(ipc, "preflight_task", lambda _a, task: {
         "task": task, "ready": True, "reason": "none", "notifications_required": False, "checked": []})
     starts = Mock(return_value={"task_id": "a"*24, "pid": 1234, "task": "constructionList", "status": "running"})
@@ -183,3 +184,34 @@ def test_supply_uses_upstream_arrival_wait_before_stock_recheck(game, monkeypatc
     engine._run_supplied_construction(session, plan["config"])
     estimate.assert_called_once_with(session)
     assert cities["1"]["position"][0]["level"] == 6
+
+
+def test_construction_supply_reuses_target_and_source_observations(game, monkeypatch):
+    from collections import Counter
+
+    from ikabot.config import city_url
+
+    session, cities = game
+    reads = Counter()
+    def city_page(url):
+        cid = url.removeprefix(city_url)
+        reads[cid] += 1
+        observed = copy.deepcopy(cities[cid])
+        if cid == "1":
+            observed["freeSpaceForResources"][0] -= reads[cid]
+        else:
+            observed["availableResources"][0] -= reads[cid]-1
+        return observed
+    session.get.side_effect = city_page
+    monkeypatch.setattr(engine,"getCity",copy.deepcopy)
+    monkeypatch.setattr(taskConfig,"getCity",copy.deepcopy)
+    # Exercise the original city-reader in both allocation and shipment quote.
+    def read_city(s,cid):
+        return taskConfig.getCity(s.get(city_url+str(cid)))
+    monkeypatch.setattr(taskConfig,"getCityById",read_city)
+    monkeypatch.setattr(sendResources,"getCityById",read_city)
+    plan = engine.preview_native_construction(session,1,UPGRADES,OPTIONS)
+    assert plan["ready"]
+    validate_construction_supply(1,OPTIONS,plan,plan,plan["config"])
+    assert reads == Counter({"1":1,"2":1,"3":1})
+    session.post.assert_not_called()

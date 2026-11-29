@@ -13,7 +13,7 @@ For every coordinated release, align the Git tag, Python/runtime and web version
 
 Keep the prior verified backend revision, DMG and Vercel deployment available. Back up protected account configuration and durable receipt state using the existing secure operational procedure. Stage compatible backend/web revisions before promotion. Do not migrate or overwrite protected production state as part of release packaging. If the rollout fails, restore the previous compatible backend and Vercel deployment; preserve receipt history and require operator review of uncertain operations rather than replaying them.
 
-The remaining engineering work is tracked in `finish-v010-engineering`; real game effects and physical Mac acceptance remain separately in [owner acceptance](V010-OWNER-ACCEPTANCE.md). The coordinated v0.1.1 publication and deployment evidence is recorded below.
+Verified engineering work is archived in `finish-v010-engineering`; real game effects and physical Mac acceptance remain separately in [owner acceptance](V010-OWNER-ACCEPTANCE.md). The coordinated v0.1.1 publication and deployment evidence is recorded below.
 
 CI workflow updates for browser E2E and bundle provenance assertions are committed on the engineering branch through the authorized GitHub integration. The server CLI retains its limited OAuth scope; GitHub branch protection remains in force. Require actual successful CI on the final revision.
 
@@ -50,4 +50,4 @@ The same immutable release staging procedure accepts later coordinated 0.x versi
 - All seven workflows at e122bf4 completed successfully; coordinated prerelease published with matching DMG and checksum (SHA-256 `c0c3cf54ecf4e97f38fafa8e78d2a60b351266a1ea3b8fc818a597cfab07374a`).
 - Production backend verified active at v0.1.1; Vercel production READY at e122bf4 with the public domain alias. Prior backend package/revision and private durable receipt backups preserved. Protected credential store was not overwritten.
 - Desktop-only Keychain preview d10cd6d passed all six applicable post-merge workflows and its DMG checksum. No API change or coordinated version bump; the immutable versioned v0.1.1 release remains untouched.
-- Owner acceptance remains open (#60 and #124). Final engineering release gate remains in E6 until E1/E2 are complete.
+- Owner acceptance remains open (#60 and #124). E1/E2/E6 engineering closure verified at 62fa013; final v0.1.2 candidate publication and deployment remain subject to exact-revision CI and safe rollout gates.

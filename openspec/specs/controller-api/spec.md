@@ -351,15 +351,19 @@ Managed world scans SHALL store only bounded aggregate island observations in an
 
 ### Requirement: Reviewed reward, distribution and trade operations
 
-The controller SHALL obtain bounded account-scoped daily advisor, exact distribution or market observations before issuing a short-lived operation-specific launch ticket. Both native clients SHALL independently validate the reviewed quantities, scope and applicable cost or storage observations and MAY queue separately reviewed accounts. A ticket SHALL NOT authorize another account or operation. Generic launch SHALL reject these operations. The worker SHALL reject a changed distribution allocation or changed market quote before the affected submission. A reviewed listing SHALL NOT overwrite existing listings. Observations SHALL NOT be presented as guaranteed future rewards or proof of game-side execution.
+The controller SHALL obtain bounded account-scoped daily advisor, exact distribution or market observations before issuing a short-lived operation-specific launch ticket. Both native clients SHALL independently validate the reviewed quantities, scope and applicable cost or storage observations and MAY queue separately reviewed accounts. A ticket SHALL NOT authorize another account or operation. Generic launch SHALL reject these operations. The worker SHALL preserve the exact approved distribution routes and quantities, revalidating fresh ownership, producer eligibility, stock, wine reserve and destination storage before launch instead of demanding an identical recalculated allocation. The worker SHALL reject infeasible reviewed cargo or a changed market quote before the affected submission. A reviewed listing SHALL NOT overwrite existing listings. Observations SHALL NOT be presented as guaranteed future rewards or proof of game-side execution.
 
 #### Scenario: Independent multi-account review
 - **WHEN** each selected account has its own valid reviewed ticket
 - **THEN** the batch dispatches only those reviewed configurations with independent receipts
 
-#### Scenario: A quote or allocation changes
-- **WHEN** the worker finds a changed reviewed quote or distribution allocation
+#### Scenario: A quote or approved cargo becomes infeasible
+- **WHEN** the worker finds a changed reviewed market quote or the approved distribution cargo no longer fits current stock, reserve or storage
 - **THEN** the worker stops rather than substituting a different transaction
+
+#### Scenario: Passive production changes a recalculated distribution
+- **WHEN** the originally approved cargo remains feasible
+- **THEN** the worker dispatches exactly the approved routes without recalculating the allocation.
 
 ### Requirement: Account-attested policy reviews
 Research, tavern, miracle, shrine and workshop native workflows SHALL issue account-scoped, expiring review tickets using existing authenticated inventory observations and strict typed drafts. Both clients SHALL independently check the selected scope and relevant observed choices, state or targets. Independent reviewed batches SHALL preserve account-specific configurations and receipts. Generic launch SHALL NOT bypass the reviewed endpoints. Current observations SHALL NOT be presented as guarantees of future eligibility, cost or successful game execution.
@@ -523,3 +527,18 @@ The controller SHALL expose task-specific recovery eligibility and reason to aut
 #### Scenario: An unresolved warehouse receipt is presented
 - **WHEN** an account has an uncertain warehouse dispatch or an accepted shipment without matching observation
 - **THEN** the job is excluded from automatically restartable counts and its observed execution state is distinct from desired intent
+
+### Requirement: Separate engineering completion from owner acceptance
+The project SHALL maintain one engineering backlog with concrete implementation and automated verification tasks. Historical superseded proposals SHALL retain their requirements, checked and unchecked status and explicit successor or owner dispositions. The stable release gate SHALL remain separate from engineering archival.
+
+#### Scenario: Owner defers manual testing
+- **WHEN** remaining human-operated game or device checks are deferred
+- **THEN** they SHALL be recorded as not performed in the owner acceptance record and SHALL NOT prevent archival of verified engineering work
+- **AND** no stable release or game-effect certification SHALL be inferred
+
+### Requirement: Synthetic cross-platform release regression coverage
+The project SHALL exercise the real supported UI, typed controller and protected upstream session boundaries with offline synthetic fixtures, including warehouse and military reads, scoped reviewed tasks and uncertain outcomes, account recovery and access control. The release verification SHALL distinguish automated evidence from production deployment and owner acceptance.
+
+#### Scenario: A supported read or reviewed operation regresses
+- **WHEN** a synthetic game response or client contract changes
+- **THEN** tests SHALL detect incorrect visible values, scope, unexpected mutation, duplicate dispatch or false success before release

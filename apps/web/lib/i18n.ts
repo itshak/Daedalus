@@ -2,6 +2,38 @@
 export type Locale = "en" | "ru";
 export const LOCALE_COOKIE = "daedalus-locale";
 export const RU: Readonly<Record<string, string>> = {
+  "Move down": "Переместить вниз",
+  "Reviewed tasks accepted. Check Activity for queued work and execution status.": "Задачи приняты. Очередь и статус выполнения доступны в разделе «Активность».",
+
+  "Task queue": "Очередь задач",
+  "Approved tasks wait for conflicts to clear and fresh server validation.": "Подтверждённые задачи ожидают завершения конфликтующих операций и новой проверки сервером.",
+  "Task queue unavailable.": "Очередь задач недоступна.",
+  "No waiting tasks.": "Нет ожидающих задач.",
+  "Queue order updated.": "Порядок задач обновлён.",
+
+  "queued_conflict": "Задача будет добавлена в очередь до завершения текущей операции",
+  "queued": "В очереди",
+  "canceled": "Отменено",
+  "Task queued. It will start automatically when the conflict clears. Manage it in Activity.": "Задача добавлена в очередь. Она запустится автоматически после завершения конфликтующей операции. Управление — в разделе «Активность».",
+  "This task can be reviewed now and queued until the current operation finishes.": "Можно проверить задачу сейчас и добавить её в очередь до завершения текущей операции.",
+  "Cancel this queued task?": "Отменить задачу в очереди?",
+  "Cancel queued task": "Отменить задачу в очереди",
+  "Queued task canceled.": "Задача в очереди отменена.",
+  "Queue changed or cancellation was not confirmed. Refresh Activity.": "Очередь изменилась или отмена не подтверждена. Обновите раздел «Активность».",
+
+  "Another transport task is running on this account. Finish or stop it before starting this operation.": "На этом аккаунте уже выполняется другая транспортная задача. Дождитесь её завершения или остановите её перед запуском этой операции.",
+  "transport_conflict": "Уже выполняется другая транспортная задача",
+
+  "All selected accounts": "Все выбранные аккаунты",
+  "Apply the same settings independently to every selected account.": "Применить одинаковые настройки отдельно к каждому выбранному аккаунту.",
+  "All owned cities in each account": "Все собственные города каждого аккаунта",
+  "Preview all selected accounts": "Предпросмотр для всех выбранных аккаунтов",
+  "I approve starting this automation for all selected accounts": "Подтверждаю запуск для всех выбранных аккаунтов",
+  "Start all selected accounts": "Запустить для всех выбранных аккаунтов",
+  "Every selected account must have a valid preview before any launch.": "Перед запуском необходим корректный предпросмотр для каждого выбранного аккаунта.",
+  "Task prerequisites are not ready.": "Условия запуска задачи не выполнены.",
+  "Account data unavailable. No automation was started.": "Данные аккаунта недоступны. Задачи не запущены.",
+
   "Reviewed production tasks started. Check execution history for completion.": "Проверенные задачи производства запущены. Проверьте историю выполнения.",
   "Production": "Производство",
   "Configure workers": "Настроить рабочих",
@@ -565,6 +597,7 @@ export const RU: Readonly<Record<string, string>> = {
   "I approve starting this automation": "Подтверждаю запуск автоматизации",
   "Start automation": "Запустить автоматизацию",
   "At least two authenticated cities are required.": "Необходимы как минимум два подтверждённых города.",
+  "This operation is unavailable on protected cookie workers.": "Операция недоступна для защищённого сеанса.",
   "Task prerequisites are not ready. Check the account and notifications.": "Условия запуска не выполнены. Проверьте аккаунт и уведомления.",
   "Complete the required settings before review.": "Заполните обязательные настройки перед проверкой.",
   "The engine checks current game data again at launch. Capacity and travel estimates are not yet available here.": "При запуске движок повторно проверяет игровые данные. Вместимость и время в пути пока недоступны.",

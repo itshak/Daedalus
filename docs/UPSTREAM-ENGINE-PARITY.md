@@ -244,3 +244,104 @@ Workshop cookie-only requests stop on uncertain responses or when the next upgra
 
 ### Reviewed production compensation
 The production executor continues to use the shared upstream worker assignment form and wait helper. The cookie-only session adapter emits a typed local refusal only for pre-POST identity, city-context or token preflight failures. This proves the reviewed write was not submitted, unlike an HTTP response, timeout or unchanged slider. The production journal allows a bounded compensation stage only following a verified refusal and fresh exact city readback; a complete compensation requires a confirmed restore receipt. No workerPlan server-rejection code is inferred from transport feedback. Synthetic rejection, changed-readback, incomplete-restoration and ambiguity cases are covered in `tests/test_production_workforce.py`. Real game response semantics remain a separate acceptance gate.
+
+
+### Final protected cookie boundary audit
+
+The existing shared upstream station sender and reviewed empty-market listing
+executor supply the only new mutation forms. Exact form validators and original
+upstream submitters are regression tested through the actual protected Session;
+no second game algorithm or arbitrary request proxy is added. Previously
+unrecognized POST forms now fail before the legacy session pipeline. Exact
+original town hall, city, building reference, economic research, and map
+quadrant reads retain bounded same-world transport. Existing GET reads with
+the shared token placeholder obtain a fresh verified token; GET actions are
+not allowed to bypass the POST boundary. Protected shrine favor reads no
+longer disguise malformed responses as zero. Optional free speedup is
+skipped only on cookie-only workers; the original normal construction wait
+and ordinary CLI behavior are retained and tested. Unsupported legacy
+mission, reward, trade, experiment, recurring donation and vacation writes
+are explicitly gated; see BETA-OPERATION-SCOPE.md. Live response evidence is
+required before enabling those variants.
+
+### Distribution preview consistency (v0.1.2 regression)
+
+A read-only producer-wine preview on a live six-city account returned five
+routes but failed the existing strict stock consistency validator: repeated
+source-city reads saw ongoing production. The distribution preview now reuses
+one request-scoped set of original upstream GET observations, computes the
+allocation once, and discards the cache before launch. It retains the original
+upstream allocation, stock/recipient checks and exact reviewed-route approval.
+Optional timing is skipped near the preview deadline; the UI has an explicit
+preview timeout. No shipment or game mutation was performed during diagnosis.
+
+The follow-up audit identified the same repeated-stock comparison in direct
+shipments and repeated destination-space comparison in construction supply.
+Warehouse fill, recurring transport, multi-city military deployment and
+multi-city worker reviews also repeat city or global fleet reads. All eight
+review entry points now share a request-local read observation helper. It
+caches only original root, owned-city and merchant-fleet GET forms, bounds
+review time, permits only already audited read AJAX forms, rejects mutation
+requests, and discards observations when a review returns. Nested review
+calls reuse that scope; each new call obtains fresh observations. The
+existing game allocation functions and strict controller validators are
+unchanged. No cache participates in execution, waits, receipt checks or
+compensation. Separate review/launch drift may still intentionally require
+a fresh confirmation; never silently alter approved cargo.
+
+Regression coverage includes a producing origin shared by five recipients,
+multiple fixed routes with changing stock/fleet observations, construction
+material supply with changing target storage and donor stocks, and isolated
+review lifetimes with explicit mutation refusal. The other single-city
+review paths (market, donation, layout, construction without supply and
+vacation) were inspected for repeated stock-equality comparisons; no
+equivalent comparison was identified. Unsupported experimental tasks and
+real game effects remain outside this offline certification.
+
+### Account-wide shared settings in web automations
+
+When more than one enabled account belongs to the current working scope,
+account-wide workflows expose "All selected accounts" in the account
+selector. Resource distribution resolves all owned cities separately for
+each account, never sharing numeric city IDs across worlds. Tavern
+management, miracles, shrine activation, owned-island monitoring, world
+reports and alerts use the same shared-settings concept; fixed tavern
+servings are derived from each account's actual available options. Operations
+requiring a specific source, destination, building or unit retain their
+single-account editor. Unsupported protected-worker paths are not enabled
+by this scope control. Independent reviews use existing strict validation,
+the existing reviewed-batch check and existing account-bound launch tickets.
+No task starts until every selected account has a valid preview and explicit
+approval. Scope/settings changes invalidate approval, and unknown receipts
+halt the remaining launches without replay or rollback.
+
+### Reviewed distribution launch feasibility and batch receipts
+
+Live read-only Ais observations produced two valid eight-route previews with
+different allocations within six seconds; the earlier cargo still fit the
+later source stock and destination space. The prior launch-side equality
+requirement could therefore reject a valid reviewed operation. The reviewed
+distribution prepare hook and child now validate the original fixed routes
+using fresh owned-city observations and upstream shipment validation,
+including selected city membership, producer eligibility, aggregate stock,
+the original wine reserve and aggregate destination space. They never
+recompute or enlarge the approved cargo. The existing upstream route
+executor and per-chunk reads/waits remain unchanged. Genuine infeasibility
+stops the operation; no execution is inferred from a process-start receipt.
+
+The shared reviewed-batch client checks the existing account-scoped durable
+activity API once after a failed or mismatched launch response. Only an exact
+matching started or rejected receipt resolves uncertainty. A definitive
+rejection is shown separately and independent approved accounts may continue;
+an unknown outcome still stops further dispatch. No launch is retried.
+
+### Warehouse transport conflict preflight
+
+Warehouse filling already excludes overlapping managed transport jobs to
+preserve its fixed-cargo journal and incoming-space accounting. Apply the
+same controller predicate before review and before dispatch. Report the
+typed transport_conflict prerequisite (including a deterministic HTTP 409
+when a conflict appears after review) rather than suggesting an uncertain
+launch. Do not interrupt, replay or automatically stop existing transport
+jobs. Zero currently free vessels remains compatible with a reviewed
+warehouse transfer when the account otherwise meets the prerequisites.

@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlparse
 import requests
 from functools import cache
 
+from ikabot.helpers.previewReads import preview_reads
 from ikabot.config import *
 from ikabot.helpers.botComm import *
 from ikabot.helpers.getJson import getCity
@@ -164,6 +165,9 @@ def waitForConstruction(session, city_id, final_lvl, construction_queue=None):
     -------
     city : dict
     """
+    # Free-speedup activation has no protected response adapter. Preserve
+    # the upstream normal wait branch for verified cookie-only workers.
+    allow_speedup = CONSTRUCTION_FREE_SPEEDUP and getattr(session, "_daedalus_cookies_only", False) is not True
     while True:
 
         html = session.get(city_url + city_id)
@@ -192,7 +196,7 @@ def waitForConstruction(session, city_id, final_lvl, construction_queue=None):
         )
         session.setStatus(status)
 
-        if CONSTRUCTION_FREE_SPEEDUP and 0 < seconds_to_wait <= 300:
+        if allow_speedup and 0 < seconds_to_wait <= 300:
             if tryFreeBuildingSpeedup(session, city_id, construction_building):
                 session.setStatus(status + " , free speedup sent")
                 msg = "{}: Finished {} for 0 Ambrosia".format(
@@ -211,7 +215,7 @@ def waitForConstruction(session, city_id, final_lvl, construction_queue=None):
             construction_building["level"] + 1,
         )
         sendToBotDebug(session, msg, debugON_constructionList)
-        if CONSTRUCTION_FREE_SPEEDUP:
+        if allow_speedup:
             wait(max(5, seconds_to_wait - 300))
         else:
             wait(max(5, seconds_to_wait + 10))
@@ -793,6 +797,7 @@ def checkhash(url):
     return material
 
 
+@preview_reads
 def preview_native_construction(session, city_id, upgrades, supply=None):
     """Read and prepare a city-specific construction queue without game mutations.
 

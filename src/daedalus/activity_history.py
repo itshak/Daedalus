@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 import re
 
-ACTIVITY_STATUSES = ("dispatching", "started", "rejected", "unconfirmed", "operator_reconciled")
+ACTIVITY_STATUSES = ("dispatching", "started", "rejected", "unconfirmed", "operator_reconciled", "queued", "canceled")
 
 
 def validate_activity_query(before: object, limit: object, status: object) -> None:

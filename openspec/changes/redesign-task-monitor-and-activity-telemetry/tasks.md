@@ -1,4 +1,4 @@
-# Implementation checklist — v0.2.0 (not started)
+# Implementation checklist — v0.2.0 (in progress)
 
 ## 1. Audit and contract
 - [ ] Inventory every actual registry operation, upstream execution/wait/response boundary, existing receipts and supported observations; map metric definitions and explicit unavailable reasons in a machine-readable coverage manifest.
@@ -6,6 +6,8 @@
 - [ ] Design web/native responsive layouts and localization keys; document examples as synthetic, not actual activity.
 
 ## 2. Backend foundation
+- [x] Initial isolated receipt-telemetry journal prototype: identity-bound private SQLite schema, atomic receipt observations, duplicate suppression, terminal transition checks, bounded event pages, fail-closed quota/schema checks and exact operation coverage inventory. Five focused synthetic tests and Ruff passed. Not connected to dispatch or APIs; domain metrics, recovery runs, retention and failure reporting remain outstanding.
+- [ ] Integrate persistent queue receipt lifecycle (including cancellation, reordering view and queued-to-dispatching identity), with nonblocking observation and explicit degradation. Reuse scheduler APIs and never infer current execution status from a launch receipt.
 - [ ] Implement private versioned logical task/run/event/projection schema, additive migrations, backups, quota/retention checkpoints and rollback; test disk full, corruption, interrupted migrations and pruned histories.
 - [ ] Integrate reviewed launch/registration/stop and recovery bindings without changing authorization or replay policy; preserve logical identity across safe runs; fence stale epochs and conflicting identities.
 - [ ] Implement bounded typed observation ingestion, sequence deduplication and gap handling; test concurrent duplicate events, crash at every commit boundary, lost IPC and invalid payloads.

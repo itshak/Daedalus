@@ -161,6 +161,22 @@ The web shell SHALL provide persistent all, selected or one-account scope applie
 - **THEN** the old preview is invalidated and player/city selectors offer only in-scope eligible targets
 - **AND** an empty scope never expands to all accounts
 
+### Requirement: Shared account-wide automation settings
+
+For supported workflows whose settings do not require a particular city's identity, the account selector SHALL offer All selected accounts when two or more enabled accounts are in the current working scope. Each account SHALL receive an independently validated configuration derived from its own inventory, never another account's city identifiers. City-specific workflows SHALL retain individual account and city selection. Unsupported execution paths SHALL NOT become available through the group scope.
+
+#### Scenario: Distribute wine from producers in all selected accounts
+- **GIVEN** multiple eligible accounts in the working scope
+- **WHEN** the operator chooses All selected accounts, wine, and distribution from producers
+- **THEN** the client SHALL resolve every account's owned cities separately and prepare its own account-bound preview
+- **AND** a single explicit confirmation SHALL authorize only that frozen group of independently reviewed plans
+
+#### Scenario: Group preview or launch is unavailable
+- **WHEN** an account fails prerequisites or its preview is unavailable, invalid or expired
+- **THEN** no group launch SHALL begin until all accounts have valid reviews and approval
+- **AND** changing settings or account scope invalidates pending approval
+- **AND** an uncertain launch receipt SHALL halt further dispatch and expose per-account outcomes without automatically replaying any operation.
+
 ### Requirement: Scoped production management
 The web client SHALL provide per-city production inventory and resource-specific bulk maximum, percentage and exact supported allocations with optional overcharge and a default unchecked available-population-only option.
 

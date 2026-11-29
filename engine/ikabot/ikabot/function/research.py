@@ -282,6 +282,8 @@ def prepare_research(session, cities_ids=None, qty=None, mode=None, experiments=
         reviewed_study(session, study_choice)
         return {"study_choice": dict(study_choice)}
 
+    if getattr(session, "_daedalus_cookies_only", False) is True:
+        raise ValueError("Academy experiment completion cannot yet be verified on protected cookie workers")
     if cities_ids is None and qty is None:
         cities_ids, qty = ids_from_saved_config(experiments, cities)
     if qty is not None:

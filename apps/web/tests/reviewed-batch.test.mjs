@@ -29,3 +29,28 @@ test("separate scoped requests; halt on mismatched receipt",async()=>{
   assert.equal(calls[2][1].task,"modifyProduction");
   assert.notEqual(calls[1][1].request_id,calls[2][1].request_id);
 });
+
+test("a durable rejected launch is reported accurately and independent accounts continue",async()=>{
+  const ids=entries.map((_,i)=>"00000000-0000-4000-8000-00000000000"+i);
+  let n=0;const calls=[];const reads=[];
+  const rows=await launchReviewedBatch(entries,async(path,body)=>{
+    calls.push(path);if(path==="tasks/reviewed-batch-check")return check;
+    const entry=entries.find(e=>path.includes("/"+e.account_id+"/"));
+    if(entry.account_id==="alpha")throw Error("HTTP 422");
+    return {account_id:entry.account_id,task:entry.task,request_id:body.request_id,status:"started"};
+  },()=>ids[n++],()=>true,async account=>{
+    reads.push(account);
+    return {account_id:account,events:[{task:entries[0].task,request_id:ids[0],status:"rejected",created_at:1,updated_at:2}],next_before:null};
+  });
+  assert.deepEqual(rows.map(r=>r.status),["rejected","started","started"]);
+  assert.deepEqual(reads,["alpha"]);assert.equal(calls.length,4);
+});
+
+test("a lost response with no matching durable receipt still halts",async()=>{
+  const calls=[];
+  const rows=await launchReviewedBatch(entries,async(path)=>{
+    calls.push(path);if(path==="tasks/reviewed-batch-check")return check;throw Error("Lost response");
+  },()=>"00000000-0000-4000-8000-000000000000",()=>true,async account=>({account_id:account,events:[],next_before:null}));
+  assert.deepEqual(rows.map(r=>r.status),["unconfirmed","not attempted","not attempted"]);
+  assert.equal(calls.length,2);
+});

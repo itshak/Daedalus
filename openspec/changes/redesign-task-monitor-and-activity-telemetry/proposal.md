@@ -12,7 +12,7 @@ The current Activity page mixes engine processes, receipts and history, without 
 - Explicitly distinguish requested, submitted, accepted/verified, and delivered/completed outcomes, partial or missing telemetry and uncertainty.
 
 ## Scope
-Target v0.2.0 after the v0.1.0 release. This proposal authorizes planning only, not migration, live game changes, implementation or a version bump. Existing first-release engineering and owner acceptance remain independent. ADR-006 remains binding.
+Target v0.2.0 after the v0.1.x beta stabilization. Owner authorized implementation on 2026-11-29. Production migration, live game changes, version bump and rollout remain separate gates. Existing first-release engineering and owner acceptance remain independent. Incorporate persistent-task-scheduling (#136) as the sole queue authority; never create a second scheduler. ADR-006 remains binding.
 
 ## Impact
 automation-controller, controller-api, engine-integration, web-control-center, desktop-client, security-boundaries. Preserve existing API/receipt compatibility and the version-gated deployment policy.

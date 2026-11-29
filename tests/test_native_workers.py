@@ -114,6 +114,7 @@ def test_worker_reviewed_api_and_cross_operation_scope(monkeypatch, tmp_path):
         "notifications_required": False, "checked": [],
     })
     monkeypatch.setattr(ipc, "has_account", lambda account: True)
+    monkeypatch.setattr(ipc, "list_managed_tasks", lambda account: [])
 
     def start(account, task, config, rid):
         starts.append((account.id, task, config, rid))

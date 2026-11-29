@@ -4,7 +4,7 @@ Last reviewed: **2026-11-28**. Published coordinated beta **0.1.1** at `e122bf4`
 
 ## Current engineering backlog
 
-**Active OpenSpec implementation changes:** [`finish-v010-engineering`](../openspec/changes/finish-v010-engineering/tasks.md). Six prior proposals were archived as superseded, not certified complete; all 122 previously unchecked tasks have a disposition. See [reconciliation and evidence](V010-RECONCILIATION.md), [permanent operation coverage](operation-coverage.json) and [owner-only acceptance](V010-OWNER-ACCEPTANCE.md) ([issue #60](https://github.com/itshak/Daedalus/issues/60)). Engineering closure does not waive stable release acceptance. E3 automated integration coverage, E4 recovery engineering and E5 automated UI QA are implemented; E1 remaining upstream compatibility and E2 deployment security remain open; E6 release pipeline and v0.1.1 rollout are verified, with the final engineering release gate retained until E1/E2 are resolved.
+**Active OpenSpec implementation change:** `persistent-task-scheduling` adds durable reviewed conflict queues, account-scoped ordering and cancellation, and automatic dispatch through existing upstream operations. Implementation and focused tests are in PR #136; full CI and live queue acceptance remain pending. The prior v0.1.x baseline has no other active changes. The consolidated engineering backlog is archived with all six engineering tasks verified; PR #128 and exact merged revision `62fa013` passed all seven applicable workflows. Supabase invite-only settings are verified (issue #129 closed). The Free-plan leaked-password protection limitation and unsupported protected operations ([#130](https://github.com/itshak/Daedalus/issues/130)) remain explicit. Owner-only tests ([#60](https://github.com/itshak/Daedalus/issues/60), [#124](https://github.com/itshak/Daedalus/issues/124)) are NOT TESTED / NOT APPROVED. The separate v0.2.0 redesign is a draft proposal, not implementation. See [reconciliation and evidence](V010-RECONCILIATION.md).
 
 Coordinated v0.1.1 is published and deployed: exact main `e122bf4`, seven successful workflows, checksum-verified DMG, Vercel production READY and active backend. A subsequent native-only fix `d10cd6d` passed six applicable workflows; its matching preview DMG was checksum-verified. Read-only backend health reported ten authenticated workers. The backend and web remain at the compatible coordinated release. Real game effects, full reboot and physical Mac acceptance remain unverified.
 
@@ -36,6 +36,7 @@ The following changes have implemented and archived OpenSpec requirements. The h
 
 | Change ID | Shipped capability | Original PR |
 | --- | --- | --- |
+| `finish-v010-engineering` | Consolidated six engineering tasks, protected transport, provider configuration and release verification; unsupported options and real acceptance explicitly excluded | [#128](https://github.com/itshak/Daedalus/pull/128) |
 | `unify-macos-keychain` | Single Mac Keychain master, scoped authenticated ciphertext, legacy migration and isolated helper reuse; actual Mac consent deferred to [#124](https://github.com/itshak/Daedalus/issues/124) | [#125](https://github.com/itshak/Daedalus/pull/125) |
 | `add-production-workforce-management` | Scoped production inventory, reviewed workforce allocation, staged compensation and reconciliation; live review deferred to [#124](https://github.com/itshak/Daedalus/issues/124) | [#120](https://github.com/itshak/Daedalus/pull/120) |
 | `fix-native-worker-recovery` | Native worker ownership, delayed verified recovery and authoritative status polling; live review deferred to [#124](https://github.com/itshak/Daedalus/issues/124) | [#122](https://github.com/itshak/Daedalus/pull/122) |
@@ -139,7 +140,7 @@ Mac-first plan lives in [LIVE-ACCEPTANCE.md](LIVE-ACCEPTANCE.md).
 
 ## Current OpenSpec work and owner acceptance
 
-The remaining v0.1.0 engineering work is tracked in `finish-v010-engineering`. The separate `unify-global-account-scope` change is archived and merged (PR #119). Resource-specific Production workforce management is merged (PR #120), and the consolidated engineering archives include warehouse restoration and native worker recovery (PR #121). The owner authorized the coordinated beta rollout on 2026-11-28, with live acceptance deferred to issue #124. Owner-only game, physical-device and production approval checks remain deferred and unpassed in [V010-OWNER-ACCEPTANCE.md](V010-OWNER-ACCEPTANCE.md) and [issue #60](https://github.com/itshak/Daedalus/issues/60). The headless-first Selenium workflow allows one visible recovery for a detected challenge or a failed headless attempt; no automated challenge solving. See the archived redesign for historical visual plans.
+The verified v0.1.x engineering work is archived in `finish-v010-engineering`. The separate `unify-global-account-scope` change is archived and merged (PR #119). Resource-specific Production workforce management is merged (PR #120), and the consolidated engineering archives include warehouse restoration and native worker recovery (PR #121). The owner authorized the coordinated beta rollout on 2026-11-28, with live acceptance deferred to issue #124. Owner-only game, physical-device and production approval checks remain deferred and unpassed in [V010-OWNER-ACCEPTANCE.md](V010-OWNER-ACCEPTANCE.md) and [issue #60](https://github.com/itshak/Daedalus/issues/60). The headless-first Selenium workflow allows one visible recovery for a detected challenge or a failed headless attempt; no automated challenge solving. See the archived redesign for historical visual plans.
 
 ## Opt-in account metadata editor (shipped)
 
@@ -253,11 +254,4 @@ The live deployment and actual Mac acceptance remain separately owner-controlled
 
 ## v0.1.1 engineering consolidation
 
-The combined implementation revision `2118dea` passed all 22 applicable PR checks and the complete offline controller suite (959 passed, 5 skipped). Production, warehouse restoration and native worker recovery are archived; the owner explicitly deferred real-game and physical Mac acceptance to [issue #124](https://github.com/itshak/Daedalus/issues/124). The exact merged release `e122bf4` passed seven workflows, was published and deployed to backend and Vercel. The Mac-only preview `d10cd6d` passed six applicable workflows. Remaining engineering gaps E1/E2 and final E6 closure remain tracked.
-
-## Planned v0.2.0 — not implemented
-
-The proposed `redesign-task-monitor-and-activity-telemetry` change is future scope
-only. See [PR #117](https://github.com/itshak/Daedalus/pull/117). Its tasks are
-unimplemented; this planning branch authorizes no feature work, version bump or
-production deployment. It is separate from the v0.1.1 engineering backlog.
+The combined implementation revision `2118dea` passed all 22 applicable PR checks and the complete offline controller suite (959 passed, 5 skipped). Production, warehouse restoration and native worker recovery are archived; the owner explicitly deferred real-game and physical Mac acceptance to [issue #124](https://github.com/itshak/Daedalus/issues/124). The exact merged release `e122bf4` passed seven workflows, was published and deployed to backend and Vercel. The Mac-only preview `d10cd6d` passed six applicable workflows. E1/E2 and E6 engineering closure verified at `62fa013`; subsequent v0.1.2 publication and rollout are separate release gates.

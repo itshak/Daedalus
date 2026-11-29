@@ -184,6 +184,8 @@ def create_app(
             raise ValueError("Account metadata and controller configuration differ")
     @asynccontextmanager
     async def monitor_lifespan(_app: FastAPI):
+        if task_controller is not None:
+            task_controller.start_queue()
         if recovery_monitor is not None:
             recovery_monitor.start()
         if recovery_supervisor is not None:
@@ -191,6 +193,8 @@ def create_app(
         try:
             yield
         finally:
+            if task_controller is not None:
+                task_controller.stop_queue()
             if recovery_supervisor is not None:
                 recovery_supervisor.stop()
             if browser_cookie_workers is not None:
@@ -209,7 +213,7 @@ def create_app(
         openapi_url=None,
         lifespan=monitor_lifespan if (
             recovery_monitor is not None or recovery_supervisor is not None
-            or browser_cookie_workers is not None
+            or browser_cookie_workers is not None or task_controller is not None
         ) else None,
     )
 
@@ -680,6 +684,8 @@ def create_app(
                     raise FillPreviewUnavailable("fill_session_unavailable") from None
                 raise
             if preflight.get("ready") is not True or preflight.get("unresolved_request") is not False:
+                if preflight.get("reason") == "transport_conflict":
+                    raise HTTPException(status_code=409, detail=str(TaskPrerequisiteMissing("transport_conflict")))
                 if task == "fillCityWarehouse":
                     raise FillPreviewUnavailable("fill_preflight_unavailable")
                 raise ValueError("Prerequisites unavailable")
@@ -1825,13 +1831,13 @@ def create_app(
                 raise HTTPException(status_code=422, detail="Choose a verified external recipient")
         return dispatch_account_task(account_id, payload)
 
-    def dispatch_account_task(account_id: str, payload: dict[str, object]) -> dict[str, object]:
+    def dispatch_account_task(account_id: str, payload: dict[str, object], *, queue_reviewed=False) -> dict[str, object]:
         controller = require_task_controller(account_id)
         try:
             confirmed = payload.get("confirmed") is True
             return controller.start(
                 account_id, payload.get("task"), payload.get("config"),
-                payload.get("request_id"), confirmed=confirmed,
+                payload.get("request_id"), confirmed=confirmed, queue_reviewed=queue_reviewed,
             )
         except TaskPrerequisiteMissing as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -2086,7 +2092,36 @@ def create_app(
         return dispatch_account_task(account_id, {
             "task": task, "config": config,
             "request_id": request_id, "confirmed": True,
-        })
+        }, queue_reviewed=True)
+
+    @app.get("/api/v1/accounts/{account_id}/task-queue", dependencies=[Depends(authorized)])
+    def account_task_queue(account_id: str):
+        return require_task_controller(account_id).queue_status(account_id)
+
+    @app.post("/api/v1/accounts/{account_id}/tasks/requests/{request_id}/move",
+              dependencies=[Depends(authorized)])
+    def move_queued_request(account_id: str, request_id: str,
+                            payload: Annotated[dict[str, object], Body()]):
+        controller = require_task_controller(account_id)
+        if (set(payload) != {"confirmed", "direction"} or payload.get("confirmed") is not True
+                or payload.get("direction") not in ("up", "down")):
+            raise HTTPException(status_code=422, detail="Explicit queue ordering required")
+        try:
+            return controller.move_queued(account_id, request_id, direction=payload["direction"], confirmed=True)
+        except (ValueError, TaskUnavailable) as exc:
+            raise HTTPException(status_code=409, detail="Queued request unavailable") from exc
+
+    @app.post("/api/v1/accounts/{account_id}/tasks/requests/{request_id}/cancel",
+              dependencies=[Depends(authorized)])
+    def cancel_queued_request(account_id: str, request_id: str,
+                              payload: Annotated[dict[str, object], Body()]):
+        controller = require_task_controller(account_id)
+        if payload != {"confirmed": True} or payload.get("confirmed") is not True:
+            raise HTTPException(status_code=422, detail="Explicit queue cancellation required")
+        try:
+            return controller.cancel_queued(account_id, request_id, confirmed=True)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail="Queued request unavailable") from exc
 
     @app.post(
         "/api/v1/accounts/{account_id}/tasks/{task_id}/stop",

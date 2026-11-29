@@ -1,3 +1,4 @@
+from ikabot.helpers.previewReads import preview_reads
 from ikabot.helpers.decorators import configurator, task
 from ikabot.helpers import pedirInfo
 from ikabot.helpers.taskConfig import requireOwnCity, getCityById
@@ -68,6 +69,7 @@ def _submit_worker_assignment(session, city_id, island_id, kind, position, targe
     return session.post(params=params)
 
 
+@preview_reads
 def preview_native_workers(session, task_name, city_id, percentage, project=None, overcharge=False,
                            additional_city_ids=None):
     """One owned city and one actual game worker slider; no allocation is made."""

@@ -139,6 +139,7 @@ class TasksPage(QWidget):
     launch_requested = Signal(str, str, object, str)
     stop_requested = Signal(str, str)
     reconcile_requested = Signal(str, str)
+    queue_change_requested = Signal(str, str, str)
     batch_status_requested = Signal(object)
     batch_launch_requested = Signal(object, str, object)
     reviewed_batch_requested = Signal(object)
@@ -569,6 +570,13 @@ class TasksPage(QWidget):
         )
         self.reconcile_button.clicked.connect(self._reconcile)
         history_actions.addWidget(self.reconcile_button)
+        self.cancel_queued_button = PushButton("Cancel queued")
+        self.queue_up_button = PushButton("Queue up")
+        self.queue_down_button = PushButton("Queue down")
+        for button, action in ((self.cancel_queued_button, "cancel"),
+                               (self.queue_up_button, "up"), (self.queue_down_button, "down")):
+            button.clicked.connect(lambda _checked=False, a=action: self._change_queue(a))
+            history_actions.addWidget(button)
         history_actions.addStretch(1)
         layout.addLayout(history_actions)
 
@@ -2638,10 +2646,14 @@ class TasksPage(QWidget):
                 "A previous task request needs manual reconciliation below before "
                 "starting any further automation."
             )
+        elif result.get("reason") == "queued_conflict":
+            self.prerequisite_label.setText("Review now; the approved task will queue until its conflict clears.")
         elif self._prereq_ready:
             self.prerequisite_label.setText(
                 "Ready for review. Final checks run before launch."
             )
+        elif result.get("reason") == "protected_transport_unavailable":
+            self.prerequisite_label.setText("This operation is unavailable for protected cookie workers; no task will be started.")
         elif result.get("reason") == "notifications_required":
             self.prerequisite_label.setText(
                 "Needs setup: attack/wine alerts require Telegram or Discord notifications. "
@@ -2877,6 +2889,13 @@ class TasksPage(QWidget):
         request_rows = data.get("requests")
         tasks = [row for row in task_rows if isinstance(row, dict)] if isinstance(task_rows, list) else []
         requests = [row for row in request_rows if isinstance(row, dict)] if isinstance(request_rows, list) else []
+        # Waiting requests follow the authoritative server order, not receipt
+        # creation order, so move-up/down visibly changes the queue.
+        queue_entries = data.get("queue_entries")
+        order = {row["request_id"]: i for i, row in enumerate(queue_entries)
+                 if isinstance(row, dict) and isinstance(row.get("request_id"), str)} if isinstance(queue_entries, list) else {}
+        requests.sort(key=lambda row: (0, order.get(row.get("request_id"), 10**6))
+                      if row.get("status") == "queued" else (1, 0))
         self._unresolved = any(
             row.get("status") in {"dispatching", "unconfirmed"} for row in requests
         )
@@ -2898,7 +2917,9 @@ class TasksPage(QWidget):
         _populate(self.request_table, [
             [_friendly_task(str(row.get("task", ""))),
              str(row.get("status", "unknown")).replace("_", " ").capitalize(),
-             "Tracked" if row.get("task_id") else "Not confirmed",
+             "Tracked" if row.get("task_id") else
+             "Waiting" if row.get("status") == "queued" else
+             "Canceled" if row.get("status") == "canceled" else "Not confirmed",
              "Needs reconciliation" if row.get("status") in
              {"dispatching", "unconfirmed"} else "Recorded"]
             for row in requests
@@ -2952,6 +2973,9 @@ class TasksPage(QWidget):
             and selected_request.get("status") in {"unconfirmed", "dispatching"}
             and bool(selected_request.get("request_id"))
         )
+        queued = enabled and isinstance(selected_request, dict) and selected_request.get("status") == "queued"
+        for button in (self.cancel_queued_button, self.queue_up_button, self.queue_down_button):
+            button.setEnabled(queued)
         self._update_bulk_buttons()
         self._update_review_queue_controls()
 
@@ -3114,6 +3138,18 @@ class TasksPage(QWidget):
         )
         if answer == QMessageBox.Yes:
             self.stop_requested.emit(account_id, task_id)
+
+    def _change_queue(self, action: str) -> None:
+        account_id = self.selected_account_id()
+        record = self._selected_request_record()
+        if (account_id is None or not self._dispatch_enabled or not record
+                or record.get("status") != "queued" or not isinstance(record.get("request_id"), str)):
+            return
+        if action == "cancel" and QMessageBox.question(
+                self, "Cancel queued task", "Cancel this waiting task without starting it?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        self.queue_change_requested.emit(account_id, record["request_id"], action)
 
     def _reconcile(self) -> None:
         account_id = self.selected_account_id()

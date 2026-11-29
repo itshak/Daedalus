@@ -18,7 +18,9 @@ ACTIONS = {"UpgradeExistingBuilding", "BuildNewBuilding", "SaveBuildingPositions
 FUNCTIONS = {("CityScreen", "buildUnits"), ("CityScreen", "buildShips"),
              ("IslandScreen", "workerPlan"), ("CityScreen", "assignPriests"),
              ("IslandScreen", "donate"), ("CityScreen", "assignWinePerTick"),
-             ("Advisor", "doResearch"), ("CityScreen", "activateWonder")}
+             ("Advisor", "doResearch"), ("CityScreen", "activateWonder"),
+             ("CityScreen", "updateOffers"), ("transportOperations", "deployArmy"),
+             ("transportOperations", "deployFleet")}
 
 
 def matches(url, params):
@@ -93,6 +95,34 @@ def validate(url, params, *, noIndex=False):
                 and form["templateView"] == ("barracks" if function == "buildUnits" else "shipyard")
                 and token == actionRequest and all(number(k, 1, 9999999) and number(form[k], 1, 10**9) for k in units)
                 and len({str(k) for k in units}) == len(units))
+    elif (action, function) == ("CityScreen", "updateOffers"):
+        # Original five-slot upstream listing form. The reviewed executor
+        # checks an empty market immediately before POST and observes stock
+        # afterwards; this adapter cannot cancel or rewrite existing offers.
+        resources = ("resource", "tradegood1", "tradegood2", "tradegood3", "tradegood4")
+        slots = {name + suffix for name in resources for suffix in ("", "Price", "TradeType")}
+        require(not url and not noIndex and set(form) == city_fields | {"position", "function", "currentTab"} | slots
+                and form["templateView"] == "branchOfficeOwnOffers"
+                and form["currentTab"] == "tab_branchOfficeOwnOffers" and token == actionRequest)
+        require(all(str(form[name + "TradeType"]) == "444"
+                    and number(form[name], high=10**9)
+                    and number(form[name + "Price"], 1, 10**9) for name in resources))
+        require(sum(int(form[name]) > 0 for name in resources) == 1)
+    elif (action, function) in (("transportOperations", "deployArmy"), ("transportOperations", "deployFleet")):
+        mode = "army" if function == "deployArmy" else "fleet"
+        base = common | {"function", "islandId", "destinationCityId", "deploymentType", "backgroundView", "currentCityId"}
+        require(not url and not noIndex and base <= set(form)
+                and form["templateView"] == "deployment" and form["deploymentType"] == mode
+                and form["backgroundView"] == "city" and token == actionRequest
+                and number(form["islandId"], 1) and number(form["destinationCityId"], 1)
+                and number(form["currentCityId"], 1)
+                and str(form["destinationCityId"]) != str(form["currentCityId"]))
+        cargo = set(form) - base
+        quantities = {key for key in cargo if isinstance(key, str) and re.fullmatch(r"cargo_" + mode + r"_[0-9]{1,6}", key)}
+        require(1 <= len(quantities) <= 100 and cargo == quantities | {key + "_upkeep" for key in quantities}
+                and all(number(form[key], high=10**10) and number(form[key + "_upkeep"], high=10**10) for key in quantities)
+                and 0 < sum(int(form[key]) for key in quantities) <= 10**12)
+        return str(form["currentCityId"])
     elif (action, function) == ("IslandScreen", "workerPlan"):
         kind = form.get("screen")
         require(not url and not noIndex and token == actionRequest)
@@ -128,3 +158,12 @@ def validate(url, params, *, noIndex=False):
     require(number(form.get("cityId"), 1) and str(form.get("currentCityId")) == str(form["cityId"])
             and form["backgroundView"] == "city" and ("position" not in form or number(form["position"], high=80)))
     return str(form["cityId"])
+
+
+# These legacy operations use unobservable reward/mission/market writes or
+# broad retry loops. Keep read-only inventory and ordinary authenticated CLI
+# sessions intact; verified cookie-only workers cannot launch them yet.
+COOKIE_UNSUPPORTED_TASKS = frozenset({
+    "buyResources", "loginDaily", "autoBarbarians", "attackBarbarians",
+    "autoPirate", "vacationMode", "donationBot",
+})

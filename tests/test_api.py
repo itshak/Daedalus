@@ -283,7 +283,8 @@ def test_new_task_contract_routes_keep_account_and_confirmation_scoped(account_f
         def __init__(self):
             self.calls = []
 
-        def start(self, account_id, task, config, request_id, *, confirmed):
+        def start(self, account_id, task, config, request_id, *, confirmed, queue_reviewed=False):
+            assert queue_reviewed is False
             self.calls.append(("start", account_id, task, config, request_id, confirmed))
             if not confirmed:
                 raise ValueError("Explicit confirmation is required")
