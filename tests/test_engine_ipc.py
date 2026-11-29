@@ -695,3 +695,73 @@ def test_research_advisor_projection_is_scoped(tmp_path):
     with fake_worker(tmp_path, responder) as (client, _, _):
         assert client.academies(ALPHA)["studies"] == [
             {"index": 0, "name": "Navigation", "research_type": "seafaring"}]
+
+
+def test_task_telemetry_real_loopback_to_native_client_and_api(tmp_path):
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from fastapi.testclient import TestClient
+    from ikabot.helpers.ipc import IPCServer
+    from ikabot.helpers.taskTelemetry import EventRing
+
+    from daedalus.account_sessions import AccountSessionCoordinator
+    from daedalus.api import create_app
+    from daedalus.client import DaedalusClient
+    from daedalus.engine_ipc import ControlledIPCClient
+    from daedalus.task_control import TaskController
+
+    server=IPCServer()
+    ring=EventRing()
+    ring.attach()
+    engine_id="b"*24
+    server._daedalus_tasks[engine_id]={"world":ALPHA.world,"player":ALPHA.player,
+        "process":SimpleNamespace(is_alive=lambda:True,exitcode=None),"status":"running",
+        "task":"alertAttacks","pid":123,"started_at":1700000000,"telemetry":ring}
+    ring.emit("run_begin",{})
+    def respond(msg):
+        action=msg["action"]
+        if action=="list_sessions":
+            return {"status":"ok","sessions":[{"world":ALPHA.world,"player":ALPHA.player}]}
+        if action=="preflight_task_existing":
+            return {"status":"ok","world":ALPHA.world,"username":ALPHA.player,
+                    "task":msg["task"],"ready":True,"reason":"none","notifications_required":False,"checked":[]}
+        if action=="start_task_existing":
+            assert msg["telemetry"] is True
+            return {"status":"ok","world":ALPHA.world,"username":ALPHA.player,"task_id":engine_id,"pid":123}
+        if action in {"task_telemetry_existing","list_tasks_existing"}:
+            return server.handle_request(msg)
+        raise AssertionError("Unexpected synthetic request "+action)
+    with fake_worker(tmp_path,respond) as (_,requests,descriptor):
+        ipc=ControlledIPCClient(descriptor)
+        # Preflight remains the existing reviewed gate; use an offline fixture.
+        ipc.preflight_task=lambda account,task:{"task":task,"ready":True,"reason":"none","notifications_required":False,"checked":[]}
+        owner=AccountSessionCoordinator([ALPHA],state_dir=tmp_path/"leases")
+        ctl=TaskController([ALPHA],owner,ipc,ledger_path=tmp_path/"ledger.db",
+                           telemetry_path=tmp_path/"telemetry"/"tasks.db")
+        accounts=tmp_path/"accounts.toml"
+        accounts.write_text('schema = 1\n[[accounts]]\nid = "alpha"\nworld = "s301-en"\nplayer = "ExamplePlayer"\nlabel = "Alpha"\nenabled = true\n')
+        token="synthetic-test-token-"*3
+        try:
+            rid=str(uuid4())
+            ctl.start("alpha","alertAttacks",{},rid,confirmed=True)
+            ctl._telemetry._pending.join()
+            ctl._scan_telemetry()
+            app=create_app(accounts_path=accounts,api_token=token,session_coordinator=owner,task_controller=ctl)
+            http=TestClient(app)
+            # Use the actual native HTTP response parser with the same API.
+            import httpx
+
+            with DaedalusClient("http://127.0.0.1:8000",token,transport=httpx.MockTransport(
+                    lambda request: http.get(request.url.path+"?"+request.url.query.decode(),headers=dict(request.headers)))) as native:
+                group=native.logical_tasks_scope(["alpha"])
+                assert group["pages"][0]["tasks"][0]["execution_status"]=="running"
+                detail=native.logical_task_detail("alpha",rid)
+                assert detail["detail"]["receipt_status"]=="started"
+                assert any(e.get("kind")=="run_begin" for e in detail["timeline"]["events"])
+            assert len([q for q in requests if q["action"]=="start_task_existing"])==1
+            other=Account("beta",ALPHA.world,"Other","Other",True)
+            with pytest.raises(EngineIPCUnavailable):
+                ipc.task_telemetry(other,engine_id,0)
+        finally:
+            ctl.close()

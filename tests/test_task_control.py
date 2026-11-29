@@ -35,7 +35,7 @@ class FakeTaskIPC:
         return {"task": task, "ready": True, "reason": "none",
                 "notifications_required": False, "checked": []}
 
-    def start_managed_task(self, account, task, config, request_id):
+    def start_managed_task(self, account, task, config, request_id, *, telemetry=False):
         self.sent.append((account.id, task, config))
         return {"task_id": "f" * 24, "pid": 4242, "task": task, "status": "running"}
 
@@ -460,7 +460,8 @@ def test_telemetry_queue_preserves_logical_identity_and_never_infers_execution(f
         assert [r["receipt_status"] for r in detail["events"]] == [
             "started", "dispatching", "queued"]
         assert detail["execution_status"] is None
-        assert detail["domain_metrics"] is None
+        assert detail["domain_metrics"]["run_count"] == 1
+        assert detail["domain_metrics"]["elapsed_seconds"] is None
         assert controller.logical_tasks("alpha", logical_id=canceled)["receipt_status"] == "canceled"
         assert len(controller.logical_tasks("alpha")["tasks"]) == 2
         assert len(ipc.sent) == 1
@@ -521,7 +522,60 @@ def test_telemetry_api_is_authenticated_scoped_and_read_only(fixtures):
         assert client.get(f"{path}/{uuid.uuid4()}", headers=headers).status_code == 404
         assert client.get("/api/v1/accounts/other/logical-tasks", headers=headers).status_code == 404
         assert client.post(path, headers=headers, json={}).status_code == 405
-        assert client.get("/api/v1/capabilities", headers=headers).json()["task_telemetry_version"] == 1
+        assert client.get("/api/v1/capabilities", headers=headers).json()["task_telemetry_version"] == 2
         assert len(ipc.sent) == 1
+    finally:
+        controller.close()
+
+
+def test_telemetry_drains_final_ipc_events_after_transient_failure(fixtures):
+    original, ipc, owner, temp = fixtures
+    original.close()
+    accounts = [Account("alpha", "s301-en", "ExamplePlayer", "Example", True)]
+    controller = TaskController(accounts, owner, ipc, ledger_path=temp/"ledger.sqlite3",
+                                telemetry_path=temp/"telemetry"/"tasks.sqlite3")
+    try:
+        rid = str(uuid.uuid4())
+        controller.start("alpha","alertAttacks",{},rid,confirmed=True)
+        controller._telemetry._pending.join()
+        ipc.list_managed_tasks = lambda account: [{"task_id":"f"*24,"status":"finished"}]
+        def fail(*args):
+            raise EngineIPCUnavailable("synthetic connection failure")
+        ipc.task_telemetry = fail
+        controller._scan_telemetry()
+        assert controller.logical_tasks("alpha",logical_id=rid)["execution_status"] == "unavailable"
+        ipc.task_telemetry = lambda *args: {"events":[{"seq":1,"at":1000,"mono_ms":1,
+            "kind":"run_begin","correlation":1,"data":{}},
+            {"seq":2,"at":1001,"mono_ms":1001,"kind":"run_end","correlation":1,"data":{"outcome":"returned"}}],
+            "gap":False,"available":True,"next_after":2,"latest_seq":2}
+        controller._scan_telemetry()
+        detail = controller.logical_tasks("alpha",logical_id=rid)
+        assert detail["execution_status"] == "finished"
+        assert detail["observation_gap"]
+        assert detail["domain_metrics"]["observed_run_ms"] == 1000
+        assert len(ipc.sent) == 1
+    finally:
+        controller.close()
+
+
+def test_telemetry_authority_reconciliation_of_lost_queue_notification(fixtures):
+    original, ipc, owner, temp = fixtures
+    original.close()
+    accounts = [Account("alpha", "s301-en", "ExamplePlayer", "Example", True)]
+    controller = TaskController(accounts, owner, ipc, ledger_path=temp/"ledger.sqlite3",
+                                telemetry_path=temp/"telemetry"/"tasks.sqlite3")
+    active=[{"task":"distributeResources","status":"running"}]
+    ipc.list_managed_tasks=lambda account:list(active)
+    config={"destination_city":101,"resource":"wood","useFreighters":False,
+            "reviewed_sources":[{"city_id":102,"amount":100}]}
+    try:
+        rid=str(uuid.uuid4())
+        controller.start("alpha","fillCityWarehouse",config,rid,confirmed=True,queue_reviewed=True)
+        controller._telemetry._pending.join()
+        # Simulate committed cancellation with a lost journal notification.
+        controller._ledger.cancel_queued("alpha",rid)
+        controller._scan_telemetry()
+        assert controller.logical_tasks("alpha",logical_id=rid)["receipt_status"]=="canceled"
+        assert not ipc.sent
     finally:
         controller.close()

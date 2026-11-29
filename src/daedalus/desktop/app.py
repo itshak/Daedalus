@@ -329,6 +329,12 @@ class APIWorker(QThread):
                 result = _known_ikabot_workers(self.client)
             elif self.action == "capabilities":
                 result = self.client.capabilities()
+            elif self.action == "logical_tasks_scope" and self.task_payload:
+                result = self.client.logical_tasks_scope(self.task_payload["account_ids"], status=self.task_payload["status"], since=self.task_payload.get("since"), until=self.task_payload.get("until"))
+            elif self.action == "logical_task_page" and self.task_payload:
+                result = self.client.logical_task_page(self.task_payload["account_id"], status=self.task_payload["status"], cursor=self.task_payload["cursor"], since=self.task_payload.get("since"), until=self.task_payload.get("until"))
+            elif self.action == "logical_task_detail" and self.task_payload:
+                result = self.client.logical_task_detail(self.task_payload["account_id"], self.task_payload["logical_id"], cursor=self.task_payload.get("cursor"))
             elif self.action == "server_activity" and self.account_id and self.task_payload:
                 result = self.client.activity(self.account_id, before=self.task_payload["before"],
                                               status=self.task_payload["status"])
@@ -761,6 +767,7 @@ class MainWindow(FluentWindow):
         self.operations_page = self.tasks_page.catalog_panel
         self._task_views = (self.tasks_page,)
         self.log_page = LogPage(self)
+        self.log_page.monitor.requested.connect(self._request_task_monitor)
         self.log_page.server_activity_requested.connect(
             lambda aid, before, status: self._request_server_activity(aid, before, status)
         )
@@ -781,7 +788,7 @@ class MainWindow(FluentWindow):
         self.addSubInterface(self.production_page, NAV_ICONS["production"], "Production")
         self.addSubInterface(self.military_page, NAV_ICONS["military"], "Military")
         self.addSubInterface(self.tasks_page, NAV_ICONS["automations"], "Automations")
-        self.addSubInterface(self.log_page, NAV_ICONS["activity"], "Activity")
+        self.addSubInterface(self.log_page, NAV_ICONS["activity"], "Tasks")
         self.addSubInterface(
             self.connection_page, NAV_ICONS["connection"], "Connection",
             NavigationItemPosition.BOTTOM,
@@ -1972,6 +1979,12 @@ class MainWindow(FluentWindow):
         if self.client is not None and self._worker is None:
             self._launch(self.client, "assistance_pending")
 
+    def _request_task_monitor(self, action, request):
+        if self.client is None or self._worker is not None:
+            self.log_page.monitor.unavailable(request)
+            return
+        self._request(action, task_payload=request)
+
     def _request_server_activity(self, account_id, before, status):
         if self.client is None or self._worker is not None:
             self.log_page.set_server_activity_unavailable(account_id, before, status)
@@ -2704,6 +2717,10 @@ class MainWindow(FluentWindow):
             if isinstance(account_id, str):
                 self.military_page.set_result(account_id, action, payload)
                 logger.info("Military %s refreshed", "inventory" if action == "military_overview" else "movements")
+        elif action.startswith("logical_task"):
+            request = getattr(self._worker, "task_payload", None)
+            if isinstance(request, dict) and isinstance(payload, dict):
+                self.log_page.monitor.accept(action, request, payload)
         elif action == "server_activity":
             request = getattr(self._worker, "task_payload", None)
             if isinstance(payload, dict) and isinstance(request, dict):
@@ -2916,7 +2933,7 @@ class MainWindow(FluentWindow):
         return generation != self._scope_generation and (
             action.startswith("task_") and action not in {
                 "task_start", "task_stop", "task_start_batch", "task_reconcile", "task_queue_change",
-            } or action.startswith(("warehouses", "military", "server_activity", "production"))
+            } or action.startswith(("warehouses", "military", "server_activity", "logical_task", "production"))
             or action in {"administrative_status", "world_reports", "proxy_profiles",
                           "challenge_policy", "extension_settings", "notification_settings", "recovery_jobs"}
         )
@@ -2928,6 +2945,7 @@ class MainWindow(FluentWindow):
                 data["operations"], bool(data.get("structured_engine_dispatch", False)),
             )
         self.accounts_page.set_monitoring_enabled(bool(data.get("session_monitoring", False)))
+        self.log_page.set_telemetry_enabled(data.get("task_telemetry_version") == 2)
 
     def _on_failed(self, action: str, error: str) -> None:
         if self._stale_scope_read(action):
@@ -2992,6 +3010,10 @@ class MainWindow(FluentWindow):
             account_id = getattr(worker, "account_id", None)
             if isinstance(account_id, str):
                 self.military_page.set_unavailable(account_id, action)
+        if action.startswith("logical_task"):
+            request = getattr(self._worker, "task_payload", None)
+            if isinstance(request, dict):
+                self.log_page.monitor.unavailable(request)
         if action == "server_activity":
             request = getattr(self._worker, "task_payload", None)
             if isinstance(request, dict):

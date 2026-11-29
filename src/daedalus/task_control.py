@@ -26,7 +26,7 @@ from daedalus.account_sessions import (
     SessionPhase,
 )
 from daedalus.accounts import Account
-from daedalus.engine_ipc import ControlledIPCClient, EngineTaskRejected
+from daedalus.engine_ipc import ControlledIPCClient, EngineIPCUnavailable, EngineTaskRejected
 from daedalus.engine_registry import inspect_engine
 from daedalus.task_telemetry import ReceiptObserver, TaskTelemetry
 
@@ -361,6 +361,16 @@ class TaskLedger:
         ]
 
 
+    def telemetry_receipts(self, account_id: str, request_ids: list[str]) -> list[dict]:
+        if not request_ids or len(request_ids)>256:
+            return []
+        placeholders = ",".join("?" for _ in request_ids)
+        with self._mutex, closing(self._database()) as conn:
+            rows = conn.execute("SELECT request_id,task,status,engine_task_id FROM requests "
+                                "WHERE account_id=? AND request_id IN ("+placeholders+")",
+                                [account_id,*request_ids]).fetchall()
+        return [dict(zip(("request_id","task","status","engine_id"),row)) for row in rows]
+
     def activity(self, account_id: str, *, before: int | None = None,
                  limit: int = 50, status: str = "all") -> dict[str, object]:
         from daedalus.activity_history import ACTIVITY_STATUSES, validate_activity_query
@@ -401,6 +411,9 @@ class TaskController:
         active_validation: bool = False,
         recovery_store: Any | None = None,
         telemetry_path: str | Path | None = None,
+        telemetry_detail_days: int = 90,
+        telemetry_rollup_days: int = 365,
+        telemetry_event_limit: int = 100_000,
     ) -> None:
         self._active_validation = active_validation
         self._recovery_store = recovery_store
@@ -421,8 +434,15 @@ class TaskController:
 
         if telemetry_path is not None and Path(telemetry_path).resolve() == self._ledger.path.resolve():
             raise ValueError("Telemetry must use a separate database")
-        self._telemetry = (ReceiptObserver(TaskTelemetry(telemetry_path))
+        if (telemetry_path is not None and recovery_store is not None
+                and hasattr(recovery_store, "path")
+                and Path(telemetry_path).resolve() == Path(recovery_store.path).resolve()):
+            raise ValueError("Telemetry must not use the recovery database")
+        self._telemetry = (ReceiptObserver(TaskTelemetry(telemetry_path,detail_days=telemetry_detail_days,
+                rollup_days=telemetry_rollup_days,event_limit=telemetry_event_limit))
                            if telemetry_path is not None else None)
+        self._telemetry_stop = threading.Event()
+        self._telemetry_thread = None
 
     @property
     def telemetry_enabled(self) -> bool:
@@ -435,20 +455,147 @@ class TaskController:
         if self._telemetry is not None and manual:
             self._telemetry.record(account.id, queue_identity(account), request_id, task, status)
 
+    def _telemetry_submit(self, method, account, *args):
+        if self._telemetry is not None:
+            self._telemetry.submit(method, account.id, queue_identity(account), *args)
+
+    def observe_recovery_receipt(self, account, job_id, epoch, request_id, state, task_id=None):
+        if self._telemetry is None or self._recovery_store is None:
+            return
+        # Queue the authority check itself; a locked recovery database cannot
+        # delay the recovery supervisor's next gameplay dispatch.
+        self._telemetry.submit("verify_recovery", self._recovery_store, account,
+                               queue_identity(account), job_id, epoch, request_id, state, task_id)
+
+    def _reconcile_telemetry_receipts(self, account, journal):
+        scope = (account.id,queue_identity(account))
+        for row in self._ledger.queued():
+            if row["account_id"] != account.id or row["identity"] != scope[1]:
+                continue
+            journal.observe(*scope,row["request_id"],row["task"],"queued")
+            journal.configure(*scope,row["request_id"],row["task"],json.loads(row["config_json"]))
+        known = journal.pending_receipts(*scope)
+        for row in self._ledger.telemetry_receipts(account.id, known):
+            journal.reconcile_receipt(*scope,row["request_id"],row["task"],row["status"],row["engine_id"])
+
+    def _scan_telemetry(self):
+        """Only managed IPC registry/ring reads; never poll the game or launch work."""
+        observer = self._telemetry
+        if observer is None:
+            return
+        journal = observer.journal
+        if observer._pending.unfinished_tasks:
+            return
+        for account in self._accounts.values():
+            registrations = []
+            if self._telemetry_stop.is_set():
+                break
+            if not account.enabled:
+                continue
+            scope = (account.id, queue_identity(account))
+            try:
+                self._reconcile_telemetry_receipts(account,journal)
+                registrations = journal.registrations(*scope)
+                if not registrations:
+                    journal.prune(*scope)
+                    continue
+                rows = {r["task_id"]: r["status"] for r in self._ipc.list_managed_tasks(account)}
+                for engine_id, run_id, after in registrations:
+                    if self._telemetry_stop.is_set():
+                        break
+                    state = rows.get(engine_id)
+                    if state is None:
+                        journal.observe_engine(*scope, engine_id, "unavailable")
+                        journal.mark_run_gap(*scope, run_id)
+                        continue
+                    read = getattr(self._ipc, "task_telemetry", None)
+                    if callable(read):
+                        try:
+                            page = read(account, engine_id, after)
+                            for event in page["events"]:
+                                journal.record_domain(*scope, run_id, event)
+                            if page["gap"] or not page["available"]:
+                                journal.mark_run_gap(*scope, run_id)
+                            if page["next_after"] > after:
+                                journal.advance_cursor(*scope, run_id, page["next_after"])
+                            if page["next_after"] < page["latest_seq"]:
+                                # Drain the final page before retiring terminal registrations.
+                                continue
+                        except (EngineIPCUnavailable, OSError, ValueError, sqlite3.Error):
+                            journal.mark_run_gap(*scope, run_id)
+                            # A transient IPC error must not discard unread final
+                            # observations. Retry observation only, never gameplay.
+                            journal.observe_engine(*scope, engine_id, "unavailable")
+                            continue
+                    else:
+                        journal.mark_run_gap(*scope, run_id)
+                    journal.observe_engine(*scope, engine_id, state)
+                journal.prune(*scope)
+            except (EngineIPCUnavailable, OSError, ValueError, sqlite3.Error, RuntimeError):
+                observer.degraded.set()
+                try:
+                    journal.record_loss()
+                    for engine_id, run_id, _after in registrations:
+                        journal.observe_engine(*scope, engine_id, "unavailable")
+                        journal.mark_run_gap(*scope, run_id)
+                except (OSError, ValueError, sqlite3.Error, RuntimeError):
+                    pass
+
+    def _start_telemetry_scan(self):
+        if self._telemetry is None or self._telemetry_thread is not None:
+            return
+        self._telemetry_stop.clear()
+
+        def scan():
+            while not self._telemetry_stop.wait(5):
+                self._scan_telemetry()
+
+        self._telemetry_thread = threading.Thread(target=scan, name="daedalus-telemetry-scan", daemon=True)
+        self._telemetry_thread.start()
+
     def logical_tasks(self, account_id: str, *, logical_id: str | None = None,
-                      before: int | None = None, limit: int = 50) -> dict:
+                      before: int | None = None, limit: int = 50,
+                      status: str = "all", operation: str = "all", cursor=None,
+                      since=None, until=None, events=False) -> dict:
         account = self._accounts[account_id]
         if self._telemetry is None:
             raise TaskUnavailable("Task telemetry is disabled")
         observer = self._telemetry
+        if events:
+            return observer.journal.event_page(account.id,queue_identity(account),logical_id,
+                                               cursor=cursor,limit=limit)
         if logical_id is None:
             page = observer.journal.collection(account.id, queue_identity(account),
-                                               before=before, limit=limit)
+                                               before=before, limit=limit, status=status, operation=operation,
+                                               cursor=cursor,since=since,until=until)
         else:
             page = observer.journal.detail(account.id, queue_identity(account), logical_id,
                                            before=before, limit=limit)
-        return {**page, "account_id": account_id,
-                "observation_degraded": observer.degraded.is_set()}
+        # Ordering remains a projection of the current scheduler, never a
+        # second queue. A receipt alone cannot prove execution is running.
+        queued = self.queue_status(account_id)["entries"]
+        positions = {}
+        lane_counts = {}
+        for entry in queued:
+            lane = entry["lane"]
+            lane_counts[lane] = lane_counts.get(lane, 0)+1
+            positions[entry["request_id"]] = {"lane": lane, "position": lane_counts[lane]}
+        if logical_id is None:
+            for row in page["tasks"]:
+                row["queue"] = positions.get(row["logical_task_id"])
+        else:
+            page["queue"] = positions.get(logical_id)
+            if (self._recovery_store is not None
+                    and page["operation"] in {"sendResources", "fillCityWarehouse"}):
+                try:
+                    fixed = self._recovery_store.fixed_transfer_telemetry(account, logical_id)
+                    if fixed is not None:
+                        page["domain_metrics"] = {**(page["domain_metrics"] or {}),
+                                                  "fixed_transport": fixed}
+                except (ValueError, OSError, sqlite3.Error):
+                    page["observation_gap"] = True
+        return {**page, "account_id": account_id, "generated_at": time.time(),
+                "observation_degraded": observer.degraded.is_set() or observer.journal.has_loss()}
 
     def _account(self, account_id: str) -> Account:
         account = self._accounts.get(account_id)
@@ -633,6 +780,9 @@ class TaskController:
                 if (account is None or queue_identity(account) != row["identity"]
                         or task not in QUEUE_TASKS or queue_lane(task) != row["lane"]):
                     self._ledger.cancel_queued(aid, rid, status="rejected")
+                    if self._telemetry is not None:
+                        # Use the originally bound identity, not the reconfigured account.
+                        self._telemetry.submit("observe", aid, row["identity"], rid, task, "rejected")
                     continue
                 if not account.enabled or self._ledger.has_unresolved(aid):
                     continue
@@ -675,8 +825,14 @@ class TaskController:
                     continue
         self._queue_thread = threading.Thread(target=run, name="daedalus-queue", daemon=True)
         self._queue_thread.start()
+        self._start_telemetry_scan()
 
     def stop_queue(self) -> None:
+        self._telemetry_stop.set()
+        if self._telemetry_thread is not None:
+            self._telemetry_thread.join(timeout=1)
+            if not self._telemetry_thread.is_alive():
+                self._telemetry_thread = None
         self._queue_stop.set()
         if self._queue_thread is not None:
             self._queue_thread.join()
@@ -763,6 +919,7 @@ class TaskController:
                     self._lease(account)
                     receipt = self._ledger.enqueue(account, request_id, task, digest, approved, lane)
                     self._observe_receipt(account, request_id, task, "queued")
+                    self._telemetry_submit("configure", account, request_id, task, approved)
                     return receipt
                 raise TaskPrerequisiteMissing("transport_conflict")
             if task in TRANSPORT_TASKS and self._recovery_store is not None:
@@ -794,6 +951,8 @@ class TaskController:
                 if not fresh:
                     return receipt
                 self._observe_receipt(account, request_id, task, "dispatching")
+                self._telemetry_submit("configure", account, request_id, task, approved)
+                self._telemetry_submit("bind_run", account, request_id, request_id, "dispatching")
             if is_production:
                 try:
                     self._recovery_store.prepare_production(account, request_id, clean["production_plans"])
@@ -801,6 +960,7 @@ class TaskController:
                     if _queued:
                         self._ledger.finish(account.id, request_id, status="rejected")
                         self._observe_receipt(account, request_id, task, "rejected")
+                        self._telemetry_submit("bind_run", account, request_id, request_id, "rejected")
                     raise TaskUnavailable("Unable to persist production review") from exc
             if is_fixed and track_desired:
                 # Record the immutable original intent before engine dispatch.
@@ -810,6 +970,7 @@ class TaskController:
                     if _queued:
                         self._ledger.finish(account.id, request_id, status="rejected")
                         self._observe_receipt(account, request_id, task, "rejected")
+                        self._telemetry_submit("bind_run", account, request_id, request_id, "rejected")
                     raise TaskUnavailable("Unable to persist fixed transfer intent") from exc
             if not _queued:
                 fresh, receipt = self._ledger.reserve(account.id, request_id, task, digest)
@@ -818,13 +979,19 @@ class TaskController:
                 return receipt
             if not _queued:
                 self._observe_receipt(account, request_id, task, "dispatching", manual=track_desired)
+                if track_desired:
+                    self._telemetry_submit("configure", account, request_id, task, approved)
+                    self._telemetry_submit("bind_run", account, request_id, request_id, "dispatching")
             try:
-                started = self._ipc.start_managed_task(account, task, clean, request_id)
+                started = self._ipc.start_managed_task(account, task, clean, request_id,
+                    **({"telemetry": True} if self._telemetry is not None else {}))
             except EngineTaskRejected as exc:
                 # This specific typed IPC reply proves there was no process
                 # start. Do not block a corrected future request.
                 self._ledger.finish(account.id, request_id, status="rejected")
                 self._observe_receipt(account, request_id, task, "rejected", manual=track_desired)
+                if track_desired:
+                    self._telemetry_submit("bind_run", account, request_id, request_id, "rejected")
                 if is_fixed and track_desired:
                     self._recovery_store.finish_fixed_transfer(
                         account, request_id, status="rejected",
@@ -838,6 +1005,8 @@ class TaskController:
                 # Unknown IPC results could have started a real game operation.
                 self._ledger.finish(account.id, request_id, status="unconfirmed")
                 self._observe_receipt(account, request_id, task, "unconfirmed", manual=track_desired)
+                if track_desired:
+                    self._telemetry_submit("bind_run", account, request_id, request_id, "unconfirmed")
                 if is_fixed and track_desired:
                     self._recovery_store.finish_fixed_transfer(
                         account, request_id, status="unconfirmed",
@@ -867,6 +1036,9 @@ class TaskController:
                     # The task did start; losing its optional recovery journal
                     # must never misreport the engine dispatch as unconfirmed.
                     receipt["recovery_tracking"] = "unavailable"
+            if track_desired:
+                self._telemetry_submit("bind_run", account, request_id, request_id, "started",
+                                       str(started["task_id"]), receipt.get("desired_job_id"))
             return receipt
 
     def activity(self, account_id: str, *, before: int | None = None,
@@ -905,6 +1077,7 @@ class TaskController:
                     raise TaskUnavailable("Unable to persist desired task stop") from exc
             self._lease(account)
             result = self._ipc.stop_managed_task(account, task_id)
+            # The scanner drains final observations before recording a terminal state.
             return {"account_id": account.id, **result}
 
     def _production_observations(self, account, run_id):
@@ -959,12 +1132,16 @@ class TaskController:
             raise ValueError("A valid request ID is required")
         account = self._account(account_id)
         self._ledger.acknowledge(account.id, request_id)
+        self._telemetry_submit("acknowledge", account, request_id)
         return {"account_id": account.id, "request_id": request_id,
                 "status": "operator_reconciled"}
 
     def close(self) -> None:
         """Release controller leases on shutdown (engine task state persists separately)."""
         self.stop_queue()
+        self._telemetry_stop.set()
+        if self._telemetry_thread is not None:
+            self._telemetry_thread.join(timeout=1)
         if self._telemetry is not None:
             self._telemetry.close()
         with self._mutex:

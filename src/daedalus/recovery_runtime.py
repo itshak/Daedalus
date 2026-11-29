@@ -48,7 +48,7 @@ _ACCOUNT_METHODS = frozenset({
     "shrine_status", "pirate_fortresses", "military_overview", "administrative_status",
     "ship_movements", "warehouses", "preflight_task",
     "notification_settings_begin", "notification_settings_complete", "extension_settings", "challenge_policy", "world_reports", "proxy_profiles",
-    "start_managed_task", "list_managed_tasks", "stop_managed_task",
+    "start_managed_task", "list_managed_tasks", "stop_managed_task", "task_telemetry",
 })
 
 
@@ -519,6 +519,7 @@ class RecoverySupervisor:
                 )
                 totals["skipped"]+=1
                 continue
+            self._telemetry_resume(account, job["id"], epoch, prepared["request_id"], "dispatching")
             receipt_resolved=False
             try:
                 result=self.controller.start(
@@ -548,6 +549,7 @@ class RecoverySupervisor:
                     self.store.finish_resume(
                         account,job["id"],epoch,status="skipped",
                     )
+                    self._telemetry_resume(account, job["id"], epoch, prepared["request_id"], "skipped")
                     totals["skipped"]+=1
                     continue
                 self.store.finish_resume(
@@ -555,6 +557,8 @@ class RecoverySupervisor:
                     task_id=result["task_id"],revision=prepared["revision"],
                 )
                 receipt_resolved=True
+                self._telemetry_resume(account, job["id"], epoch, prepared["request_id"],
+                                       "started", result["task_id"])
                 if fast_completion:
                     # A very short warehouse job may complete before the task
                     # listing sees it. Resolve its launch receipt first, then
@@ -578,9 +582,18 @@ class RecoverySupervisor:
                     totals["skipped"]+=1
                 else:
                     self.store.finish_resume(account,job["id"],epoch,status="unconfirmed")
+                    self._telemetry_resume(account, job["id"], epoch, prepared["request_id"], "unconfirmed")
                     totals["unconfirmed"]+=1
                 break
         return totals
+
+    def _telemetry_resume(self, account, job_id, epoch, request_id, state, task_id=None):
+        observe = getattr(self.controller, "observe_recovery_receipt", None)
+        if callable(observe):
+            try:
+                observe(account, job_id, epoch, request_id, state, task_id)
+            except Exception:  # noqa: BLE001 - observations must not alter recovery
+                logger.warning("Task telemetry unavailable during recovery")
 
     def tick(self) -> None:
         """One bounded reconciliation cycle; called only in backend thread/tests."""

@@ -561,6 +561,16 @@ class RecoveryStore:
                     AND desired_state='running'""",(task_id,job_id,account.id,revision))
             conn.commit()
 
+    def telemetry_resume_receipt(self, account: Account, job_id: str, epoch: str) -> dict | None:
+        """Exact historical authority binding; no replay or permission change."""
+        with self._mutex, self._db() as conn:
+            row = conn.execute("""SELECT r.request_id,r.status,r.engine_task_id
+                FROM resume_receipts r JOIN desired_jobs j
+                ON r.account_id=j.account_id AND r.logical_id=j.logical_id
+                WHERE r.account_id=? AND j.identity=? AND r.logical_id=? AND r.epoch=?""",
+                (account.id, identity(account), job_id, epoch)).fetchone()
+            return dict(row) if row is not None else None
+
     def receipts(self, account: Account) -> list[dict[str,object]]:
         with self._mutex,self._db() as conn:
             rows=conn.execute("""SELECT logical_id,epoch,request_id,status,engine_task_id
@@ -799,6 +809,74 @@ class RecoveryStore:
                 AND r.revision=? AND j.revision=?""",
                                (account.id, identity(account), job_id, revision, revision)).fetchone()
         return row["reason"] if row else None
+
+    def fixed_transfer_telemetry(self, account: Account, transfer_id: str) -> dict | None:
+        """Read authoritative cargo receipt totals only; no new observation or game I/O.
+
+        A confirmed dispatch is not delivery. Warehouse incoming observation
+        is distinct from server acceptance and can never be inferred from it.
+        """
+        with self._mutex, self._db() as conn:
+            conn.execute("BEGIN")
+            row = conn.execute("""SELECT f.intent_json,f.status,j.task,f.dispatched_json
+                FROM fixed_transfers f JOIN desired_jobs j ON j.logical_id=f.transfer_id
+                WHERE f.transfer_id=? AND f.account_id=? AND f.identity=?
+                AND j.account_id=? AND j.identity=?""",
+                (transfer_id, account.id, identity(account), account.id, identity(account))).fetchone()
+            if row is None:
+                return None
+            chunks = conn.execute("""SELECT c.route_index,c.cargo_json,c.status,
+                v.chunk_id AS verified FROM fixed_transfer_chunks c
+                LEFT JOIN warehouse_fill_verified v ON v.transfer_id=c.transfer_id
+                AND v.chunk_id=c.chunk_id WHERE c.transfer_id=?""", (transfer_id,)).fetchall()
+            conn.commit()
+        try:
+            from daedalus.recovery_reconcile import canonical_fixed_transfer
+
+            intent = canonical_fixed_transfer(json.loads(row["intent_json"]))
+            if intent is None:
+                raise ValueError
+            routes = intent["routes"]
+            requested = [sum(r["resources"][i] for r in routes) for i in range(5)]
+            buckets = {k: {"shipments": 0, "resources": [0]*5}
+                       for k in ("accepted", "pending", "rejected", "verified_incoming")}
+            accepted_routes = [[0]*5 for _ in routes]
+            for chunk in chunks:
+                idx = chunk["route_index"]
+                cargo = json.loads(chunk["cargo_json"])
+                if (type(idx) is not int or not 0 <= idx < len(routes)
+                        or not isinstance(cargo, list) or len(cargo) != 5
+                        or any(type(v) is not int or not 0 <= v <= cap
+                               for v, cap in zip(cargo, routes[idx]["resources"]))):
+                    raise ValueError
+                kind = {"confirmed": "accepted", "pending": "pending",
+                        "rejected": "rejected"}.get(chunk["status"])
+                if kind is None:
+                    raise ValueError
+                keys = [kind]
+                if kind == "accepted":
+                    accepted_routes[idx] = [a+b for a,b in zip(accepted_routes[idx],cargo)]
+                    if chunk["verified"] is not None:
+                        keys.append("verified_incoming")
+                for key in keys:
+                    bucket = buckets[key]
+                    bucket["shipments"] += 1
+                    bucket["resources"] = [a+b for a,b in zip(bucket["resources"],cargo)]
+            if (accepted_routes != json.loads(row["dispatched_json"])
+                    or any(any(v > cap for v,cap in zip(sent,route["resources"]))
+                           for sent,route in zip(accepted_routes,routes))):
+                raise ValueError
+            accepted = buckets["accepted"]["resources"]
+            return {"requested": requested, "accepted": buckets["accepted"],
+                    "pending": buckets["pending"], "rejected": buckets["rejected"],
+                    "verified_incoming": (buckets["verified_incoming"] if row["task"] == "fillCityWarehouse" else None),
+                    "delivered": None, "remaining_approved_cap": [a-b for a,b in zip(requested,accepted)],
+                    "uncertain": bool(buckets["pending"]["shipments"] or row["status"] == "unconfirmed"
+                        or (row["task"] == "fillCityWarehouse"
+                            and buckets["accepted"]["shipments"] != buckets["verified_incoming"]["shipments"])),
+                    "evidence": "fixed_transfer_checkpoint", "freighters": intent["useFreighters"]}
+        except (ValueError, KeyError, TypeError) as exc:
+            raise RecoveryConflict("Invalid cargo telemetry checkpoint") from exc
 
     def fixed_transfer_progress(self, account: Account,
                                 config: dict, *, task="sendResources") -> dict[str, object]:

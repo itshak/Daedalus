@@ -44,7 +44,7 @@ def web_stack(tmp_path):
              "hidden_accounts": set(), "hold_alpha": False,
              "alpha_started": threading.Event(), "alpha_release": threading.Event(),
              "alpha_finished": threading.Event()}
-    state.update(production_reviews={}, invalid_production=False, production_blocked=False, distribution_mode=False, distribution_reviews={}, distribution_blocked=False, queue_distribution=False, task_queue={})
+    state.update(role="owner", telemetry=False, wrong_telemetry_scope=False, production_reviews={}, invalid_production=False, production_blocked=False, distribution_mode=False, distribution_reviews={}, distribution_blocked=False, queue_distribution=False, task_queue={})
     accounts = [{"id":name,"email":name+"@example.invalid","player":"Same player","world":world,"enabled":True,"session_status":"authenticated"} for name,world in [("alpha","s1-en"),("beta","s2-en")]]
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*_):
@@ -148,7 +148,7 @@ def web_stack(tmp_path):
             if path=="/auth/v1/user":
                 return self.reply({**USER,"is_anonymous":state["anonymous"]} if self.headers.get("Authorization")=="Bearer "+access else {},200 if self.headers.get("Authorization")=="Bearer "+access else 401)
             if path=="/rest/v1/web_operators":
-                return self.reply(None if state["disabled"] else {"role":"owner"})
+                return self.reply(None if state["disabled"] else {"role":state["role"]})
             if self.headers.get("Authorization")!="Bearer "+token:
                 return self.reply({},401)
             counts[path]+=1
@@ -158,7 +158,46 @@ def web_stack(tmp_path):
                 names=["alertAttacks","fillCityWarehouse"]
                 if state["distribution_mode"]:
                     names.extend(["distributeResources","sendResources"])
-                return self.reply({"operations":[{"name":name,"workflow":{"web":"native"}} for name in names]})
+                return self.reply({"operations":[{"name":name,"workflow":{"web":"native"}} for name in names],
+                                   "task_telemetry_version":2 if state["telemetry"] else None})
+            if state["telemetry"] and "/logical-tasks" in path:
+                query=parse_qs(urlsplit(self.path).query)
+                def telemetry_page(aid):
+                    logical=("a" if aid=="alpha" else "b")+"1234567-1234-4234-8234-123456789abc"
+                    return {"schema_version":2,"account_id":aid,"completeness":"partial",
+                        "tasks":[{"logical_task_id":logical,"operation":"fillCityWarehouse" if aid=="alpha" else "trainArmy",
+                        "receipt_status":"started","execution_status":"running","category":"waiting",
+                        "last_observed_at":1700000000,"created_at":1700000000,"observation_gap":False,
+                        "queue":None,"latest_run_metrics":{"stage":"waiting","wait_reason":"fleet",
+                        "transport":{"accepted":{"shipments":3,"resources":[300,0,0,0,0]},"delivered":None}}}],
+                        "summary":{"active":0,"waiting":1,"attention":0,"history":0},
+                        "next_cursor":None,"generated_at":1700000001,"observation_degraded":False}
+                if path=="/api/v1/logical-tasks":
+                    ids=query["accounts"][0].split(",")
+                    return self.reply({"schema_version":2,"account_ids":ids,"pages":[telemetry_page(a) for a in ids],
+                                       "unavailable_account_ids":[]})
+                aid=path.split("/")[4]
+                data=telemetry_page(aid)
+                logical=data["tasks"][0]["logical_task_id"]
+                if state["wrong_telemetry_scope"]:
+                    data["account_id"]="wrong"
+                if path.endswith("/logical-tasks"):
+                    return self.reply(data)
+                base={"schema_version":2,"account_id":data["account_id"],"logical_task_id":logical,
+                      "completeness":"partial","generated_at":1700000001}
+                if path.endswith("/events"):
+                    return self.reply({**base,"events":[{"source":"domain","observed_at":1700000000,
+                        "run_id":logical,"seq":1,"mono_ms":100,"at":1700000000,"kind":"shipment_accepted",
+                        "correlation":1,"data":{"source_city_id":1,"destination_city_id":2,
+                            "resources":[100,0,0,0,0],"ships":1,"freighters":False}}],
+                        "next_cursor":None,"raw_cookie":"synthetic-must-not-leak"})
+                return self.reply({**base,**data["tasks"][0],"configuration":{"resource":"wood","amount":500},
+                    "runs":[{"run_id":logical,"status":"running","recovery":False,"created_at":1700000000,
+                        "updated_at":1700000001,"gap":False,"timeline_truncated":False}],
+                    "domain_metrics":{"fixed_transport":{"requested":[500,0,0,0,0],
+                        "accepted":{"shipments":3,"resources":[300,0,0,0,0]},"delivered":None,"uncertain":False}},
+                    "timeline_truncated":False,"observation_degraded":False,
+                    "raw_cookie":"synthetic-must-not-leak"})
             if path.startswith("/api/v1/warehouses/"):
                 aid=path.split("/")[-1];is_a=aid=="alpha"
                 if is_a and state["hold_alpha"]:
@@ -224,7 +263,9 @@ def web_stack(tmp_path):
                 except OSError:time.sleep(.2)
             else:pytest.fail("Synthetic Next.js server failed to start")
             with playwright.sync_playwright() as pw:
-                browser=pw.chromium.launch(headless=True)
+                browser=pw.chromium.launch(headless=True, **(
+                    {"executable_path":os.environ["DAEDALUS_TEST_CHROMIUM"]}
+                    if os.environ.get("DAEDALUS_TEST_CHROMIUM") else {}))
                 context=browser.new_context(locale="en-US",viewport={"width":1280,"height":800},accept_downloads=True)
                 context.route("**/*",lambda route:route.continue_() if route.request.url.startswith(origin+"/") else route.abort())
                 yield context,origin,counts,state
@@ -369,7 +410,7 @@ def test_authenticated_dashboard_browser(web_stack):
     page.get_by_role("button",name="Start automation").click()
     page.get_by_text("Task launch confirmed. See Activity for execution status.").wait_for()
     assert counts["POST /api/v1/accounts/alpha/tasks"]==1 and state["running"]
-    nav.get_by_role("button",name="Activity").click()
+    nav.get_by_role("button",name="Tasks").click()
     stop=page.get_by_role("button",name="Stop",exact=True)
     stop.wait_for();page.once("dialog",lambda dialog:dialog.accept());stop.click()
     stop.wait_for(state="detached");assert not state["running"]
@@ -442,7 +483,7 @@ def test_working_scope_isolation_and_review_cohort(web_stack):
     assert page.get_by_role("cell",name="Synthetic Ship").count()==1
     assert counts["/api/v1/accounts/alpha/military"]==0
     state["running"]=True
-    nav.get_by_role("button",name="Activity").click()
+    nav.get_by_role("button",name="Tasks").click()
     page.get_by_text("No currently reported managed tasks.").wait_for()
     assert page.get_by_role("button",name="Stop",exact=True).count()==0
     assert state["running"]
@@ -584,7 +625,7 @@ def test_persistent_queue_receipt_and_management_browser(web_stack):
     first=state["task_queue"]["alpha"][0]["request_id"]
     second="00000000-0000-4000-8000-000000000002"
     state["task_queue"]["alpha"].append({"request_id":second,"task":"fillCityWarehouse","lane":"transport"})
-    page.get_by_role("navigation",name="Main navigation").get_by_role("button",name="Activity").click()
+    page.get_by_role("navigation",name="Main navigation").get_by_role("button",name="Tasks").click()
     panel=page.locator("section").filter(has=page.get_by_role("heading",name="Task queue",exact=True))
     panel.get_by_text(second,exact=False).wait_for()
     panel.get_by_role("button",name="Move up").last.click()
@@ -595,3 +636,54 @@ def test_persistent_queue_receipt_and_management_browser(web_stack):
     page.get_by_text("Queued task canceled.",exact=True).wait_for()
     assert [row["request_id"] for row in state["task_queue"]["alpha"]]==[first]
     assert len(state["task_queue"]["beta"])==1
+
+
+def test_logical_tasks_viewer_revocation_and_responsive_details(web_stack,tmp_path):
+    context,origin,counts,state=web_stack
+    state["telemetry"]=True
+    state["role"]="viewer"
+    page=context.new_page()
+    page.set_default_timeout(10_000)
+    page.goto(origin+"/login")
+    page.get_by_label("Email address").fill(USER["email"])
+    page.get_by_label("Password",exact=True).fill("fixture-only-password")
+    page.get_by_role("button",name="Sign in securely").click()
+    page.get_by_role("heading",name="Overview",exact=True).wait_for()
+    page.get_by_role("navigation",name="Main navigation").get_by_role("button",name="Tasks").click()
+    monitor=page.locator(".logical-task-monitor")
+    card=monitor.locator(".task-card").filter(has_text="Fill City Warehouse").first
+    card.wait_for()
+    card.focus()
+    page.keyboard.press("Enter")
+    detail=monitor.get_by_role("region",name="Task details")
+    detail.get_by_text("Shipment accepted",exact=True).wait_for()
+    detail.get_by_text("Shipment accepted",exact=True).click()
+    detail.get_by_text("Source city ID",exact=True).wait_for()
+    detail.get_by_role("button",name="Statistics",exact=True).click()
+    detail.get_by_text("Accepted cargo / approved target",exact=True).wait_for()
+    assert detail.get_by_role("progressbar").get_attribute("value")=="300"
+    assert detail.get_by_text("Accepted dispatch, not delivery.").count()==1
+    assert detail.get_by_text("Unknown",exact=True).count()>0
+    assert page.get_by_role("button",name="Stop",exact=True).count()==0
+    page.screenshot(path=str(tmp_path/"tasks-light.png"),full_page=True)
+    page.get_by_role("button",name="Switch appearance").click()
+    page.get_by_label("Language").select_option("ru")
+    assert monitor.get_by_role("heading",name="Монитор задач").count()==1
+    page.set_viewport_size({"width":390,"height":844})
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    page.screenshot(path=str(tmp_path/"tasks-dark-ru-mobile.png"),full_page=True)
+    assert "synthetic-must-not-leak" not in page.locator("body").inner_text()
+    assert not page.evaluate("Object.values(localStorage).some(v=>v.includes('fillCityWarehouse')||v.includes('synthetic-must-not-leak'))")
+    path=origin+"/api/controller/accounts/alpha/logical-tasks"
+    assert context.request.get(path).status==200
+    rid="a1234567-1234-4234-8234-123456789abc"
+    assert "synthetic-must-not-leak" not in context.request.get(path+"/"+rid).text()
+    assert context.request.post(origin+"/api/controller/accounts/alpha/tasks/"+("a"*24)+"/stop",
+                                headers={"Origin":origin},data={}).status==403
+    assert context.request.post(path,headers={"Origin":origin},data={}).status==404
+    state["wrong_telemetry_scope"]=True
+    assert context.request.get(path+"/"+rid).status==502
+    state["disabled"]=True
+    count=counts["/api/v1/accounts/alpha/logical-tasks"]
+    assert context.request.get(path).status==401
+    assert counts["/api/v1/accounts/alpha/logical-tasks"]==count

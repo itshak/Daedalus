@@ -19,8 +19,8 @@ from qfluentwidgets import Theme, setTheme
 
 from daedalus.desktop import app as desktop_app
 from daedalus.desktop.theme import apply_app_palette
-from daedalus.gui_preferences import GuiPreferences
 from daedalus.engine_registry import inspect_engine
+from daedalus.gui_preferences import GuiPreferences
 from daedalus.operation_manifest import operation_workflow
 
 SYNTHETIC_ACCOUNTS = [
@@ -91,6 +91,7 @@ def capture(output_dir: Path) -> list[Path]:
             "operations": synthetic_operations(),
             "structured_engine_dispatch": True,
             "session_monitoring": False,
+            "task_telemetry_version": 2,
         })
 
         window.appearance_page.admin_account.setCurrentIndex(1)
@@ -115,6 +116,30 @@ def capture(output_dir: Path) -> list[Path]:
         window.tasks_page.set_batch_status([{"account_id": "synthetic-alpha", "engine_tasks": [{"status": "running"}], "requests": []}, {"account_id": "synthetic-beta", "error": True}])
         window.log_page.add_event("INFO", "Desktop ready")
         window.log_page.add_event("WARNING", "Synthetic request unavailable")
+        def setup_monitor():
+            monitor=window.log_page.monitor
+            monitor.timer.stop()
+            logical="12345678-1234-4234-8234-123456789abc"
+            row={"logical_task_id":logical,"operation":"fillCityWarehouse",
+                 "receipt_status":"started","execution_status":"running",
+                 "category":"waiting","queue":None,"last_observed_at":1795160000,
+                 "latest_run_metrics":{"stage":"waiting","wait_reason":"fleet"},
+                 "observation_gap":False}
+            monitor.accept("logical_tasks_scope",{"nonce":monitor._nonce},{
+                "pages":[{"account_id":"synthetic-alpha","tasks":[row],
+                    "summary":{"active":0,"waiting":1,"attention":0,"history":0},
+                    "next_cursor":None,"observation_degraded":False}],
+                "unavailable":["synthetic-beta"]})
+            monitor.table.selectRow(0)
+            monitor._selected=("synthetic-alpha",logical)
+            monitor.accept("logical_task_detail",{"nonce":monitor._nonce},{
+                "detail":{**row,"account_id":"synthetic-alpha",
+                    "configuration":{"resource":"wood","amount":500},
+                    "domain_metrics":{"transport":{"accepted":{"shipments":3,"resources":[300,0,0,0,0]},"delivered":None}},
+                    "runs":[],"timeline_truncated":False,"observation_degraded":False},
+                "timeline":{"events":[{"observed_at":1795160000,"kind":"shipment_accepted",
+                    "data":{"resources":[100,0,0,0,0],"ships":1}}],"next_cursor":None}})
+            monitor.tabs.setCurrentIndex(1)
         destinations = [
             ("overview", window.home_page, None),
             ("accounts", window.accounts_page, None),
@@ -123,7 +148,7 @@ def capture(output_dir: Path) -> list[Path]:
               for i, name in enumerate(("troops", "fleet", "movements"))],
             *[("automations-" + name, window.tasks_page, lambda i=i: window.tasks_page._show_section(i))
               for i, name in enumerate(("configure", "running", "history", "accounts", "catalog"))],
-            ("activity", window.log_page, None),
+            ("activity", window.log_page, setup_monitor),
             ("connection", window.connection_page, None),
             *[("settings-" + name, window.appearance_page, lambda i=i: window.appearance_page.select_section(i))
               for i, name in enumerate(window.appearance_page.section_keys)],

@@ -67,10 +67,18 @@ def test_reviewed_training_stops_on_unobserved_queue_or_stale_cost(monkeypatch):
     assert session.post.call_count == 1
     assert session.post.call_args.kwargs["retry_on_failure"] is False
     session.reset_mock()
+    from ikabot.helpers.taskTelemetry import EventRing
+
+    ring = EventRing()
+    ring.attach()
+    session._daedalus_task_telemetry = ring
     monkeypatch.setattr(engine, "getBuildingInfo",
                         lambda *_a: [[], [None,[None,"'buildProgress', 1234,"]]])
     engine._run_reviewed_training(session, plan["config"]["reviewed_jobs"], True)
     assert session.post.call_count == 8
+    observed = ring.page(0, 64)["events"]
+    assert len([e for e in observed if e["kind"] == "recruitment_submitted"]) == 8
+    assert len([e for e in observed if e["kind"] == "recruitment_accepted"]) == 7
     session.reset_mock()
 
     def changed(_s, cid, _m):

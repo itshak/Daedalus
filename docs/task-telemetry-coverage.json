@@ -1,0 +1,3341 @@
+{
+  "operations": {
+    "UpgradeUnits": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "lifecycle_only",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        }
+      },
+      "unavailable_reason": "no_audited_typed_domain_boundary"
+    },
+    "activateMiracle": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "lifecycle_only",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        }
+      },
+      "unavailable_reason": "no_audited_typed_domain_boundary"
+    },
+    "activateShrine": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "lifecycle_only",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        }
+      },
+      "unavailable_reason": "no_audited_typed_domain_boundary"
+    },
+    "alertAttacks": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "lifecycle_only",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        }
+      },
+      "unavailable_reason": "no_audited_typed_domain_boundary"
+    },
+    "alertLowWine": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks",
+        "planRoutes.sendGoods",
+        "planRoutes.waitForArrival"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "partial_domain",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "observed_wait_ms": {
+          "aggregation": "nonoverlapping_intervals",
+          "denominator": null,
+          "events": [
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "monotonic_paired_wait",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        },
+        "transport": {
+          "aggregation": "distinct_correlations",
+          "denominator": null,
+          "events": [
+            "shipment_submitted",
+            "shipment_accepted",
+            "shipment_rejected"
+          ],
+          "evidence": "submitted_or_accepted_feedback",
+          "unit": "five_resource_vector_and_shipments"
+        }
+      },
+      "unavailable_reason": "unobserved_effects_costs_or_completion"
+    },
+    "attackBarbarians": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "lifecycle_only",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        }
+      },
+      "unavailable_reason": "no_audited_typed_domain_boundary"
+    },
+    "autoBarbarians": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "lifecycle_only",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        }
+      },
+      "unavailable_reason": "no_audited_typed_domain_boundary"
+    },
+    "autoPirate": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "lifecycle_only",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        }
+      },
+      "unavailable_reason": "no_audited_typed_domain_boundary"
+    },
+    "buyResources": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "lifecycle_only",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        }
+      },
+      "unavailable_reason": "no_audited_typed_domain_boundary"
+    },
+    "checkForUpdate": {
+      "boundaries": [],
+      "clients": [],
+      "coverage": "unavailable",
+      "domain_metrics": null,
+      "metrics": {},
+      "unavailable_reason": "not_managed_automation"
+    },
+    "consolidateResources": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks",
+        "planRoutes.sendGoods",
+        "planRoutes.waitForArrival"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "partial_domain",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "observed_wait_ms": {
+          "aggregation": "nonoverlapping_intervals",
+          "denominator": null,
+          "events": [
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "monotonic_paired_wait",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        },
+        "transport": {
+          "aggregation": "distinct_correlations",
+          "denominator": null,
+          "events": [
+            "shipment_submitted",
+            "shipment_accepted",
+            "shipment_rejected"
+          ],
+          "evidence": "submitted_or_accepted_feedback",
+          "unit": "five_resource_vector_and_shipments"
+        }
+      },
+      "unavailable_reason": "unobserved_effects_costs_or_completion"
+    },
+    "constructBuilding": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "lifecycle_only",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        }
+      },
+      "unavailable_reason": "no_audited_typed_domain_boundary"
+    },
+    "constructionList": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks",
+        "planRoutes.sendGoods",
+        "planRoutes.waitForArrival",
+        "constructionList.expandBuilding",
+        "constructionList.waitForConstruction"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "partial_domain",
+      "domain_metrics": null,
+      "metrics": {
+        "construction": {
+          "aggregation": "distinct_correlations",
+          "denominator": null,
+          "events": [
+            "construction_accepted",
+            "construction_observed"
+          ],
+          "evidence": "reviewed_busy_or_observed_level",
+          "unit": "building_levels"
+        },
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "observed_wait_ms": {
+          "aggregation": "nonoverlapping_intervals",
+          "denominator": null,
+          "events": [
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "monotonic_paired_wait",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        },
+        "transport": {
+          "aggregation": "distinct_correlations",
+          "denominator": null,
+          "events": [
+            "shipment_submitted",
+            "shipment_accepted",
+            "shipment_rejected"
+          ],
+          "evidence": "submitted_or_accepted_feedback",
+          "unit": "five_resource_vector_and_shipments"
+        }
+      },
+      "unavailable_reason": "unobserved_effects_costs_or_completion"
+    },
+    "decaptchaConf": {
+      "boundaries": [],
+      "clients": [],
+      "coverage": "unavailable",
+      "domain_metrics": null,
+      "metrics": {},
+      "unavailable_reason": "not_managed_automation"
+    },
+    "developer": {
+      "boundaries": [],
+      "clients": [],
+      "coverage": "unavailable",
+      "domain_metrics": null,
+      "metrics": {},
+      "unavailable_reason": "not_managed_automation"
+    },
+    "distributeResources": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks",
+        "planRoutes.sendGoods",
+        "planRoutes.waitForArrival"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "partial_domain",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "observed_wait_ms": {
+          "aggregation": "nonoverlapping_intervals",
+          "denominator": null,
+          "events": [
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "monotonic_paired_wait",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        },
+        "transport": {
+          "aggregation": "distinct_correlations",
+          "denominator": null,
+          "events": [
+            "shipment_submitted",
+            "shipment_accepted",
+            "shipment_rejected"
+          ],
+          "evidence": "submitted_or_accepted_feedback",
+          "unit": "five_resource_vector_and_shipments"
+        }
+      },
+      "unavailable_reason": "unobserved_effects_costs_or_completion"
+    },
+    "donate": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "lifecycle_only",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        }
+      },
+      "unavailable_reason": "no_audited_typed_domain_boundary"
+    },
+    "donationBot": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "lifecycle_only",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        }
+      },
+      "unavailable_reason": "no_audited_typed_domain_boundary"
+    },
+    "dumpWorld": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "lifecycle_only",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        }
+      },
+      "unavailable_reason": "no_audited_typed_domain_boundary"
+    },
+    "fillCityWarehouse": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks",
+        "planRoutes.sendGoods",
+        "planRoutes.waitForArrival",
+        "RecoveryStore.fixed_transfer_telemetry"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "partial_domain",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "fixed_transport": {
+          "aggregation": "distinct_chunks",
+          "denominator": null,
+          "events": [
+            "authoritative_fixed_transfer_checkpoint"
+          ],
+          "evidence": "authoritative_fixed_transfer_checkpoint",
+          "unit": "five_resource_vector_and_shipments"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "observed_wait_ms": {
+          "aggregation": "nonoverlapping_intervals",
+          "denominator": null,
+          "events": [
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "monotonic_paired_wait",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        },
+        "transport": {
+          "aggregation": "distinct_correlations",
+          "denominator": null,
+          "events": [
+            "shipment_submitted",
+            "shipment_accepted",
+            "shipment_rejected"
+          ],
+          "evidence": "submitted_or_accepted_feedback",
+          "unit": "five_resource_vector_and_shipments"
+        }
+      },
+      "unavailable_reason": "unobserved_effects_costs_or_completion"
+    },
+    "getStatus": {
+      "boundaries": [],
+      "clients": [],
+      "coverage": "unavailable",
+      "domain_metrics": null,
+      "metrics": {},
+      "unavailable_reason": "not_managed_automation"
+    },
+    "importExportCookie": {
+      "boundaries": [],
+      "clients": [],
+      "coverage": "unavailable",
+      "domain_metrics": null,
+      "metrics": {},
+      "unavailable_reason": "not_managed_automation"
+    },
+    "killTasks": {
+      "boundaries": [],
+      "clients": [],
+      "coverage": "unavailable",
+      "domain_metrics": null,
+      "metrics": {},
+      "unavailable_reason": "not_managed_automation"
+    },
+    "loadCustomModule": {
+      "boundaries": [],
+      "clients": [],
+      "coverage": "unavailable",
+      "domain_metrics": null,
+      "metrics": {},
+      "unavailable_reason": "not_managed_automation"
+    },
+    "loginDaily": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "lifecycle_only",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        }
+      },
+      "unavailable_reason": "no_audited_typed_domain_boundary"
+    },
+    "logs": {
+      "boundaries": [],
+      "clients": [],
+      "coverage": "unavailable",
+      "domain_metrics": null,
+      "metrics": {},
+      "unavailable_reason": "not_managed_automation"
+    },
+    "modifyAcademyWorkers": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "lifecycle_only",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        }
+      },
+      "unavailable_reason": "no_audited_typed_domain_boundary"
+    },
+    "modifyProduction": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "lifecycle_only",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        }
+      },
+      "unavailable_reason": "no_audited_typed_domain_boundary"
+    },
+    "modifyTempleWorkers": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "lifecycle_only",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        }
+      },
+      "unavailable_reason": "no_audited_typed_domain_boundary"
+    },
+    "proxyConf": {
+      "boundaries": [],
+      "clients": [],
+      "coverage": "unavailable",
+      "domain_metrics": null,
+      "metrics": {},
+      "unavailable_reason": "not_managed_automation"
+    },
+    "reorganizeCityBuildings": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "lifecycle_only",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        }
+      },
+      "unavailable_reason": "no_audited_typed_domain_boundary"
+    },
+    "research": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "lifecycle_only",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        }
+      },
+      "unavailable_reason": "no_audited_typed_domain_boundary"
+    },
+    "resourceTransportManager": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks",
+        "planRoutes.sendGoods",
+        "planRoutes.waitForArrival"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "partial_domain",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "observed_wait_ms": {
+          "aggregation": "nonoverlapping_intervals",
+          "denominator": null,
+          "events": [
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "monotonic_paired_wait",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        },
+        "transport": {
+          "aggregation": "distinct_correlations",
+          "denominator": null,
+          "events": [
+            "shipment_submitted",
+            "shipment_accepted",
+            "shipment_rejected"
+          ],
+          "evidence": "submitted_or_accepted_feedback",
+          "unit": "five_resource_vector_and_shipments"
+        }
+      },
+      "unavailable_reason": "unobserved_effects_costs_or_completion"
+    },
+    "searchForIslandSpaces": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "lifecycle_only",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        }
+      },
+      "unavailable_reason": "no_audited_typed_domain_boundary"
+    },
+    "sellResources": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "lifecycle_only",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        }
+      },
+      "unavailable_reason": "no_audited_typed_domain_boundary"
+    },
+    "sendResources": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks",
+        "planRoutes.sendGoods",
+        "planRoutes.waitForArrival",
+        "RecoveryStore.fixed_transfer_telemetry"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "partial_domain",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "fixed_transport": {
+          "aggregation": "distinct_chunks",
+          "denominator": null,
+          "events": [
+            "authoritative_fixed_transfer_checkpoint"
+          ],
+          "evidence": "authoritative_fixed_transfer_checkpoint",
+          "unit": "five_resource_vector_and_shipments"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "observed_wait_ms": {
+          "aggregation": "nonoverlapping_intervals",
+          "denominator": null,
+          "events": [
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "monotonic_paired_wait",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        },
+        "transport": {
+          "aggregation": "distinct_correlations",
+          "denominator": null,
+          "events": [
+            "shipment_submitted",
+            "shipment_accepted",
+            "shipment_rejected"
+          ],
+          "evidence": "submitted_or_accepted_feedback",
+          "unit": "five_resource_vector_and_shipments"
+        }
+      },
+      "unavailable_reason": "unobserved_effects_costs_or_completion"
+    },
+    "shipMovements": {
+      "boundaries": [],
+      "clients": [],
+      "coverage": "unavailable",
+      "domain_metrics": null,
+      "metrics": {},
+      "unavailable_reason": "not_managed_automation"
+    },
+    "show_proxy": {
+      "boundaries": [],
+      "clients": [],
+      "coverage": "unavailable",
+      "domain_metrics": null,
+      "metrics": {},
+      "unavailable_reason": "not_managed_automation"
+    },
+    "stationArmy": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "lifecycle_only",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        }
+      },
+      "unavailable_reason": "no_audited_typed_domain_boundary"
+    },
+    "tavernManager": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "lifecycle_only",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        }
+      },
+      "unavailable_reason": "no_audited_typed_domain_boundary"
+    },
+    "testDiscordBot": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "lifecycle_only",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        }
+      },
+      "unavailable_reason": "no_audited_typed_domain_boundary"
+    },
+    "testTelegramBot": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "lifecycle_only",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        }
+      },
+      "unavailable_reason": "no_audited_typed_domain_boundary"
+    },
+    "trainArmy": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks",
+        "trainArmy._run_reviewed_training",
+        "trainArmy.waitForTraining"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "partial_domain",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "recruitment": {
+          "aggregation": "distinct_correlations",
+          "denominator": null,
+          "events": [
+            "recruitment_submitted",
+            "recruitment_accepted"
+          ],
+          "evidence": "submitted_or_queue_observed",
+          "unit": "units_by_id"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        }
+      },
+      "unavailable_reason": "unobserved_effects_costs_or_completion"
+    },
+    "update": {
+      "boundaries": [],
+      "clients": [],
+      "coverage": "unavailable",
+      "domain_metrics": null,
+      "metrics": {},
+      "unavailable_reason": "not_managed_automation"
+    },
+    "updateDiscordData": {
+      "boundaries": [],
+      "clients": [],
+      "coverage": "unavailable",
+      "domain_metrics": null,
+      "metrics": {},
+      "unavailable_reason": "not_managed_automation"
+    },
+    "updateTelegramData": {
+      "boundaries": [],
+      "clients": [],
+      "coverage": "unavailable",
+      "domain_metrics": null,
+      "metrics": {},
+      "unavailable_reason": "not_managed_automation"
+    },
+    "vacationMode": {
+      "boundaries": [
+        "TaskController.start",
+        "ControlledIPCClient.list_managed_tasks"
+      ],
+      "clients": [
+        "web",
+        "desktop"
+      ],
+      "coverage": "lifecycle_only",
+      "domain_metrics": null,
+      "metrics": {
+        "elapsed_seconds": {
+          "aggregation": "span",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "seconds"
+        },
+        "execution_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "engine_registration"
+          ],
+          "evidence": "engine_registration",
+          "unit": "state"
+        },
+        "inter_run_gap_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "complete_consistent_run_boundaries",
+          "unit": "milliseconds"
+        },
+        "observed_active_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end",
+            "wait_enter",
+            "wait_exit"
+          ],
+          "evidence": "paired_run_minus_observed_waits",
+          "unit": "milliseconds"
+        },
+        "observed_disconnected_ms": {
+          "aggregation": "none",
+          "denominator": null,
+          "events": [],
+          "evidence": "unavailable_without_verified_disconnect_interval",
+          "unit": "milliseconds"
+        },
+        "observed_run_ms": {
+          "aggregation": "sum",
+          "denominator": null,
+          "events": [
+            "run_begin",
+            "run_end"
+          ],
+          "evidence": "paired_monotonic_run",
+          "unit": "milliseconds"
+        },
+        "receipt_status": {
+          "aggregation": "latest",
+          "denominator": null,
+          "events": [
+            "controller_receipt"
+          ],
+          "evidence": "controller_receipt",
+          "unit": "state"
+        },
+        "run_count": {
+          "aggregation": "distinct",
+          "denominator": null,
+          "events": [
+            "receipt_binding"
+          ],
+          "evidence": "receipt_binding",
+          "unit": "runs"
+        }
+      },
+      "unavailable_reason": "no_audited_typed_domain_boundary"
+    },
+    "viewArmy": {
+      "boundaries": [],
+      "clients": [],
+      "coverage": "unavailable",
+      "domain_metrics": null,
+      "metrics": {},
+      "unavailable_reason": "not_managed_automation"
+    },
+    "webServer": {
+      "boundaries": [],
+      "clients": [],
+      "coverage": "unavailable",
+      "domain_metrics": null,
+      "metrics": {},
+      "unavailable_reason": "not_managed_automation"
+    }
+  },
+  "version": 2
+}

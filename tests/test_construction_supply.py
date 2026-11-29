@@ -215,3 +215,37 @@ def test_construction_supply_reuses_target_and_source_observations(game, monkeyp
     validate_construction_supply(1,OPTIONS,plan,plan,plan["config"])
     assert reads == Counter({"1":1,"2":1,"3":1})
     session.post.assert_not_called()
+
+
+def test_reviewed_multilevel_construction_telemetry_uses_existing_observations(game, monkeypatch):
+    from ikabot.helpers.taskTelemetry import EventRing
+
+    session, cities = game
+    city = cities["1"]
+    city["cityName"] = "Synthetic"
+    current = city["position"][0]
+    current["canUpgrade"] = True
+    ring = EventRing()
+    ring.attach()
+    session._daedalus_task_telemetry = ring
+    monkeypatch.setattr(engine.time,"sleep",lambda *_: None)
+    monkeypatch.setattr(engine,"sendToBotDebug",Mock())
+    def observe_idle(*args):
+        if current["isBusy"]:
+            current["level"] += 1
+            current["isBusy"] = False
+        return city
+    def submit(*args, **kwargs):
+        assert kwargs == {"retry_on_failure":False}
+        current["isBusy"] = True
+        return "synthetic"
+    monkeypatch.setattr(engine,"waitForConstruction",observe_idle)
+    session.post.side_effect = submit
+    engine.expandBuilding(session,"1",{**current,"upgradeTo":7},False,reviewed=True)
+    events = ring.page(0,32)["events"]
+    assert [(e["kind"],e["data"]["level"]) for e in events] == [
+        ("construction_accepted",6),("construction_observed",6),
+        ("construction_accepted",7),("construction_observed",7)]
+    assert events[0]["correlation"] == events[1]["correlation"]
+    assert events[2]["correlation"] == events[3]["correlation"]
+    assert session.post.call_count == session.get.call_count == 2

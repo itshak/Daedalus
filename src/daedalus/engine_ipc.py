@@ -1600,7 +1600,8 @@ class ControlledIPCClient(ExistingIPCClient):
                 "checked": list(result["checked"])}
 
     def start_managed_task(
-        self, account: Account, task: str, config: dict[str, object], request_id: str
+        self, account: Account, task: str, config: dict[str, object], request_id: str,
+        *, telemetry: bool = False,
     ) -> dict[str, object]:
         if not isinstance(task, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,79}", task):
             raise ValueError("Invalid engine task name")
@@ -1613,7 +1614,8 @@ class ControlledIPCClient(ExistingIPCClient):
             raise ValueError("A valid UUID4 idempotency key is required")
         response = self._exchange(
             {"action": "start_task_existing", **self._identity(account),
-             "task": task, "config": config, "request_id": request_id},
+             "task": task, "config": config, "request_id": request_id,
+             **({"telemetry": True} if telemetry else {})},
             read_timeout=120.0, allow_task_rejection=True,
         )
         task_id, pid = response.get("task_id"), response.get("pid")
@@ -1668,6 +1670,39 @@ class ControlledIPCClient(ExistingIPCClient):
                             "pid": item.get("pid"), "started_at": item.get("started_at"),
                             **({"outcome": outcome} if outcome is not None else {})})
         return cleaned
+
+    def task_telemetry(self, account: Account, task_id: str, after: int, limit: int = 32) -> dict:
+        """Protected IPC read of an existing process's observational ring only."""
+        from daedalus.telemetry_contract import ENGINE_ID, integer, validate_event
+
+        if (not isinstance(task_id, str) or not ENGINE_ID.fullmatch(task_id)
+                or not integer(after, 0, 2**53-1) or not integer(limit, 1, 32)):
+            raise ValueError("Invalid telemetry IPC query")
+        response = self._exchange({"action": "task_telemetry_existing",
+                                   **self._identity(account), "task_id": task_id,
+                                   "after": after, "limit": limit})
+        if (response.get("task_id") != task_id
+                or str(response.get("world", "")).casefold() != account.world.casefold()
+                or str(response.get("player", "")).casefold() != account.player.casefold()
+                or type(response.get("available")) is not bool
+                or type(response.get("gap")) is not bool
+                or not integer(response.get("latest_seq"), after, 2**53-1)
+                or not integer(response.get("next_after"), after, response["latest_seq"])
+                or not isinstance(response.get("events"), list) or len(response["events"]) > limit):
+            raise EngineIPCUnavailable("Invalid telemetry response")
+        events = []
+        last = after
+        for event in response["events"]:
+            try:
+                validated = validate_event(event)
+            except ValueError as exc:
+                raise EngineIPCUnavailable("Invalid typed telemetry event") from exc
+            if not last < validated["seq"] <= response["next_after"]:
+                raise EngineIPCUnavailable("Invalid telemetry sequence")
+            last = validated["seq"]
+            events.append(validated)
+        return {key: response[key] for key in ("available", "gap", "latest_seq", "next_after")} | {
+            "events": events}
 
     def stop_managed_task(self, account: Account, task_id: str) -> dict[str, object]:
         if not isinstance(task_id, str) or not re.fullmatch(r"[0-9a-f]{24}", task_id):

@@ -447,7 +447,7 @@ def _validate_task_config(task_name, task_func, config_dict):
     return clean
 
 
-def _run_ipc_task(task_name, session, task_config, started=None, registered=None, progress=None):
+def _run_ipc_task(task_name, session, task_config, started=None, registered=None, progress=None, telemetry=None):
     """Child-process entry point for tasks launched via CLI/IPC."""
     if started is not None:
         # arguments are unpickled by now: the launching process may exit
@@ -465,17 +465,32 @@ def _run_ipc_task(task_name, session, task_config, started=None, registered=None
             raise RuntimeError("Warehouse child registration unavailable")
         session._daedalus_managed_fill = True
         session._daedalus_fill_progress = progress
+    if telemetry is not None:
+        try:
+            telemetry.attach()
+            session._daedalus_task_telemetry = telemetry
+        except Exception:
+            # Telemetry must not prevent a managed task from executing.
+            telemetry.head[1] = 1
     setLoggedInPlayer(getattr(session, "username", ""))
     set_child_mode(session)
     _, task_func = _resolve_task(task_name)
+    from ikabot.helpers.taskTelemetry import emit
+
+    begin = emit(session, "run_begin", {})
     try:
         task_func(session=session, **task_config)
     except Exception:
+        if begin is not None:
+            emit(session, "run_end", {"outcome": "failed_or_uncertain"}, begin)
         if registered is not None:
             logger.error("Managed warehouse execution failed or needs reconciliation")
         else:
             logger.error("Unhandled exception in IPC task %s", task_name, exc_info=True)
         raise
+    else:
+        if begin is not None:
+            emit(session, "run_end", {"outcome": "returned"}, begin)
 
 
 def _send_json_line(sock, payload):
@@ -957,6 +972,8 @@ class IPCServer:
                     return self._start_task(request, existing_only=True)
                 if action == "list_tasks_existing":
                     return self._list_existing_tasks(request)
+                if action == "task_telemetry_existing":
+                    return self._task_telemetry_existing(request)
                 if action == "stop_task_existing":
                     return self._stop_existing_task(request)
                 return {"status": "error", "error": f"Unknown IPC action: {action!r}"}
@@ -1809,6 +1826,23 @@ class IPCServer:
         return {"status": "ok", "tasks": rows, "world": request["world"],
                 "player": request["player"]}
 
+    def _task_telemetry_existing(self, request):
+        """Read a bounded ring for one registered account-owned process; no game access."""
+        world, player = self._task_entry(request)
+        task_id, after, limit = request.get("task_id"), request.get("after"), request.get("limit")
+        if (not isinstance(task_id, str) or not re.fullmatch(r"[0-9a-f]{24}", task_id)
+                or type(after) is not int or not 0 <= after < 2**53
+                or type(limit) is not int or not 1 <= limit <= 32):
+            raise ValueError("Invalid task telemetry query")
+        entry = self._daedalus_tasks.get(task_id)
+        if entry is None or (entry["world"].casefold(), entry["player"].casefold()) != (world, player):
+            raise ValueError("Task is not managed for this account")
+        ring = entry.get("telemetry")
+        return {"status": "ok", "task_id": task_id, "world": request["world"],
+                "player": request["player"], "available": ring is not None,
+                **(ring.page(after, limit) if ring is not None else
+                   {"events": [], "latest_seq": after, "next_after": after, "gap": True})}
+
     def _stop_existing_task(self, request):
         world, player = self._task_entry(request)
         task_id = request.get("task_id")
@@ -2032,9 +2066,16 @@ class IPCServer:
         registered = (multiprocessing.Event()
                       if existing_only and canonical_name == "fillCityWarehouse" else None)
         progress = multiprocessing.Array("q", 3, lock=False) if registered is not None else None
+        telemetry = None
+        if existing_only and request.get("telemetry") is True:
+            from ikabot.helpers.taskTelemetry import EventRing
+            try:
+                telemetry = EventRing()
+            except (OSError, MemoryError, RuntimeError):
+                telemetry = None
         proc = multiprocessing.Process(
             target=_run_ipc_task,
-            args=(canonical_name, session, clean_config, started, registered, progress),
+            args=(canonical_name, session, clean_config, started, registered, progress, telemetry),
             name=canonical_name,
         )
         proc.start()
@@ -2075,6 +2116,7 @@ class IPCServer:
                 "process": proc, "pid": proc.pid, "task": canonical_name,
                 "world": response["world"], "player": session.username,
                 "status": "running", "started_at": time.time(), "progress": progress,
+                "telemetry": telemetry,
             }
             response["task_id"] = task_id
             self._daedalus_requests[request_id] = (fingerprint, dict(response))

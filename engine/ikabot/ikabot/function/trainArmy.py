@@ -7,6 +7,7 @@ import json
 import re
 import traceback
 
+from ikabot.helpers.taskTelemetry import observed_wait, recruitment
 from ikabot.config import *
 from ikabot.helpers.botComm import *
 from ikabot.helpers.getJson import getCity
@@ -88,7 +89,7 @@ def waitForTraining(session, city, trainTroops):
     if seconds:
         seconds = seconds.group(1)
         seconds = int(seconds) - data[0][1]["time"]
-        wait(seconds + 5)
+        observed_wait(session, "recruitment", wait, seconds + 5)
 
 
 def planTrainings(session, city, trainings, trainTroops):
@@ -353,6 +354,8 @@ def _run_reviewed_training(session, reviewed, train_troops):
                 waitForTraining(session, job["city"], train_troops)
                 units = _reviewed_training_round(session, job, index, train_troops)
                 session.setStatus("Submitting reviewed recruitment round")
+                correlation = recruitment(session, "recruitment_submitted", job["city"]["id"],
+                                          train_troops, units)
                 train(session, job["city"], units, train_troops, reviewed=True)
                 remaining -= 1
                 # Do not continue with repeated writes unless the game shows
@@ -361,6 +364,8 @@ def _run_reviewed_training(session, reviewed, train_troops):
                     response = getBuildingInfo(session, job["city"], train_troops)
                     if not re.search(r"'buildProgress', (\d+),", response[1][1][1]):
                         raise ValueError("Training submission not observed; stop remaining rounds")
+                    recruitment(session, "recruitment_accepted", job["city"]["id"],
+                                train_troops, units, correlation)
     session.setStatus("Recruitment submitted; verify training queues")
 
 

@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlparse
 import requests
 from functools import cache
 
+from ikabot.helpers.taskTelemetry import construction, observed_wait
 from ikabot.helpers.previewReads import preview_reads
 from ikabot.config import *
 from ikabot.helpers.botComm import *
@@ -205,7 +206,7 @@ def waitForConstruction(session, city_id, final_lvl, construction_queue=None):
                 sendToBotDebug(session, msg, debugON_constructionList)
             else:
                 session.setStatus(status + " , waiting for zero-cost speedup")
-            wait(5)
+            observed_wait(session, "construction", wait, 5)
             continue
 
         msg = "{}: I wait {:d} seconds so that {} gets to the level {:d}".format(
@@ -216,9 +217,9 @@ def waitForConstruction(session, city_id, final_lvl, construction_queue=None):
         )
         sendToBotDebug(session, msg, debugON_constructionList)
         if allow_speedup:
-            wait(max(5, seconds_to_wait - 300))
+            observed_wait(session, "construction", wait, max(5, seconds_to_wait - 300))
         else:
-            wait(max(5, seconds_to_wait + 10))
+            observed_wait(session, "construction", wait, max(5, seconds_to_wait + 10))
 
     html = session.get(city_url + city_id)
     city = getCity(html)
@@ -245,6 +246,7 @@ def expandBuilding(session, cityId, building, waitForResources, construction_que
         random.randint(5, 15)
     )  # to avoid race conditions with sendResourcesNeeded
 
+    last_accepted = None
     for lv in range(levels_to_upgrade):
         city = waitForConstruction(session, cityId, upgradeTo, construction_queue)
         if reviewed:
@@ -254,6 +256,10 @@ def expandBuilding(session, cityId, building, waitForResources, construction_que
             if (building is None or building.get("building") != reviewed_building
                     or building.get("level") != current_level + lv or building.get("isBusy") is True):
                 raise ValueError("Reviewed construction level or building changed")
+            if last_accepted is not None:
+                construction(session, "construction_observed", cityId, position,
+                             building["level"], last_accepted)
+                last_accepted = None
         else:
             building = city["position"][position]
 
@@ -297,6 +303,8 @@ def expandBuilding(session, cityId, building, waitForResources, construction_que
             if (building is None or building.get("building") != reviewed_building
                     or building.get("level") != current_level + lv or building.get("isBusy") is not True):
                 raise ValueError("Reviewed upgrade submission not observed")
+            last_accepted = construction(session, "construction_accepted", cityId, position,
+                                         building["level"] + 1)
         else:
             building = city["position"][position]
         if building["isBusy"] is False:
@@ -319,6 +327,9 @@ def expandBuilding(session, cityId, building, waitForResources, construction_que
                 if reviewed else city["position"][position])
     if reviewed and (building is None or building.get("level") != upgradeTo or building.get("building") != reviewed_building):
         raise ValueError("Reviewed upgrade completion not observed")
+    if reviewed and last_accepted is not None:
+        construction(session, "construction_observed", cityId, position,
+                     building["level"], last_accepted)
     msg = "{}: The building {} finished extending to level: {:d}.".format(
         city["cityName"], building["name"], building["level"]
     )
@@ -1030,7 +1041,8 @@ def _run_supplied_construction(session, config):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise ValueError("Supplied resources not observed within 24 hours; reconcile manually")
-        wait(min(remaining, max(5, seconds + 5) if seconds > 0 else 60))
+        observed_wait(session, "resources", wait,
+                      min(remaining, max(5, seconds + 5) if seconds > 0 else 60))
     queue = list(prepared["construction_queue"])
     for building in prepared["buildings"]:
         expandBuilding(session, str(city_id), building, False, queue, reviewed=True)

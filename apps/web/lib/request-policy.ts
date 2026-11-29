@@ -10,6 +10,16 @@ const cityResources = new Set(["production", "buildings", "build-options", "atta
 const safePart = /^[a-zA-Z0-9_-]{1,72}$/;
 const safeNumber = /^[1-9][0-9]{0,11}$/;
 
+function validTelemetryQuery(params:URLSearchParams,keys:string[],max:number):boolean{
+  return [...params.keys()].every(k=>keys.includes(k)&&params.getAll(k).length===1)
+    &&(!params.has("cursor")||/^[A-Za-z0-9_-]{1,160}$/.test(params.get("cursor")??""))
+    &&(!params.has("limit")||(/^[1-9][0-9]{0,2}$/.test(params.get("limit")??"")&&Number(params.get("limit"))<=max))
+    &&(!params.has("status")||["all","active","waiting","attention","history","queued","dispatching","started","unconfirmed","rejected","canceled","operator_reconciled"].includes(params.get("status")??""))
+    &&(!params.has("operation")||/^[A-Za-z][A-Za-z0-9_]{0,79}$/.test(params.get("operation")??""))
+    &&["since","until"].every(k=>!params.has(k)||(/^(?:0|[1-9][0-9]{0,11})$/.test(params.get(k)??"")&&Number(params.get(k))<=253402300799))
+    &&(!params.has("since")||!params.has("until")||Number(params.get("since"))<=Number(params.get("until")));
+}
+
 export function allowedRequest(method: string, parts: string[], params: URLSearchParams): boolean {
   if (parts.some(part => !safePart.test(part))) return false;
   if (method !== "GET" && params.size !== 0) return false;
@@ -21,6 +31,20 @@ export function allowedRequest(method: string, parts: string[], params: URLSearc
     if (parts.length === 3 && parts[0] === "accounts" && parts[2] === "world-reports") return params.size===0;
     if (parts.length === 4 && parts[0] === "accounts" && parts[2] === "world-reports" && /^[a-f0-9]{24}$/.test(parts[3])) return params.size===1 && /^(?:0|[1-9][0-9]{0,4})$/.test(params.get("offset")??"") && Number(params.get("offset"))<=10201;
     if (parts.length === 3 && parts[0] === "accounts" && parts[2] === "administrative-status") return params.size===0;
+    if (parts.length===1 && parts[0]==="logical-tasks") {
+      const accounts=(params.get("accounts")??"").split(",");
+      return accounts.length>=1&&accounts.length<=32&&new Set(accounts).size===accounts.length
+        &&accounts.every(a=>/^[a-z][a-z0-9_-]{0,47}$/.test(a))
+        &&validTelemetryQuery(params,["accounts","status","operation","since","until","limit"],20);
+    }
+    if(parts[0]==="accounts"&&parts[2]==="logical-tasks"){
+      if(!/^[a-z][a-z0-9_-]{0,47}$/.test(parts[1]??""))return false;
+      if(parts.length===3)return validTelemetryQuery(params,["cursor","limit","status","operation","since","until"],100);
+      if(!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(parts[3]??""))return false;
+      if(parts.length===4)return params.size===0;
+      if(parts.length===5&&parts[4]==="events")return validTelemetryQuery(params,["cursor","limit"],100);
+      return false;
+    }
     if (parts.length === 3 && parts[0] === "accounts" && parts[2] === "activity")
       return [...params.keys()].every(k=>["before","limit","status"].includes(k)&&params.getAll(k).length===1)
         && (!params.has("before")||(/^[1-9][0-9]{0,15}$/.test(params.get("before")??"")&&Number.isSafeInteger(Number(params.get("before")))))

@@ -21,6 +21,7 @@ from qfluentwidgets import (
 
 from daedalus.account_display import account_player_names
 from daedalus.desktop.design_system import PageHeading
+from daedalus.desktop.logical_tasks import LogicalTaskMonitor
 
 _EVENTS = {
     "military inventory refreshed": ("Military inventory refreshed", "Current troops and fleets were received from the authenticated account."),
@@ -153,8 +154,19 @@ class LogPage(QWidget):
         root.setContentsMargins(20, 16, 20, 16)
         root.setSpacing(9)
         root.addWidget(PageHeading(
-            "Activity", "Recent events on this Mac, across all configured accounts.", self
+            "Tasks", "Observed tasks and technical activity across your selected accounts.", self
         ))
+        self.monitor = LogicalTaskMonitor(self)
+        root.addWidget(self.monitor, 4)
+        self.monitor.hide()
+        self.technical_toggle = PushButton("Technical receipts and diagnostics")
+        root.addWidget(self.technical_toggle)
+        self.technical_toggle.hide()
+        self.technical = QWidget(self)
+        root.addWidget(self.technical, 3)
+        self.technical_toggle.clicked.connect(lambda: self.technical.setVisible(not self.technical.isVisible()))
+        root = QVBoxLayout(self.technical)
+        root.setContentsMargins(0, 0, 0, 0)
         note = CaptionLabel(
             "This is a local, bounded activity timeline, not a complete server audit. "
             "For task request IDs and uncertain launches, use Automations → History."
@@ -232,7 +244,13 @@ class LogPage(QWidget):
         self.log_view.hide()
         root.addWidget(self.log_view, 1)
 
+    def set_telemetry_enabled(self, enabled):
+        self.monitor.set_enabled(enabled)
+        self.technical_toggle.setVisible(enabled)
+        self.technical.setVisible(not enabled)
+
     def set_accounts(self, accounts):
+        self.monitor.set_accounts(accounts)
         previous = self.server_account.currentData()
         rows = [row for row in accounts if isinstance(row, dict) and isinstance(row.get("id"), str)]
         names = account_player_names(rows)

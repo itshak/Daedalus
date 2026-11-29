@@ -579,6 +579,11 @@ def test_consolidated_multiple_loads_use_upstream_ajax_fleet_wait(offline, monke
     session._daedalus_cookies_only = True
     session._daedalus_managed_fill = True
     session._daedalus_fill_progress = [0, 0, 0]
+    from ikabot.helpers.taskTelemetry import EventRing
+
+    ring = EventRing()
+    ring.attach()
+    session._daedalus_task_telemetry = ring
     session.setStatus = Mock()
 
     def read_city(_session, cid):
@@ -633,6 +638,18 @@ def test_consolidated_multiple_loads_use_upstream_ajax_fleet_wait(offline, monke
         assert progress["completed"] and not progress["uncertain"]
         assert progress["dispatched"] == [[0, 0, 300, 0, 0]]
     assert world.cargo == [100, 100, 100]
+    observations = ring.page(0, 64)["events"]
+    accepted = [e for e in observations if e["kind"] == "shipment_accepted"]
+    assert len(accepted) == 3
+    assert sum(e["data"]["resources"][2] for e in accepted) == 300
+    assert len({e["correlation"] for e in accepted}) == 3
+    assert all(e["data"]["destination_city_id"] == 103 for e in accepted)
+    assert len([e for e in observations if e["kind"] == "wait_exit"]) == (1 if checkpoint_mode == "restart" else 2)
+    if checkpoint_mode != "legacy":
+        metrics = store.fixed_transfer_telemetry(account,config["transfer_id"])
+        assert metrics["accepted"]["shipments"] == 3
+        assert metrics["verified_incoming"]["resources"][2] == 300
+        assert metrics["delivered"] is None
     assert world.advisor_calls == 2
     assert world.waits == [120, 120]
     assert snapshot(session._daedalus_fill_progress) == {
