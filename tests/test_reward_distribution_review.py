@@ -36,14 +36,60 @@ def test_distribution_projection_rejects_foreign_wrong_resource_and_overflow():
         {"account_id":"beta","task":"loginDaily","preview_id":"b"*43}])
 
 
-def test_distribution_worker_rejects_recalculated_allocation(monkeypatch):
-    session=Mock()
-    cities={"101":{"id":"101","name":"Athens"},"102":{"id":"102","name":"Sparta"}}
-    monkeypatch.setattr(distributeResources,"getIdsOfCities",lambda *_:(list(cities),cities))
-    monkeypatch.setattr(distributeResources,"requireOwnCity",lambda _s,c,_n:str(c))
-    monkeypatch.setattr(distributeResources,"plan_routes",lambda *_:[(cities["101"],cities["102"],1,201,0,0,0,0)])
-    with pytest.raises(ValueError,match="allocation changed"):
-        distributeResources.prepare_distributeResources(session,**DRAFT,reviewed_routes=ROUTES)
+def test_distribution_worker_keeps_exact_reviewed_cargo_when_stock_changes(monkeypatch):
+    from copy import deepcopy
+
+    from ikabot.config import city_url
+    from ikabot.function import sendResources
+    from ikabot.helpers import taskConfig
+
+    session=Mock(username="Synthetic",padre=False)
+    cities={
+        "101":{"id":"101","name":"Athens","tradegood":1,"islandId":"77",
+               "availableResources":[401,601,0,0,0],"freeSpaceForResources":[500]*5,
+               "wineConsumptionPerHour":20},
+        "102":{"id":"102","name":"Sparta","tradegood":2,"islandId":"78",
+               "availableResources":[100]*5,"freeSpaceForResources":[500]*5,
+               "wineConsumptionPerHour":10},
+        "103":{"id":"103","name":"Thebes","tradegood":1,"islandId":"79",
+               "availableResources":[1000]*5,"freeSpaceForResources":[500]*5,
+               "wineConsumptionPerHour":20},
+    }
+    for module in (distributeResources,sendResources,taskConfig):
+        monkeypatch.setattr(module,"getIdsOfCities",lambda *_:(list(cities),cities))
+    monkeypatch.setattr(taskConfig,"getCity",deepcopy)
+    session.get.side_effect=lambda url="":deepcopy(cities[url.removeprefix(city_url)])
+    allocator=Mock(side_effect=AssertionError("approved routes must not be recalculated"))
+    monkeypatch.setattr(distributeResources,"plan_routes",allocator)
+    execute=Mock()
+    monkeypatch.setattr(distributeResources,"executeRoutes",execute)
+    monkeypatch.setattr(distributeResources,"setInfoSignal",Mock())
+    draft={"resource":"wine","mode":"producers","cities_ids":[101,102,103],"useFreighters":False}
+    routes=[{"from":101,"to":102,"resources":[0,200,0,0,0]},
+            {"from":103,"to":102,"resources":[0,250,0,0,0]}]
+    clean=distributeResources.prepare_distributeResources(session,**draft,reviewed_routes=routes)
+    assert clean["reviewed_routes"]==routes
+    cities["101"]["availableResources"][1]+=5
+    distributeResources.do_it.__wrapped__(session,**clean)
+    assert distributeResources.reviewed_distribution_routes(execute.call_args.args[1])==routes
+    allocator.assert_not_called()
+    session.post.assert_not_called()
+    execute.reset_mock()
+    cities["102"]["freeSpaceForResources"][1]=449
+    with pytest.raises(ValueError,match="destination space insufficient"):
+        distributeResources.prepare_distributeResources(session,**draft,reviewed_routes=routes)
+    with pytest.raises(ValueError,match="destination space insufficient"):
+        distributeResources.do_it.__wrapped__(session,**clean)
+    cities["102"]["freeSpaceForResources"][1]=500
+    cities["101"]["availableResources"][1]=220
+    with pytest.raises(ValueError,match="source stock insufficient"):
+        distributeResources.prepare_distributeResources(session,**draft,reviewed_routes=routes)
+    cities["101"]["availableResources"][1]=601
+    for bad in ([{**routes[0],"to":999}],[{**routes[0],"resources":[200,0,0,0,0]}],
+                [routes[0],routes[0]],[{**routes[0],"from":102,"to":101}]):
+        with pytest.raises(ValueError):
+            distributeResources.prepare_distributeResources(session,**draft,reviewed_routes=bad)
+    execute.assert_not_called()
     session.post.assert_not_called()
 
 

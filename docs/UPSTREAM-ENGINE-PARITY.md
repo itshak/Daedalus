@@ -314,3 +314,23 @@ the existing reviewed-batch check and existing account-bound launch tickets.
 No task starts until every selected account has a valid preview and explicit
 approval. Scope/settings changes invalidate approval, and unknown receipts
 halt the remaining launches without replay or rollback.
+
+### Reviewed distribution launch feasibility and batch receipts
+
+Live read-only Ais observations produced two valid eight-route previews with
+different allocations within six seconds; the earlier cargo still fit the
+later source stock and destination space. The prior launch-side equality
+requirement could therefore reject a valid reviewed operation. The reviewed
+distribution prepare hook and child now validate the original fixed routes
+using fresh owned-city observations and upstream shipment validation,
+including selected city membership, producer eligibility, aggregate stock,
+the original wine reserve and aggregate destination space. They never
+recompute or enlarge the approved cargo. The existing upstream route
+executor and per-chunk reads/waits remain unchanged. Genuine infeasibility
+stops the operation; no execution is inferred from a process-start receipt.
+
+The shared reviewed-batch client checks the existing account-scoped durable
+activity API once after a failed or mismatched launch response. Only an exact
+matching started or rejected receipt resolves uncertainty. A definitive
+rejection is shown separately and independent approved accounts may continue;
+an unknown outcome still stops further dispatch. No launch is retried.

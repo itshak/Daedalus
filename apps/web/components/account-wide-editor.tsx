@@ -53,7 +53,10 @@ export function AccountWideEditor({task,targets,role}:{task:AccountWideTask;targ
     flight.current=true;setBusy(true);setLocked(true);setApproved(false);
     try{
       const entries=rows.map(r=>({account_id:r.account.id,task,preview_id:r.review!.preview_id}));
-      const result=await launchReviewedBatch(entries,call,()=>crypto.randomUUID(),()=>mounted.current);
+      const result=await launchReviewedBatch(entries,call,()=>crypto.randomUUID(),()=>mounted.current,async account=>{
+      const response=await fetch("/api/controller/accounts/"+encodeURIComponent(account)+"/activity",{cache:"no-store",signal:AbortSignal.timeout(10000)});
+      if(!response.ok)throw new Error("Activity unavailable");return response.json();
+    });
       if(mounted.current)setResults(result);
     }catch{if(mounted.current)setMessage("Batch check unavailable. Inspect Activity before preparing new reviews.");}
     finally{flight.current=false;if(mounted.current)setBusy(false);}

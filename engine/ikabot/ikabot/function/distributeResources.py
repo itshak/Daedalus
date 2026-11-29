@@ -13,7 +13,7 @@ from ikabot.helpers.planRoutes import executeRoutes
 from ikabot.helpers.process import set_child_mode
 from ikabot.helpers.resources import *
 from ikabot.helpers.signals import setInfoSignal
-from ikabot.helpers.taskConfig import asBool, requireOwnCity
+from ikabot.helpers.taskConfig import asBool, requireOwnCity, getCityById
 from ikabot.helpers.previewReads import preview_reads
 from ikabot.helpers.varios import addThousandSeparator, getDateTime
 from ikabot.function.sendResources import RESOURCE_KEYS
@@ -62,6 +62,62 @@ def preview_distribution(session, draft):
     clean, planned = _prepare_distribution(session, **draft)
     routes = reviewed_distribution_routes(planned)
     return preview_native_shipments(session, routes, clean["useFreighters"])
+
+
+@preview_reads
+def _reviewed_distribution_shipments(session, resource_type, mode, ids, reviewed_routes, useFreighters):
+    """Revalidate approved fixed cargo using fresh upstream observations.
+
+    Production and consumption change continuously. Do not rerun the
+    allocator and compare its new quantities to an already approved plan.
+    """
+    from ikabot.function.sendResources import prepare_sendResources
+
+    owned, inventory = getIdsOfCities(session)
+    selected = set(map(str, ids))
+    if not selected <= set(map(str, owned)):
+        raise ValueError("Reviewed distribution city no longer owned")
+    if not isinstance(reviewed_routes, list) or not 1 <= len(reviewed_routes) <= 20:
+        raise ValueError("Invalid reviewed distribution routes")
+    pairs = set()
+    for r in reviewed_routes:
+        if (not isinstance(r, dict) or set(r) != {"from", "to", "resources"}
+                or any(type(r[k]) is not int or str(r[k]) not in selected for k in ("from", "to"))
+                or r["from"] == r["to"] or (r["from"], r["to"]) in pairs
+                or not isinstance(r["resources"], list) or len(r["resources"]) != 5
+                or any(type(n) is not int or n < 0 or n > 10**9
+                       or (n and j != resource_type) for j, n in enumerate(r["resources"]))
+                or not any(r["resources"])):
+            raise ValueError("Invalid reviewed distribution route")
+        pairs.add((r["from"], r["to"]))
+        if mode == "producers" and (
+                int(inventory[str(r["from"])]["tradegood"]) != resource_type
+                or int(inventory[str(r["to"])]["tradegood"]) == resource_type):
+            raise ValueError("Reviewed producer or recipient changed")
+    checked = prepare_sendResources(session, reviewed_routes, useFreighters)["routes"]
+    observed = {}
+    sent, received = {}, {}
+    shipments = []
+    for row in checked:
+        origin, dest = str(row["from"]), str(row["to"])
+        for cid in (origin, dest):
+            if cid not in observed:
+                city = getCityById(session, cid)
+                if str(city.get("id")) != cid or city.get("harbourOccupied"):
+                    raise ValueError("Reviewed city unavailable")
+                observed[cid] = city
+        source, target = observed[origin], observed[dest]
+        amount = row["resources"][resource_type]
+        sent[origin] = sent.get(origin, 0) + amount
+        received[dest] = received.get(dest, 0) + amount
+        stock = source["availableResources"][resource_type]
+        reserve = source["wineConsumptionPerHour"] + 1 if mode == "producers" and resource_type == 1 else 0
+        if sent[origin] > max(0, stock - reserve):
+            raise ValueError("Reviewed distribution source stock insufficient")
+        if received[dest] > target["freeSpaceForResources"][resource_type]:
+            raise ValueError("Reviewed distribution destination space insufficient")
+        shipments.append((source, target, target["islandId"], *row["resources"]))
+    return shipments
 
 
 def prepare_distributeResources(session, resource, mode="even", cities_ids=None, useFreighters=False, routes=None, reviewed_routes=None):
@@ -124,9 +180,9 @@ def _prepare_distribution(session, resource, mode="even", cities_ids=None, useFr
         if len(producers) == len(ids):
             raise ValueError("every city produces {}: there is nowhere to send it".format(name))
 
-    current_routes = plan_routes(session, resource_type, mode, ids)
-    if reviewed_routes is not None and reviewed_distribution_routes(current_routes) != reviewed_routes:
-        raise ValueError("Distribution allocation changed; prepare a new review")
+    current_routes = (plan_routes(session, resource_type, mode, ids) if reviewed_routes is None
+                      else _reviewed_distribution_shipments(session, resource_type, mode, ids,
+                                                            reviewed_routes, asBool(useFreighters, "useFreighters")))
     return {
         "resource": name,
         "mode": mode,
@@ -163,14 +219,16 @@ def do_it(session, resource, mode="even", cities_ids=None, useFreighters=False, 
     ids = cities_ids if cities_ids is not None else getIdsOfCities(session)[0]
     # the amounts are those of now, not those of when the task was saved
     try:
-        routes = plan_routes(session, resource_type, mode, [str(i) for i in ids])
+        routes = (plan_routes(session, resource_type, mode, [str(i) for i in ids])
+                  if reviewed_routes is None else _reviewed_distribution_shipments(
+                      session, resource_type, mode, ids, reviewed_routes, useFreighters))
     except ValueError as e:
+        if reviewed_routes is not None:
+            raise
         msg = "Distribute {}: {}".format(resource, e)
         session.setStatus(msg)
         sendToBot(session, msg)
         return
-    if reviewed_routes is not None and reviewed_distribution_routes(routes) != reviewed_routes:
-        raise ValueError("Distribution allocation changed; prepare a new review")
     if reviewed_routes is not None:
         from ikabot.helpers import pedirInfo
 
