@@ -1,5 +1,5 @@
 "use client";
-import {useEffect,useState} from "react";
+import {useEffect,useRef,useState} from "react";
 import {scopedQueue,type QueueEntry} from "../lib/task-queue";
 import {useLanguage} from "./language-provider";
 
@@ -8,27 +8,28 @@ export function TaskQueuePanel({account,role,revision}:{account:string;role:stri
   const [rows,setRows]=useState<QueueEntry[]|null>(null);
   const [pending,setPending]=useState(false),[message,setMessage]=useState("");
   const [refresh,setRefresh]=useState(0);
+  const generation=useRef(0);
   useEffect(()=>{
     let alive=true;
-    const read=async()=>{try{
+    const read=async()=>{const observed=generation.current;try{
       const res=await fetch("/api/controller/accounts/"+encodeURIComponent(account)+"/task-queue",{cache:"no-store",signal:AbortSignal.timeout(10000)});
       if(!res.ok)throw Error("Unavailable");
       const entries=scopedQueue(await res.json(),account);
-      if(alive)setRows(entries);
-    }catch{if(alive)setRows(null);}};
-    if(account){void read();const timer=setInterval(()=>void read(),10000);return()=>{alive=false;clearInterval(timer);};}
+      if(alive&&generation.current===observed)setRows(entries);
+    }catch{if(alive&&generation.current===observed)setRows(null);}};
+    if(account&&!pending){void read();const timer=setInterval(()=>void read(),10000);return()=>{alive=false;clearInterval(timer);};}
     return()=>{alive=false;};
-  },[account,revision,refresh]);
+  },[account,revision,refresh,pending]);
   async function change(row:QueueEntry,action:"cancel"|"up"|"down"){
     if(pending||role==="viewer"||(action==="cancel"&&!window.confirm(t("Cancel this queued task?"))))return;
-    setPending(true);setMessage("");
+    generation.current++;setPending(true);setMessage("");
     try{
       const res=await fetch("/api/controller/accounts/"+encodeURIComponent(account)+"/tasks/requests/"+encodeURIComponent(row.request_id)+"/"+(action==="cancel"?"cancel":"move"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(action==="cancel"?{confirmed:true}:{confirmed:true,direction:action})});
       if(!res.ok)throw Error("Unavailable");
-      if(action==="cancel"){const receipt=await res.json();if(receipt.account_id!==account||receipt.request_id!==row.request_id||receipt.status!=="canceled")throw Error("Unavailable");}
-      else scopedQueue(await res.json(),account);
+      if(action==="cancel"){const receipt=await res.json();if(receipt.account_id!==account||receipt.request_id!==row.request_id||receipt.status!=="canceled")throw Error("Unavailable");generation.current++;setRows(old=>old?.filter(r=>r.request_id!==row.request_id)??null);}
+      else {const updated=scopedQueue(await res.json(),account);generation.current++;setRows(updated);}
       setMessage(action==="cancel"?"Queued task canceled.":"Queue order updated.");
-    }catch{setMessage("Queue changed or cancellation was not confirmed. Refresh Activity.");}
+    }catch{generation.current++;setRows(null);setMessage("Queue changed or cancellation was not confirmed. Refresh Activity.");}
     finally{setPending(false);setRefresh(n=>n+1);}
   }
   return <section className="panel"><div className="panel-heading"><div><h3>{t("Task queue")}</h3><p>{t("Approved tasks wait for conflicts to clear and fresh server validation.")}</p></div><button className="secondary-button" onClick={()=>setRefresh(n=>n+1)} disabled={pending}>{t("Refresh")}</button></div>

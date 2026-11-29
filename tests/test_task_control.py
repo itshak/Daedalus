@@ -404,3 +404,33 @@ def test_waiting_account_does_not_block_other_accounts(tmp_path):
         assert controller.queue_status("beta")["entries"] == []
     finally:
         controller.close()
+
+
+def test_queued_warehouse_checkpoint_prepared_only_on_dispatch(tmp_path):
+    from daedalus.recovery_state import RecoveryStore
+
+    account = Account("alpha", "s301-en", "ExamplePlayer", "Example", True)
+    owner = AccountSessionCoordinator([account], state_dir=tmp_path / "leases")
+    ipc = FakeTaskIPC()
+    active = [{"task": "distributeResources", "status": "running"}]
+    ipc.list_managed_tasks = lambda _account: list(active)
+    store = RecoveryStore(tmp_path / "recovery.sqlite3")
+    controller = TaskController([account], owner, ipc, ledger_path=tmp_path / "ledger.sqlite3",
+                                recovery_store=store)
+    rid = str(uuid.uuid4())
+    config = {"destination_city": 101, "resource": "wood", "useFreighters": False,
+              "reviewed_sources": [{"city_id": 102, "amount": 100}]}
+    try:
+        receipt = controller.start("alpha", "fillCityWarehouse", config, rid,
+                                   confirmed=True, queue_reviewed=True)
+        assert receipt["status"] == "queued"
+        assert store.desired(account) == []
+        active.clear()
+        controller.queue_tick()
+        assert ipc.sent == [("alpha", "fillCityWarehouse", {**config, "transfer_id": rid})]
+        jobs = store.desired(account)
+        assert len(jobs) == 1 and jobs[0]["id"] == rid and jobs[0]["desired_state"] == "running"
+        assert controller._ledger.entries("alpha")[0]["status"] == "started"
+        assert not controller._ledger.queued()
+    finally:
+        controller.close()
