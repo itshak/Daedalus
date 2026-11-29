@@ -44,7 +44,7 @@ def web_stack(tmp_path):
              "hidden_accounts": set(), "hold_alpha": False,
              "alpha_started": threading.Event(), "alpha_release": threading.Event(),
              "alpha_finished": threading.Event()}
-    state.update(production_reviews={}, invalid_production=False, production_blocked=False)
+    state.update(production_reviews={}, invalid_production=False, production_blocked=False, distribution_mode=False, distribution_reviews={}, distribution_blocked=False)
     accounts = [{"id":name,"email":name+"@example.invalid","player":"Same player","world":world,"enabled":True,"session_status":"authenticated"} for name,world in [("alpha","s1-en"),("beta","s2-en")]]
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*_):
@@ -86,9 +86,28 @@ def web_stack(tmp_path):
                 state["production_reviews"][aid] = ticket
                 return self.reply({"account_id": "wrong" if state["invalid_production"] else aid,
                     "city_id":city,"task":"modifyProduction","ready":True,"plans":plans,"preview_id":ticket,"expires_in":120})
+            if path.endswith("/reward-distribution-plan") and state["distribution_mode"]:
+                aid=path.split("/")[4]
+                ids=[1,3] if aid=="alpha" else [2,4]
+                draft=body["draft"]
+                assert body["task"]=="distributeResources"
+                assert draft=={"resource":"wine","mode":"producers","cities_ids":ids,"useFreighters":False}
+                ticket=("a" if aid=="alpha" else "b")*43
+                state["distribution_reviews"][aid]=ticket
+                observation={"routes":[{"from":ids[0],"to":ids[1],"resources":[0,100,0,0,0],
+                    "origin_name":"Producer "+aid,"destination_name":"Target "+aid,"stock":[0,200,0,0,0],
+                    "destination_space":[1000]*5,"first_load_limit":100,"minimum_loads":1}],
+                    "capacity":100,"available_ships":1,"total_ships":2,"ready":True,"useFreighters":False}
+                return self.reply({"account_id":aid,"task":body["task"],"draft":draft,
+                    "observation":observation,"preview_id":ticket,"expires_in":120})
+            if path.endswith("/tasks/distribution-start") and state["distribution_mode"]:
+                aid=path.split("/")[4]
+                assert body["confirmed"] is True and body["preview_id"]==state["distribution_reviews"][aid]
+                return self.reply({"account_id":aid,"task":"distributeResources","request_id":body["request_id"],"status":"started"})
             if path=="/api/v1/tasks/reviewed-batch-check":
                 entries=body["entries"]
-                assert all(state["production_reviews"][r["account_id"]]==r["preview_id"] for r in entries)
+                reviews=state["distribution_reviews"] if state["distribution_mode"] else state["production_reviews"]
+                assert all(reviews[r["account_id"]]==r["preview_id"] for r in entries)
                 return self.reply({"account_ids":[r["account_id"] for r in entries],
                     "blocked":[{"account_id":entries[0]["account_id"],"reason":"review_unavailable"}] if state["production_blocked"] else []})
             if path.endswith("/tasks/worker-start"):
@@ -140,8 +159,12 @@ def web_stack(tmp_path):
                 return self.reply({"account_id":aid,"observed_at":int(time.time()),"cities":[{"city_id":1,"city_name":"Athens" if aid=="alpha" else "Sparta","troops":[{"unit":"Synthetic Swordsman","amount":17}],"fleet":[{"unit":"Synthetic Ship","amount":3}]}]})
             if path.endswith("/cities"):
                 aid=path.split("/")[-2]
+                if state["distribution_mode"]:
+                    return self.reply({"account_id":aid,"cities":[{"id":i,"name":"City "+str(i)} for i in ([1,3] if aid=="alpha" else [2,4])]})
                 return self.reply({"account_id":aid,"cities":[{"id":1 if aid=="alpha" else 2,"name":"Athens" if aid=="alpha" else "Sparta"}]})
             if path.endswith("/preflight"):
+                if state["distribution_mode"] and state["distribution_blocked"] and path.split("/")[-3]=="beta":
+                    return self.reply({"account_id":"beta","task":"distributeResources","ready":False,"reason":"blocked","unresolved_request":False})
                 return self.reply({"account_id":path.split("/")[-3],"task":parse_qs(urlsplit(self.path).query).get("task",[""])[0],"ready":True,"reason":"Fixture ready","unresolved_request":False})
             if path.endswith("/activity"):
                 aid=path.split("/")[-2]
@@ -475,3 +498,40 @@ def test_production_priority_review_browser(web_stack):
     page.get_by_text("Reviewed production tasks started. Check execution history for completion.",exact=True).wait_for()
     assert counts["POST /api/v1/accounts/alpha/tasks/worker-start"]==0
     assert counts["POST /api/v1/accounts/beta/tasks/worker-start"]==1
+
+
+def test_all_selected_accounts_distribution_browser(web_stack):
+    context, origin, counts, state = web_stack
+    state["distribution_mode"]=True
+    login=context.request.post(origin+"/api/login",headers={"Origin":origin},
+        data={"email":USER["email"],"password":"fixture-only-password"})
+    assert login.ok
+    page=context.new_page()
+    page.set_default_timeout(15_000)
+    page.goto(origin)
+    page.get_by_role("navigation",name="Main navigation").get_by_role("button",name="Automations").click()
+    page.get_by_role("button",name="Distribute Resources",exact=False).click()
+    account=page.get_by_label("Account",exact=True)
+    account.select_option(label="All selected accounts")
+    page.get_by_text("All owned cities in each account",exact=True).wait_for()
+    state["distribution_blocked"]=True
+    page.get_by_role("button",name="Preview all selected accounts").click()
+    page.get_by_text("Every selected account must have a valid preview before any launch.",exact=True).wait_for()
+    assert not state["distribution_reviews"]
+    state["distribution_blocked"]=False
+    page.get_by_role("button",name="Preview all selected accounts").click()
+    page.get_by_text("Producer alpha → Target alpha: 100",exact=False).wait_for()
+    page.get_by_text("Producer beta → Target beta: 100",exact=False).wait_for()
+    page.get_by_label("I approve starting this automation for all selected accounts").check()
+    # Changing account target must discard the group consent.
+    account.select_option("alpha")
+    assert page.get_by_role("button",name="Start all selected accounts").count()==0
+    account.select_option(label="All selected accounts")
+    page.get_by_role("button",name="Preview all selected accounts").click()
+    page.get_by_label("I approve starting this automation for all selected accounts").check()
+    page.get_by_role("button",name="Start all selected accounts").click()
+    page.get_by_role("heading",name="Batch receipts").wait_for()
+    assert counts["POST /api/v1/accounts/alpha/tasks/distribution-start"]==1
+    assert counts["POST /api/v1/accounts/beta/tasks/distribution-start"]==1
+    page.get_by_role("button",name="Send Resources",exact=False).click()
+    assert page.get_by_label("Account",exact=True).locator('option[value="@selected"]').count()==0
