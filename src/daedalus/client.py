@@ -265,6 +265,58 @@ class DaedalusClient:
         except ValueError as exc:
             raise APIConnectionError("Invalid server activity") from exc
 
+    def logical_tasks_scope(self, accounts, *, status="all", since=None, until=None):
+        from urllib.parse import urlencode
+
+        from daedalus.telemetry_client import CATEGORIES, group
+
+        if (not accounts or len(accounts) != len(set(accounts))
+                or not all(_ACCOUNT_ID.fullmatch(a) for a in accounts) or status not in CATEGORIES):
+            raise ValueError("Invalid task scope")
+        result = {"pages": [], "unavailable": []}
+        for start in range(0, len(accounts), 32):
+            chunk = accounts[start:start+32]
+            params = {"accounts": ",".join(chunk), "status": status}
+            params.update({k: v for k, v in (("since", since), ("until", until)) if v is not None})
+            try:
+                data = group(self._read("logical-tasks?"+urlencode(params)), chunk)
+            except (ValueError, APIConnectionError):
+                result["unavailable"].extend(chunk)
+            else:
+                for key, values in result.items():
+                    values.extend(data[key])
+        return result
+
+    def logical_task_detail(self, account_id, logical_id, *, cursor=None):
+        from urllib.parse import urlencode
+
+        from daedalus.telemetry_client import detail, events
+        from daedalus.telemetry_contract import uuid4_id
+
+        if not _ACCOUNT_ID.fullmatch(account_id) or not uuid4_id(logical_id):
+            raise ValueError("Invalid task selection")
+        path = f"accounts/{account_id}/logical-tasks/{logical_id}"
+        try:
+            return {"detail": detail(self._read(path), account_id, logical_id),
+                    "timeline": events(self._read(path+"/events?"+urlencode(
+                        {"cursor": cursor} if cursor else {})), account_id, logical_id)}
+        except ValueError as exc:
+            raise APIConnectionError("Invalid task telemetry") from exc
+
+    def logical_task_page(self, account_id, *, status, cursor, since=None, until=None):
+        from urllib.parse import urlencode
+
+        from daedalus.telemetry_client import CATEGORIES, page
+
+        if not _ACCOUNT_ID.fullmatch(account_id) or status not in CATEGORIES:
+            raise ValueError("Invalid task scope")
+        params = {"status": status, "cursor": cursor}
+        params.update({k: v for k, v in (("since", since), ("until", until)) if v is not None})
+        try:
+            return page(self._read(f"accounts/{account_id}/logical-tasks?"+urlencode(params)), account_id)
+        except ValueError as exc:
+            raise APIConnectionError("Invalid task telemetry") from exc
+
     def tasks(self, account_id: str) -> dict[str, object]:
         if not _ACCOUNT_ID.fullmatch(account_id):
             raise ValueError("Invalid account ID")

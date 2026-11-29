@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import os
 import secrets
+import sqlite3
 import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
@@ -67,6 +68,7 @@ from daedalus.task_control import (
     TaskRejected,
     TaskUnavailable,
 )
+from daedalus.task_telemetry import SCHEMA_VERSION, TelemetryUnavailable
 from daedalus.warehouse import CityWarehouseSnapshot
 
 logger = logging.getLogger("daedalus.api")
@@ -612,6 +614,8 @@ def create_app(
             "structured_engine_dispatch": task_controller is not None,
             "session_monitoring": recovery_monitor is not None,
             "synthetic_demo": demo_mode,
+            "task_telemetry_version": (SCHEMA_VERSION
+                if getattr(task_controller, "telemetry_enabled", False) else None),
         }
 
     @app.get("/api/v1/engine/connected-accounts", dependencies=[Depends(authorized)])
@@ -1795,6 +1799,71 @@ def create_app(
             raise HTTPException(status_code=422, detail="Invalid activity filter") from exc
         except (TaskUnavailable, OSError) as exc:
             raise HTTPException(status_code=503, detail="Activity unavailable") from exc
+
+    def telemetry_page(account_id: str, logical_id: str | None, before: int | None, limit: int,
+                       status: str = "all", operation: str = "all", cursor=None,
+                       since=None, until=None, events=False):
+        controller = require_task_controller(account_id)
+        if not getattr(controller, "telemetry_enabled", False):
+            raise HTTPException(status_code=503, detail="Task telemetry disabled")
+        try:
+            return controller.logical_tasks(account_id, logical_id=logical_id, before=before, limit=limit,
+                                            status=status, operation=operation,cursor=cursor,
+                                            since=since,until=until,events=events)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Logical task not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="Invalid telemetry query") from exc
+        except (TaskUnavailable, TelemetryUnavailable, OSError, sqlite3.Error) as exc:
+            raise HTTPException(status_code=503, detail="Task telemetry unavailable") from exc
+
+    def strict_telemetry_query(request: Request, fields: set[str]):
+        pairs = request.query_params.multi_items()
+        names = [name for name, _ in pairs]
+        if len(names) != len(set(names)) or set(names)-fields:
+            raise HTTPException(status_code=422, detail="Invalid telemetry query")
+
+    @app.get("/api/v1/accounts/{account_id}/logical-tasks", dependencies=[Depends(authorized)])
+    def logical_tasks(account_id: str, request: Request, before: int | None = None, limit: int = 50,
+                      status: str = "all", operation: str = "all",cursor: str | None = None,
+                      since: float | None = None, until: float | None = None):
+        strict_telemetry_query(request, {"before","limit","status","operation","cursor","since","until"})
+        return telemetry_page(account_id, None, before, limit, status, operation,cursor,since,until)
+
+    @app.get("/api/v1/accounts/{account_id}/logical-tasks/{logical_id}",
+             dependencies=[Depends(authorized)])
+    def logical_task_detail(account_id: str, logical_id: str, request: Request,
+                            before: int | None = None, limit: int = 50):
+        strict_telemetry_query(request, {"before","limit"})
+        return telemetry_page(account_id, logical_id, before, limit)
+
+    @app.get("/api/v1/accounts/{account_id}/logical-tasks/{logical_id}/events",
+             dependencies=[Depends(authorized)])
+    def logical_task_events(account_id: str, logical_id: str, request: Request,
+                            cursor: str | None = None, limit: int = 50):
+        strict_telemetry_query(request, {"cursor","limit"})
+        return telemetry_page(account_id,logical_id,None,limit,cursor=cursor,events=True)
+
+    @app.get("/api/v1/logical-tasks", dependencies=[Depends(authorized)])
+    def scoped_logical_tasks(request: Request, accounts: str, limit: int = 20, status: str = "all",
+                             operation: str = "all", since: float | None = None,
+                             until: float | None = None):
+        strict_telemetry_query(request, {"accounts","limit","status","operation","since","until"})
+        ids = accounts.split(",")
+        if (len(accounts)>1600 or not 1<=len(ids)<=32 or len(set(ids))!=len(ids)
+                or any(a not in account_by_id for a in ids) or not 1<=limit<=20):
+            raise HTTPException(status_code=422,detail="Invalid task scope")
+        pages, unavailable = [], []
+        for aid in ids:
+            try:
+                pages.append(telemetry_page(aid,None,None,limit,status,operation,
+                                           since=since,until=until))
+            except HTTPException as exc:
+                if exc.status_code != 503:
+                    raise
+                unavailable.append(aid)
+        return {"schema_version":SCHEMA_VERSION,"account_ids":ids,"pages":pages,
+                "unavailable_account_ids":unavailable,"generated_at":time.time()}
 
     @app.get("/api/v1/accounts/{account_id}/tasks", dependencies=[Depends(authorized)])
     def list_account_tasks(account_id: str) -> dict[str, object]:

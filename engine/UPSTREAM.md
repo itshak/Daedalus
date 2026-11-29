@@ -142,3 +142,13 @@ See [upstream wait audit](../docs/UPSTREAM-WAIT-AUDIT.md) for the source compari
 The correct merged stable + CLI/IPC comparison point is Daedalus commit ba6aaba (not the stable-only import ab070fb). [Full definition inventory and rationale](../docs/UPSTREAM-ENGINE-PARITY.md) records every changed module relative to this baseline, remaining integration risks and the shared original request builders. Twenty-five preserved upstream helpers are source-guarded in offline CI. New local read-form validation is isolated in nativeReadForms; no blanket mutation proxy or live-game acceptance is implied.
 
 The governing architecture decision is [ADR-006: upstream-first engine reuse](../openspec/adr/006-upstream-first-engine-reuse.md). Consult it before changing any game operation or shared helper.
+
+### v0.2 task telemetry (opt-in development)
+The managed IPC registration owns a bounded observation ring. Narrow hooks in
+`helpers/planRoutes.py`, `function/constructionList.py` and
+`function/trainArmy.py` emit typed events around existing submission, feedback
+and wait boundaries. They do not introduce game reads, writes, retry decisions
+or replacement waits. The upstream request parity regression checks the
+original source after stripping the observation wrappers. Unsupported effects,
+including delivery and actual costs without observed evidence, remain unknown.
+See `docs/TASK-TELEMETRY.md`.

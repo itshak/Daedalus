@@ -12,6 +12,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { authorizedOperator } from "@/lib/supabase";
 import { allowedRequest, controllerOrigin } from "@/lib/controller";
+import { telemetryResponse } from "@/lib/telemetry-gateway";
 import { controllerQuery } from "@/lib/request-policy";
 import { readBoundedBody, BodyLimitExceeded } from "@/lib/bounded-body";
 import { gatewayAuditRecord } from "@/lib/gateway-audit";
@@ -151,6 +152,8 @@ async function proxy(request: NextRequest, context: RouteContext) {
       const militaryError=upstream.status===503&&parts.length===3&&parts[0]==="accounts"?(parts[2]==="military"?"Military inventory unavailable. Check account connection and refresh.":parts[2]==="ship-movements"?"Military movements unavailable. Check account connection and refresh.":null):null;
       return NextResponse.json({error:transportConflict??detail??militaryError??"Backend request could not complete",status:upstream.status},{status:upstream.status>=400&&upstream.status<=599?upstream.status:502,headers:responseHeaders});
     }
+    try { result=telemetryResponse(parts,url.searchParams,result); }
+    catch { audit(502); return NextResponse.json({error:"Invalid backend response"},{status:502,headers:responseHeaders}); }
     audit(upstream.status);
     return NextResponse.json(result, { status: upstream.status, headers: responseHeaders });
   } catch {

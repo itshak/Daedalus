@@ -13,6 +13,7 @@ from ikabot.helpers.getJson import getCity
 from ikabot.helpers.naval import *
 from ikabot.helpers.varios import wait, getCurrentCityId
 from ikabot.helpers.fillProgress import mark
+from ikabot.helpers.taskTelemetry import enabled, observed_wait, shipment
 from ikabot.helpers.pedirInfo import getShipCapacity
 
 
@@ -45,7 +46,7 @@ def transport_feedback(response):
     return "transport_feedback_unconfirmed"
 
 
-def sendGoods(session, originCityId, destinationCityId, islandId, ships, send, useFreighters=False, checkpoint=None, route_index=None, verify_recipient=None, before_send=None):
+def sendGoods(session, originCityId, destinationCityId, islandId, ships, send, useFreighters=False, checkpoint=None, route_index=None, verify_recipient=None, before_send=None, telemetry_destination=None):
     """This function will execute one route
     Parameters
     ----------
@@ -162,6 +163,8 @@ def sendGoods(session, originCityId, destinationCityId, islandId, ships, send, u
         # The server may have accepted the cargo before a response was lost.
         # Never replay this non-idempotent POST at the transport layer.
         mark(session, "submitting")
+        correlation = shipment(session, "shipment_submitted", originCityId, telemetry_destination,
+                               send, ships, useFreighters)
         resp = session.post(params=data, retry_on_failure=False)
         mark(session, "checking_transport_response")
         if cookie_review:
@@ -170,9 +173,14 @@ def sendGoods(session, originCityId, destinationCityId, islandId, ships, send, u
                 mark(session, feedback)
                 if checkpoint and feedback == "transport_rejected":
                     checkpoint.rejected(chunk_id, send)
+                if feedback == "transport_rejected":
+                    shipment(session, "shipment_rejected", originCityId, telemetry_destination,
+                             send, ships, useFreighters, correlation)
                 raise RuntimeError("Reviewed transport not confirmed; reconcile before retry")
             if checkpoint:
                 checkpoint.confirmed(chunk_id, send)
+            shipment(session, "shipment_accepted", originCityId, telemetry_destination,
+                     send, ships, useFreighters, correlation)
             break
         try:
             outcome = json.loads(resp, strict=False)[3][1][0]["type"]
@@ -181,13 +189,17 @@ def sendGoods(session, originCityId, destinationCityId, islandId, ships, send, u
         if outcome == 10:
             if checkpoint:
                 checkpoint.confirmed(chunk_id, send)
+            shipment(session, "shipment_accepted", originCityId, telemetry_destination,
+                     send, ships, useFreighters, correlation)
             break
         if outcome == 11:
             if checkpoint:
                 checkpoint.rejected(chunk_id, send)
+            shipment(session, "shipment_rejected", originCityId, telemetry_destination,
+                     send, ships, useFreighters, correlation)
             if before_send is not None:
                 raise RuntimeError("Reviewed transport rejected; review before retrying")
-            wait(getMinimumWaitingTime(session))
+            observed_wait(session, "fleet", wait, getMinimumWaitingTime(session))
         else:
             raise RuntimeError("Unrecognized transport outcome needs manual reconciliation")
         time.sleep(5)
@@ -270,7 +282,7 @@ def executeRoutes(session, routes, useFreighters=False, checkpoint=None, verify_
             if resources_to_send == 0:
                 # no space available
                 # wait an hour and try again
-                wait(60 * 60)
+                observed_wait(session, "resources", wait, 60 * 60)
                 continue
 
             if useFreighters is False:
@@ -290,6 +302,8 @@ def executeRoutes(session, routes, useFreighters=False, checkpoint=None, verify_
                 send,
                 useFreighters,
                 checkpoint=checkpoint, route_index=route_index,
+                **({"telemetry_destination": None if foreign else destination_city_id}
+                   if enabled(session) else {}),
                 **({"verify_recipient": verify_recipient} if verify_recipient is not None else {}),
                 **({"before_send": lambda: policy.before_send(origin_city["id"], destination_city_id,
                                                                island_id, send)} if policy is not None else {}),
@@ -388,7 +402,7 @@ def waitForArrival(session, useFreighters=False):
     elif useFreighters is True: available_ships = getAvailableFreighters(session)
     while available_ships == 0:
         minimum_waiting_time_for_ship = getMinimumWaitingTime(session)
-        wait(max(5, minimum_waiting_time_for_ship))
+        observed_wait(session, "fleet", wait, max(5, minimum_waiting_time_for_ship))
         if useFreighters is False: available_ships = getAvailableShips(session)
         elif useFreighters is True: available_ships = getAvailableFreighters(session)
     return available_ships
