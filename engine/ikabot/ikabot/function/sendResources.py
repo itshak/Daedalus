@@ -6,6 +6,7 @@ import re
 from html.parser import HTMLParser
 import traceback
 
+from ikabot.helpers.previewReads import preview_reads
 from ikabot.config import *
 from ikabot.helpers.botComm import *
 from ikabot.helpers.decorators import configurator, task
@@ -275,6 +276,7 @@ def _transport_timing(session, source, destination, cargo, freighters, *, full_c
         return None
 
 
+@preview_reads
 def preview_native_shipments(session, routes, useFreighters):
     """A read-only quote of current inventory, fleet and minimum load counts."""
     pedirInfo.ids_cache = None
@@ -326,8 +328,10 @@ def preview_native_shipments(session, routes, useFreighters):
         model_cargo = (cargo if len(routes) == 1 and free == total and first > 0
                        and space is not None and all(a <= b for a, b in zip(item["resources"], space))
                        else None)
-        timing = _transport_timing(session, source, destination, first, useFreighters,
-                                   full_cargo=model_cargo)
+        # Optional route estimates must not exhaust a distribution review.
+        timing = (_transport_timing(session, source, destination, first, useFreighters,
+                                    full_cargo=model_cargo)
+                  if session.time_remaining() > 15 else None)
         model = timing.pop("full_route_model", None) if timing is not None else None
         rows.append({"from": route["from"], "to": route["to"],
                      "origin_name": decodeUnicodeEscape(own_cities[origin]["name"])[:120],

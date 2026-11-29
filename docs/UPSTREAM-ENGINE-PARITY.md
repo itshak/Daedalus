@@ -263,3 +263,37 @@ and ordinary CLI behavior are retained and tested. Unsupported legacy
 mission, reward, trade, experiment, recurring donation and vacation writes
 are explicitly gated; see BETA-OPERATION-SCOPE.md. Live response evidence is
 required before enabling those variants.
+
+### Distribution preview consistency (v0.1.2 regression)
+
+A read-only producer-wine preview on a live six-city account returned five
+routes but failed the existing strict stock consistency validator: repeated
+source-city reads saw ongoing production. The distribution preview now reuses
+one request-scoped set of original upstream GET observations, computes the
+allocation once, and discards the cache before launch. It retains the original
+upstream allocation, stock/recipient checks and exact reviewed-route approval.
+Optional timing is skipped near the preview deadline; the UI has an explicit
+preview timeout. No shipment or game mutation was performed during diagnosis.
+
+The follow-up audit identified the same repeated-stock comparison in direct
+shipments and repeated destination-space comparison in construction supply.
+Warehouse fill, recurring transport, multi-city military deployment and
+multi-city worker reviews also repeat city or global fleet reads. All eight
+review entry points now share a request-local read observation helper. It
+caches only original root, owned-city and merchant-fleet GET forms, bounds
+review time, permits only already audited read AJAX forms, rejects mutation
+requests, and discards observations when a review returns. Nested review
+calls reuse that scope; each new call obtains fresh observations. The
+existing game allocation functions and strict controller validators are
+unchanged. No cache participates in execution, waits, receipt checks or
+compensation. Separate review/launch drift may still intentionally require
+a fresh confirmation; never silently alter approved cargo.
+
+Regression coverage includes a producing origin shared by five recipients,
+multiple fixed routes with changing stock/fleet observations, construction
+material supply with changing target storage and donor stocks, and isolated
+review lifetimes with explicit mutation refusal. The other single-city
+review paths (market, donation, layout, construction without supply and
+vacation) were inspected for repeated stock-equality comparisons; no
+equivalent comparison was identified. Unsupported experimental tasks and
+real game effects remain outside this offline certification.

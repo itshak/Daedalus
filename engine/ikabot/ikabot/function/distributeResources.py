@@ -14,6 +14,7 @@ from ikabot.helpers.process import set_child_mode
 from ikabot.helpers.resources import *
 from ikabot.helpers.signals import setInfoSignal
 from ikabot.helpers.taskConfig import asBool, requireOwnCity
+from ikabot.helpers.previewReads import preview_reads
 from ikabot.helpers.varios import addThousandSeparator, getDateTime
 from ikabot.function.sendResources import RESOURCE_KEYS
 
@@ -54,19 +55,21 @@ def reviewed_distribution_routes(routes):
             for r in routes]
 
 
+@preview_reads
 def preview_distribution(session, draft):
     from ikabot.function.sendResources import preview_native_shipments
 
-    from ikabot.helpers import pedirInfo
-
-    pedirInfo.ids_cache = None
-    clean = prepare_distributeResources(session, **draft)
-    ids = clean["cities_ids"] or getIdsOfCities(session)[0]
-    routes = reviewed_distribution_routes(plan_routes(session, RESOURCE_KEYS.index(clean["resource"]), clean["mode"], ids))
+    clean, planned = _prepare_distribution(session, **draft)
+    routes = reviewed_distribution_routes(planned)
     return preview_native_shipments(session, routes, clean["useFreighters"])
 
 
 def prepare_distributeResources(session, resource, mode="even", cities_ids=None, useFreighters=False, routes=None, reviewed_routes=None):
+    clean, _ = _prepare_distribution(session, resource, mode, cities_ids, useFreighters, routes, reviewed_routes)
+    return clean
+
+
+def _prepare_distribution(session, resource, mode="even", cities_ids=None, useFreighters=False, routes=None, reviewed_routes=None):
     """Checks the config of a distributeResources task started from the CLI
     Parameters
     ----------
@@ -130,7 +133,7 @@ def prepare_distributeResources(session, resource, mode="even", cities_ids=None,
         "cities_ids": None if cities_ids is None else ids,
         "useFreighters": asBool(useFreighters, "useFreighters"),
         **({"reviewed_routes": reviewed_routes} if reviewed_routes is not None else {}),
-    }
+    }, current_routes
 
 
 @task("distributeResources", prepare=prepare_distributeResources)

@@ -486,7 +486,8 @@ class ExistingIPCClient:
         action = ("preview_daily_rewards_existing" if task == "loginDaily" else "preview_distribution_existing"
                   if task == "distributeResources" else "preview_market_existing")
         data = self._exchange({"action": action, "world": account.world, "player": account.player,
-                               "draft": clean, "task": task}, read_timeout=120.0)
+                               "draft": clean, "task": task},
+                              read_timeout=100.0 if task == "distributeResources" else 120.0)
         if (str(data.get("world", "")).casefold() != account.world.casefold()
                 or str(data.get("username", "")).casefold() != account.player.casefold()):
             raise EngineIPCUnavailable("Invalid preview scope")

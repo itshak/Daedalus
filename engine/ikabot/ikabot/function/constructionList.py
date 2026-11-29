@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlparse
 import requests
 from functools import cache
 
+from ikabot.helpers.previewReads import preview_reads
 from ikabot.config import *
 from ikabot.helpers.botComm import *
 from ikabot.helpers.getJson import getCity
@@ -796,6 +797,7 @@ def checkhash(url):
     return material
 
 
+@preview_reads
 def preview_native_construction(session, city_id, upgrades, supply=None):
     """Read and prepare a city-specific construction queue without game mutations.
 

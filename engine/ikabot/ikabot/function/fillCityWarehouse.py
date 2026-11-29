@@ -1,6 +1,7 @@
 """Daedalus one-time owned-city fill, using IkaBot's existing transport sender."""
 import re
 
+from ikabot.helpers.previewReads import preview_reads
 from ikabot.config import materials_names_tec
 from ikabot.helpers import pedirInfo
 from ikabot.helpers.decorators import task
@@ -121,6 +122,7 @@ def _target(session, target, resource):
     return names, city, _free_space(city["freeSpaceForResources"][resource]), incoming
 
 
+@preview_reads
 def preview_fill(session, draft):
     target, resource, freighters = draft["destination_city"], draft["resource"], draft["useFreighters"]
     if type(target) is not int or resource not in RESOURCES or type(freighters) is not bool:
