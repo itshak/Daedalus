@@ -1,4 +1,4 @@
-export const ACTIVITY_STATUSES=["dispatching","started","rejected","unconfirmed","operator_reconciled"] as const;
+export const ACTIVITY_STATUSES=["dispatching","started","rejected","unconfirmed","operator_reconciled","queued","canceled"] as const;
 export type ReceiptStatus=typeof ACTIVITY_STATUSES[number];
 export type ActivityFilter="all"|ReceiptStatus;
 export type ActivityEvent={request_id:string;task:string;status:ReceiptStatus;created_at:number|null;updated_at:number|null};

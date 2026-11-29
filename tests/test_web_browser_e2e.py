@@ -44,7 +44,7 @@ def web_stack(tmp_path):
              "hidden_accounts": set(), "hold_alpha": False,
              "alpha_started": threading.Event(), "alpha_release": threading.Event(),
              "alpha_finished": threading.Event()}
-    state.update(production_reviews={}, invalid_production=False, production_blocked=False, distribution_mode=False, distribution_reviews={}, distribution_blocked=False)
+    state.update(production_reviews={}, invalid_production=False, production_blocked=False, distribution_mode=False, distribution_reviews={}, distribution_blocked=False, queue_distribution=False, task_queue={})
     accounts = [{"id":name,"email":name+"@example.invalid","player":"Same player","world":world,"enabled":True,"session_status":"authenticated"} for name,world in [("alpha","s1-en"),("beta","s2-en")]]
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*_):
@@ -103,7 +103,26 @@ def web_stack(tmp_path):
             if path.endswith("/tasks/distribution-start") and state["distribution_mode"]:
                 aid=path.split("/")[4]
                 assert body["confirmed"] is True and body["preview_id"]==state["distribution_reviews"][aid]
+                if state["queue_distribution"]:
+                    row={"request_id":body["request_id"],"task":"distributeResources","lane":"transport"}
+                    state["task_queue"].setdefault(aid,[]).append(row)
+                    return self.reply({"account_id":aid,"task":row["task"],"request_id":row["request_id"],
+                                       "status":"queued","task_id":None,"pid":None})
                 return self.reply({"account_id":aid,"task":"distributeResources","request_id":body["request_id"],"status":"started"})
+            if "/tasks/requests/" in path and path.endswith(("/cancel","/move")):
+                aid=path.split("/")[4]
+                rid=path.split("/")[-2]
+                rows=state["task_queue"].get(aid,[])
+                row=next((r for r in rows if r["request_id"]==rid),None)
+                assert body["confirmed"] is True
+                if row is None:return self.reply({},409)
+                if path.endswith("/cancel"):
+                    rows.remove(row)
+                    return self.reply({"account_id":aid,"request_id":rid,"status":"canceled"})
+                offset=-1 if body["direction"]=="up" else 1
+                i=rows.index(row)
+                if 0<=i+offset<len(rows):rows[i],rows[i+offset]=rows[i+offset],rows[i]
+                return self.reply({"account_id":aid,"entries":rows})
             if path=="/api/v1/tasks/reviewed-batch-check":
                 entries=body["entries"]
                 reviews=state["distribution_reviews"] if state["distribution_mode"] else state["production_reviews"]
@@ -170,6 +189,9 @@ def web_stack(tmp_path):
                 if state["distribution_mode"] and state["distribution_blocked"] and path.split("/")[-3]=="beta":
                     return self.reply({"account_id":"beta","task":"distributeResources","ready":False,"reason":"blocked","unresolved_request":False})
                 return self.reply({"account_id":path.split("/")[-3],"task":parse_qs(urlsplit(self.path).query).get("task",[""])[0],"ready":True,"reason":"Fixture ready","unresolved_request":False})
+            if path.endswith("/task-queue"):
+                aid=path.split("/")[-2]
+                return self.reply({"account_id":aid,"entries":state["task_queue"].get(aid,[])})
             if path.endswith("/activity"):
                 aid=path.split("/")[-2]
                 events=[{"task":"alertAttacks","request_id":state["request_id"],"status":"unconfirmed" if state["ambiguous"] else "started","created_at":1000,"updated_at":1001}] if aid=="alpha" and state["request_id"] else []
@@ -539,3 +561,37 @@ def test_all_selected_accounts_distribution_browser(web_stack):
     assert counts["POST /api/v1/accounts/beta/tasks/distribution-start"]==1
     page.get_by_role("button",name="Send Resources",exact=False).click()
     assert page.get_by_label("Account",exact=True).locator('option[value="@selected"]').count()==0
+
+
+def test_persistent_queue_receipt_and_management_browser(web_stack):
+    context, origin, counts, state = web_stack
+    state["distribution_mode"]=True
+    state["queue_distribution"]=True
+    assert context.request.post(origin+"/api/login",headers={"Origin":origin},
+        data={"email":USER["email"],"password":"fixture-only-password"}).ok
+    page=context.new_page()
+    page.set_default_timeout(15000)
+    page.goto(origin)
+    page.get_by_role("navigation",name="Main navigation").get_by_role("button",name="Automations").click()
+    page.get_by_role("button",name="Distribute Resources",exact=False).click()
+    page.get_by_label("Account",exact=True).select_option(label="All selected accounts")
+    page.get_by_role("button",name="Preview all selected accounts").click()
+    page.get_by_label("I approve starting this automation for all selected accounts").check()
+    page.get_by_role("button",name="Start all selected accounts").click()
+    page.get_by_role("heading",name="Batch receipts").wait_for()
+    assert page.get_by_text("queued",exact=False).count()>=2
+    assert counts["POST /api/v1/accounts/alpha/tasks/distribution-start"]==1
+    first=state["task_queue"]["alpha"][0]["request_id"]
+    second="00000000-0000-4000-8000-000000000002"
+    state["task_queue"]["alpha"].append({"request_id":second,"task":"fillCityWarehouse","lane":"transport"})
+    page.get_by_role("navigation",name="Main navigation").get_by_role("button",name="Activity").click()
+    panel=page.locator("section").filter(has=page.get_by_role("heading",name="Task queue",exact=True))
+    panel.get_by_text(second,exact=False).wait_for()
+    panel.get_by_role("button",name="Move up").last.click()
+    page.get_by_text("Queue order updated.",exact=True).wait_for()
+    assert [row["request_id"] for row in state["task_queue"]["alpha"]]==[second,first]
+    page.on("dialog",lambda dialog:dialog.accept())
+    panel.get_by_role("button",name="Cancel queued task").first.click()
+    page.get_by_text("Queued task canceled.",exact=True).wait_for()
+    assert [row["request_id"] for row in state["task_queue"]["alpha"]]==[first]
+    assert len(state["task_queue"]["beta"])==1

@@ -81,7 +81,7 @@ export function AccountWideEditor({task,targets,role}:{task:AccountWideTask;targ
       {!complete&&<p role="alert">{t("Every selected account must have a valid preview before any launch.")}</p>}
       {complete&&<><label className="check-label"><input type="checkbox" checked={approved} disabled={disabled} onChange={e=>setApproved(e.target.checked)}/>{t("I approve starting this automation for all selected accounts")}</label><button type="button" className="primary-button" disabled={disabled||!approved} onClick={()=>void launch()}>{t("Start all selected accounts")}</button></>}
     </section>}
-    {results.length>0&&<section><h4>{t("Batch receipts")}</h4><ul>{results.map(r=><li key={r.account_id}>{targets.find(a=>a.id===r.account_id)?.name??r.account_id} · {t(r.status)}{r.reason?" · "+r.reason:""}</li>)}</ul><p>{t("Check Activity before starting any further task.")}</p></section>}
+    {results.length>0&&<section><h4>{t("Batch receipts")}</h4><ul>{results.map(r=><li key={r.account_id}>{targets.find(a=>a.id===r.account_id)?.name??r.account_id} · {t(r.status)}{r.reason?" · "+r.reason:""}</li>)}</ul><p>{t(results.every(r=>r.status==="started"||r.status==="queued")?"Reviewed tasks accepted. Check Activity for queued work and execution status.":"Check Activity before starting any further task.")}</p></section>}
     {message&&<p role="status">{t(message)}</p>}
   </section>;
 }

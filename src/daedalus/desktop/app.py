@@ -592,6 +592,9 @@ class APIWorker(QThread):
             elif self.action == "task_stop" and self.account_id and self.task_payload:
                 result = self.client.stop_task(self.account_id, str(self.task_payload["task_id"]))
                 result["account_id"] = self.account_id
+            elif self.action == "task_queue_change" and self.account_id and self.task_payload:
+                result = self.client.change_queued_task(self.account_id,
+                    str(self.task_payload["request_id"]), str(self.task_payload["action"]))
             elif self.action == "task_reconcile" and self.account_id and self.task_payload:
                 result = self.client.acknowledge_task(
                     self.account_id,
@@ -1023,6 +1026,11 @@ class MainWindow(FluentWindow):
             view.stop_requested.connect(
                 lambda aid, task_id: self._request(
                     "task_stop", account_id=aid, task_payload={"task_id": task_id},
+                )
+            )
+            view.queue_change_requested.connect(
+                lambda aid, rid, action: self._request(
+                    "task_queue_change", account_id=aid, task_payload={"request_id": rid, "action": action},
                 )
             )
             view.reconcile_requested.connect(
@@ -2854,7 +2862,7 @@ class MainWindow(FluentWindow):
                 ):
                     view.set_tasks(payload)
             logger.info("Managed tasks refreshed")
-        elif action in {"task_start", "task_stop", "task_reconcile"}:
+        elif action in {"task_start", "task_stop", "task_reconcile", "task_queue_change"}:
             assert isinstance(payload, dict)
             if action == "task_start":
                 for view in self._task_views:
@@ -2907,7 +2915,7 @@ class MainWindow(FluentWindow):
         generation = getattr(self._worker, "scope_generation", self._scope_generation)
         return generation != self._scope_generation and (
             action.startswith("task_") and action not in {
-                "task_start", "task_stop", "task_start_batch", "task_reconcile",
+                "task_start", "task_stop", "task_start_batch", "task_reconcile", "task_queue_change",
             } or action.startswith(("warehouses", "military", "server_activity", "production"))
             or action in {"administrative_status", "world_reports", "proxy_profiles",
                           "challenge_policy", "extension_settings", "notification_settings", "recovery_jobs"}
@@ -3122,7 +3130,7 @@ class MainWindow(FluentWindow):
                 "Multi-account dispatch interrupted",
                 "Check every selected account's request history before starting again.",
             )
-        if action in {"task_start", "task_stop", "task_reconcile"} and self._worker is not None:
+        if action in {"task_start", "task_stop", "task_reconcile", "task_queue_change"} and self._worker is not None:
             account_id = getattr(self._worker, "account_id", None)
             if isinstance(account_id, str) and any(row["id"] == account_id for row in self._scope_rows()):
                 self._pending_task_refresh = account_id
@@ -3186,7 +3194,7 @@ class MainWindow(FluentWindow):
                 )
             elif action == "task_start":
                 self._notice("Automation not started", error)
-            elif action in {"task_stop", "task_reconcile"}:
+            elif action in {"task_stop", "task_reconcile", "task_queue_change"}:
                 self._notice("Automation action failed", error)
             else:
                 self._notice("Backend unavailable", error)

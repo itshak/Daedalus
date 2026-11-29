@@ -117,7 +117,9 @@ async function proxy(request: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: "Invalid donation draft" }, { status: 422, headers: responseHeaders });
     if (parts.at(-1) !== "worker-start" && REVIEW_START_ROUTES.includes(parts.at(-1)??"") && !constructionStart.safeParse(value).success)
       return NextResponse.json({ error: "Explicit operation review required" }, { status: 422, headers: responseHeaders });
-    if (parts.at(-1) === "acknowledge" && JSON.stringify(value) !== '{"confirmed":true}')
+    if(parts.at(-1)==="move"&&!z.object({confirmed:z.literal(true),direction:z.enum(["up","down"])}).strict().safeParse(value).success)
+      return NextResponse.json({error:"Explicit queue ordering required"},{status:422,headers:responseHeaders});
+    if (["acknowledge","cancel"].includes(parts.at(-1)??"") && JSON.stringify(value) !== '{"confirmed":true}')
       return NextResponse.json({ error: "Explicit confirmation required" }, { status: 422, headers: responseHeaders });
     if (parts[0] === "recovery" && parts[1] === "policy" && parts[2] === "bulk" && !recoveryBulk.safeParse(value).success)
       return NextResponse.json({ error: "Invalid bulk recovery policy" }, { status: 422, headers: responseHeaders });

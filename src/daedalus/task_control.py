@@ -37,7 +37,26 @@ _SECRET_WORDS = frozenset({
 
 
 TRANSPORT_TASKS = {"sendResources", "fillCityWarehouse", "consolidateResources",
-                               "resourceTransportManager", "distributeResources"}
+                   "resourceTransportManager", "distributeResources", "constructionList",
+                   "buyResources", "sellResources", "alertLowWine"}
+PRODUCTION_TASKS = {"modifyProduction", "modifyAcademyWorkers", "modifyTempleWorkers"}
+# Only server-reviewed tasks with a known deferred preparation path are queued.
+QUEUE_TASKS = frozenset({"sendResources", "fillCityWarehouse", "distributeResources",
+                         "consolidateResources", "resourceTransportManager"} | PRODUCTION_TASKS)
+
+
+def queue_lane(task: str) -> str | None:
+    if task in TRANSPORT_TASKS:
+        return "transport"
+    if task in PRODUCTION_TASKS:
+        return "production"
+    return None
+
+
+def queue_identity(account: Account) -> str:
+    return hashlib.sha256(
+        f"{account.id}\0{account.world.casefold()}\0{account.player.casefold()}".encode()
+    ).hexdigest()
 
 
 class TaskUnavailable(RuntimeError):
@@ -121,7 +140,7 @@ def validated_configuration(config: object) -> tuple[dict[str, Any], str]:
 
 
 class TaskLedger:
-    """No config contents or game credentials are saved, only task metadata."""
+    """Receipts retain metadata only; queued payloads hold validated reviewed intent."""
 
     def __init__(self, path: str | Path | None = None) -> None:
         self.path = Path(path).expanduser() if path is not None else default_task_ledger_path()
@@ -151,6 +170,13 @@ class TaskLedger:
                 PRIMARY KEY(account_id, request_id)
             )
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS queued_requests (
+                account_id TEXT NOT NULL, request_id TEXT NOT NULL,
+                identity TEXT NOT NULL, config_json TEXT NOT NULL,
+                lane TEXT NOT NULL, priority INTEGER NOT NULL, PRIMARY KEY(account_id, request_id)
+            )
+        """)
         # Upgrade existing ledgers without discarding their receipt history.
         # Old timestamps are unknown and must not be fabricated.
         with conn:
@@ -161,7 +187,8 @@ class TaskLedger:
                     conn.execute(f"ALTER TABLE requests ADD COLUMN {name} REAL")
         return conn
 
-    def reserve(self, account_id: str, request_id: str, task: str, digest: str) -> tuple[bool, dict[str, object]]:
+    def reserve(self, account_id: str, request_id: str, task: str, digest: str, *,
+                queued: bool = False) -> tuple[bool, dict[str, object]]:
         with self._mutex, closing(self._database()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             prior = conn.execute(
@@ -172,9 +199,23 @@ class TaskLedger:
             if prior is not None:
                 if prior[0] != task or prior[1] != digest:
                     raise TaskConflict("Request ID already refers to a different task")
+                if queued and prior[2] == "queued":
+                    deleted = conn.execute(
+                        "DELETE FROM queued_requests WHERE account_id=? AND request_id=?",
+                        (account_id, request_id),
+                    ).rowcount
+                    if deleted != 1:
+                        raise TaskUnavailable("Queued intent unavailable")
+                    conn.execute("UPDATE requests SET status='dispatching',updated_at=? "
+                                 "WHERE account_id=? AND request_id=?",
+                                 (time.time(), account_id, request_id))
+                    return True, {"account_id": account_id, "request_id": request_id,
+                                  "task": task, "status": "dispatching", "task_id": None, "pid": None}
                 return False, {"account_id": account_id, "request_id": request_id,
                                "task": prior[0], "status": prior[2],
                                "task_id": prior[3], "pid": prior[4]}
+            if queued:
+                raise TaskUnavailable("Queued receipt unavailable")
             conn.execute(
                 "INSERT INTO requests (account_id, request_id, task, payload_hash, status, created_at, updated_at) "
                 "VALUES (?, ?, ?, ?, 'dispatching', ?, ?)",
@@ -182,6 +223,73 @@ class TaskLedger:
             )
             return True, {"account_id": account_id, "request_id": request_id,
                           "task": task, "status": "dispatching", "task_id": None, "pid": None}
+
+    def enqueue(self, account: Account, request_id: str, task: str, digest: str,
+                config: dict, lane: str) -> dict[str, object]:
+        with self._mutex, closing(self._database()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if (conn.execute("SELECT count(*) FROM queued_requests WHERE account_id=?",
+                             (account.id,)).fetchone()[0] >= 32
+                    or conn.execute("SELECT count(*) FROM queued_requests").fetchone()[0] >= 256):
+                raise TaskUnavailable("Reviewed queue capacity reached")
+            now = time.time()
+            conn.execute("INSERT INTO requests(account_id,request_id,task,payload_hash,status,"
+                         "created_at,updated_at) VALUES(?,?,?,?,'queued',?,?)",
+                         (account.id, request_id, task, digest, now, now))
+            priority = conn.execute("SELECT coalesce(max(priority),0)+1 FROM queued_requests "
+                                    "WHERE account_id=? AND lane=?", (account.id, lane)).fetchone()[0]
+            conn.execute("INSERT INTO queued_requests VALUES(?,?,?,?,?,?)",
+                         (account.id, request_id, queue_identity(account),
+                          json.dumps(config, sort_keys=True, separators=(",", ":")), lane, priority))
+        return {"account_id": account.id, "request_id": request_id, "task": task,
+                "status": "queued", "task_id": None, "pid": None}
+
+    def queued(self) -> list[dict[str, object]]:
+        with self._mutex, closing(self._database()) as conn:
+            rows = conn.execute(
+                "SELECT q.account_id,q.request_id,q.identity,q.config_json,q.lane,r.task "
+                "FROM queued_requests q JOIN requests r USING(account_id,request_id) "
+                "WHERE r.status='queued' ORDER BY q.account_id,q.lane,q.priority LIMIT 256"
+            ).fetchall()
+        return [dict(zip(("account_id","request_id","identity","config_json","lane","task"), row))
+                for row in rows]
+
+    def move_queued(self, account: Account, request_id: str, direction: str) -> None:
+        if direction not in {"up", "down"}:
+            raise ValueError("Invalid queue direction")
+        with self._mutex, closing(self._database()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT lane,priority FROM queued_requests "
+                               "WHERE account_id=? AND request_id=? AND identity=?",
+                               (account.id, request_id, queue_identity(account))).fetchone()
+            if row is None:
+                raise ValueError("No waiting request matches this ID")
+            lane, priority = row
+            comparison, order = ("<", "DESC") if direction == "up" else (">", "ASC")
+            neighbor = conn.execute(
+                f"SELECT request_id,priority FROM queued_requests WHERE account_id=? "
+                f"AND identity=? AND lane=? AND priority {comparison} ? ORDER BY priority {order} LIMIT 1",
+                (account.id, queue_identity(account), lane, priority),
+            ).fetchone()
+            if neighbor is None:
+                return
+            conn.execute("UPDATE queued_requests SET priority=? WHERE account_id=? AND request_id=?",
+                         (neighbor[1], account.id, request_id))
+            conn.execute("UPDATE queued_requests SET priority=? WHERE account_id=? AND request_id=?",
+                         (priority, account.id, neighbor[0]))
+
+    def cancel_queued(self, account_id: str, request_id: str, *, status: str = "canceled") -> None:
+        if status not in {"canceled", "rejected"}:
+            raise ValueError("Invalid queue terminal status")
+        with self._mutex, closing(self._database()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute("UPDATE requests SET status=?,updated_at=? WHERE account_id=? "
+                            "AND request_id=? AND status='queued'",
+                            (status,time.time(),account_id,request_id)).rowcount != 1:
+                raise ValueError("No waiting request matches this ID")
+            if conn.execute("DELETE FROM queued_requests WHERE account_id=? AND request_id=?",
+                            (account_id, request_id)).rowcount != 1:
+                raise TaskUnavailable("Queued intent unavailable")
 
     def existing(self, account_id: str, request_id: str, task: str,
                  digest: str) -> dict[str, object] | None:
@@ -301,6 +409,8 @@ class TaskController:
         self._ipc = ipc_client
         self._ledger = TaskLedger(ledger_path)
         self._owned: dict[str, OwnedAccountSession] = {}
+        self._queue_stop = threading.Event()
+        self._queue_thread: threading.Thread | None = None
         self._mutex = threading.RLock()
         self._supported = {
             capability.name for capability in inspect_engine()
@@ -402,29 +512,143 @@ class TaskController:
             return tuple(lease for lease in self._owned.values()
                          if lease.phase is not SessionPhase.CLOSED)
 
-    def _transport_conflict(self, account: Account, task: str) -> bool:
-        if task not in TRANSPORT_TASKS:
+    def _execution_conflict(self, account: Account, task: str) -> bool:
+        lane = queue_lane(task)
+        if lane is None:
             return False
         active = {row.get("task") for row in self._ipc.list_managed_tasks(account)
                   if row.get("status") in {"running", "stopping"}}
-        return "fillCityWarehouse" in active or (
-            task == "fillCityWarehouse" and bool(active & TRANSPORT_TASKS))
+        if "vacationMode" in active:
+            return True
+        if lane == "transport":
+            # Preserve the upstream worker's existing warehouse exclusion.
+            # Ordinary compatible transport and monitoring tasks need not wait.
+            return "fillCityWarehouse" in active or (
+                task == "fillCityWarehouse" and bool(active & TRANSPORT_TASKS))
+        return bool(active & PRODUCTION_TASKS)
 
     def preflight(self, account_id: str, task: str) -> dict[str, object]:
-        """Never reserve a dispatch; return only checked prerequisites."""
+        """Never reserve a dispatch; conflict is queueable for reviewed tasks."""
         if task not in self._supported:
             raise ValueError("Unsupported engine task")
         account = self._account(account_id)
         result = self._ipc.preflight_task(account, task)
-        if result["ready"] and self._transport_conflict(account, task):
-            result = {**result, "ready": False, "reason": "transport_conflict"}
+        if result["ready"] and queue_lane(task) and (
+                self._execution_conflict(account, task)
+                or any(row["account_id"] == account_id and row["lane"] == queue_lane(task)
+                       for row in self._ledger.queued())):
+            result = {**result, "ready": task in QUEUE_TASKS,
+                      "reason": "queued_conflict" if task in QUEUE_TASKS else "transport_conflict"}
         return {"account_id": account_id, **result,
                 "unresolved_request": self._ledger.has_unresolved(account_id) or (
                     self._recovery_store is not None and self._recovery_store.production_blocked(account))}
 
+    def queue_status(self, account_id: str) -> dict:
+        account = self._accounts.get(account_id)
+        if account is None:
+            raise KeyError("Account not found")
+        with self._mutex:
+            rows = [row for row in self._ledger.queued()
+                    if row["account_id"] == account_id and row["identity"] == queue_identity(account)]
+            return {"account_id": account_id, "entries": [
+                {"request_id": row["request_id"], "task": row["task"], "lane": row["lane"]}
+                for row in rows
+            ]}
+
+    def move_queued(self, account_id: str, request_id: str, *, direction: str, confirmed: bool) -> dict:
+        if confirmed is not True or not isinstance(request_id, str) or not _REQUEST_ID.fullmatch(request_id):
+            raise ValueError("Explicit queue ordering required")
+        account = self._account(account_id)
+        with self._mutex:
+            self._ledger.move_queued(account, request_id, direction)
+        return self.queue_status(account_id)
+
+    def cancel_queued(self, account_id: str, request_id: str, *, confirmed: bool) -> dict:
+        if confirmed is not True or account_id not in self._accounts:
+            raise ValueError("Explicit queued request cancellation required")
+        if not isinstance(request_id, str) or not _REQUEST_ID.fullmatch(request_id):
+            raise ValueError("Invalid queued request ID")
+        with self._mutex:
+            if not any(row["account_id"] == account_id and row["request_id"] == request_id
+                       and row["identity"] == queue_identity(self._accounts[account_id])
+                       for row in self._ledger.queued()):
+                raise ValueError("Queued request unavailable")
+            self._ledger.cancel_queued(account_id, request_id)
+        return {"account_id": account_id, "request_id": request_id, "status": "canceled"}
+
+    def queue_tick(self) -> None:
+        """Bounded scheduler pass; never retries a dispatching/uncertain receipt."""
+        handled = set()
+        for row in self._ledger.queued():
+            if self._queue_stop.is_set():
+                break
+            aid, rid, task = row["account_id"], row["request_id"], row["task"]
+            key = (aid, row["lane"])
+            if key in handled:
+                continue
+            handled.add(key)
+            with self._mutex:
+                # Re-read under the same lock as cancellation and dispatch.
+                head = next((q for q in self._ledger.queued()
+                             if q["account_id"] == aid and q["lane"] == row["lane"]), None)
+                if head is None or head["request_id"] != rid:
+                    continue
+                account = self._accounts.get(aid)
+                if (account is None or queue_identity(account) != row["identity"]
+                        or task not in QUEUE_TASKS or queue_lane(task) != row["lane"]):
+                    self._ledger.cancel_queued(aid, rid, status="rejected")
+                    continue
+                if not account.enabled or self._ledger.has_unresolved(aid):
+                    continue
+                try:
+                    if self._recovery_store is not None:
+                        policy = self._recovery_store.policy(account)
+                        if policy["pause_indefinite"] or (policy["pause_until"] is not None
+                                                         and policy["pause_until"] > time.time()):
+                            continue
+                        if (self._recovery_store.production_blocked(account)
+                                or (row["lane"] == "transport" and
+                                    self._recovery_store.warehouse_transport_uncertain(account))):
+                            continue
+                    if not self._ipc.has_account(account) or self._execution_conflict(account, task):
+                        continue
+                    config = json.loads(row["config_json"])
+                    self.start(aid, task, config, rid, confirmed=True, _queued=True)
+                except (TaskRejected, ValueError, TypeError, TaskConflict):
+                    # Reject only if the request is still queued (no mutation
+                    # could have been submitted). Dispatch failures keep their
+                    # original durable receipt and uncertainty fence.
+                    try:
+                        self._ledger.cancel_queued(aid, rid, status="rejected")
+                    except ValueError:
+                        pass
+                except Exception:  # noqa: BLE001, S112 - one disconnected account must not block other lanes
+                    continue
+
+    def start_queue(self) -> None:
+        if self._queue_thread is not None:
+            return
+        self._queue_stop.clear()
+
+        def run():
+            while not self._queue_stop.wait(5):
+                try:
+                    self.queue_tick()
+                except (OSError, sqlite3.Error, TaskUnavailable):
+                    continue
+        self._queue_thread = threading.Thread(target=run, name="daedalus-queue", daemon=True)
+        self._queue_thread.start()
+
+    def stop_queue(self) -> None:
+        self._queue_stop.set()
+        if self._queue_thread is not None:
+            self._queue_thread.join()
+            self._queue_thread = None
+
     def start(
         self, account_id: str, task: str, config: object,
         request_id: str, *, confirmed: bool, track_desired: bool = True,
+        queue_reviewed: bool = False, _queued: bool = False,
     ) -> dict[str, object]:
         if not confirmed:
             raise ValueError("Explicit game task confirmation is required")
@@ -437,6 +661,7 @@ class TaskController:
             raise ValueError("Unsupported engine task")
         clean, _ = validated_configuration(config)
         clean = dict(clean)
+        approved = json.loads(json.dumps(clean, allow_nan=False))
         if task == "research" and "study_choice" in clean:
             from daedalus.research_choices import validate_study_choice
 
@@ -482,22 +707,34 @@ class TaskController:
             if self._ledger.unresolved_except(account.id, request_id):
                 raise TaskUnavailable("An earlier task dispatch is unresolved; reconcile before restarting")
             existing = self._ledger.existing(account.id, request_id, task, digest)
-            if existing is not None:
+            if existing is not None and not (_queued and existing["status"] == "queued"):
                 return existing
+            if _queued and existing is None:
+                raise TaskUnavailable("Queued receipt unavailable")
             if self._recovery_store is not None and self._recovery_store.production_blocked(account):
                 raise TaskUnavailable("Earlier production requires reconciliation")
-            if is_production and any(
-                    row.get("status") in {"running", "stopping"} and row.get("task") in
-                    {"modifyProduction", "modifyAcademyWorkers", "modifyTempleWorkers"}
-                    for row in self._ipc.list_managed_tasks(account)):
-                raise TaskUnavailable("Stop existing worker assignment tasks first")
-            if task in TRANSPORT_TASKS:
-                if self._transport_conflict(account, task):
-                    raise TaskPrerequisiteMissing("transport_conflict")
-                if self._recovery_store is not None:
-                    self._recovery_store.settle_warehouse_jobs(account)
-                    if not track_desired and self._recovery_store.warehouse_transport_uncertain(account):
-                        raise TaskUnavailable("Uncertain warehouse cargo requires reconciliation")
+            lane = queue_lane(task)
+            conflict = lane is not None and self._execution_conflict(account, task)
+            waiting = lane is not None and any(
+                r["account_id"] == account.id and r["lane"] == lane
+                for r in self._ledger.queued())
+            if conflict or (waiting and not _queued and track_desired):
+                if queue_reviewed and task in QUEUE_TASKS and track_desired and not _queued:
+                    prereq = self._ipc.preflight_task(account, task)
+                    if not prereq["ready"]:
+                        raise TaskPrerequisiteMissing(prereq["reason"])
+                    self._lease(account)
+                    return self._ledger.enqueue(account, request_id, task, digest, approved, lane)
+                raise TaskPrerequisiteMissing("transport_conflict")
+            if task in TRANSPORT_TASKS and self._recovery_store is not None:
+                self._recovery_store.settle_warehouse_jobs(account)
+                if (_queued or not track_desired) and self._recovery_store.warehouse_transport_uncertain(account):
+                    raise TaskUnavailable("Uncertain warehouse cargo requires reconciliation")
+                if _queued and any(
+                        job["restart_class"] == "warehouse_fill"
+                        and job["desired_state"] in {"running", "dispatching", "review"}
+                        for job in self._recovery_store.desired(account)):
+                    raise TaskUnavailable("Earlier warehouse cargo awaits recovery or reconciliation")
             if task == "vacationMode":
                 if self._recovery_store is not None and self._recovery_store.policy(account)["enabled"]:
                     raise TaskUnavailable("Disable automatic recovery before activating vacation mode")
@@ -513,18 +750,27 @@ class TaskController:
             # Lease validation cannot submit a game task. Reject before reserving
             # a dispatch so a local ownership failure cannot become unconfirmed.
             self._lease(account)
+            if _queued:
+                fresh, receipt = self._ledger.reserve(account.id, request_id, task, digest, queued=True)
+                if not fresh:
+                    return receipt
             if is_production:
                 try:
                     self._recovery_store.prepare_production(account, request_id, clean["production_plans"])
                 except (ValueError, OSError, sqlite3.Error) as exc:
+                    if _queued:
+                        self._ledger.finish(account.id, request_id, status="rejected")
                     raise TaskUnavailable("Unable to persist production review") from exc
             if is_fixed and track_desired:
                 # Record the immutable original intent before engine dispatch.
                 try:
                     self._recovery_store.prepare_fixed_transfer(account, clean, task=task)
                 except (ValueError, OSError, sqlite3.Error) as exc:
+                    if _queued:
+                        self._ledger.finish(account.id, request_id, status="rejected")
                     raise TaskUnavailable("Unable to persist fixed transfer intent") from exc
-            fresh, receipt = self._ledger.reserve(account.id, request_id, task, digest)
+            if not _queued:
+                fresh, receipt = self._ledger.reserve(account.id, request_id, task, digest)
             if not fresh:
                 # Never dispatch again after an ambiguous failure or controller restart.
                 return receipt
@@ -596,6 +842,7 @@ class TaskController:
             return {"account_id": account.id,
                     "engine_tasks": active,
                     "requests": self._ledger.entries(account.id),
+                    "queue_entries": self.queue_status(account.id)["entries"],
                     **({"production_runs": self._recovery_store.production_progress(account)}
                        if self._recovery_store is not None else {})}
 
@@ -670,6 +917,7 @@ class TaskController:
 
     def close(self) -> None:
         """Release controller leases on shutdown (engine task state persists separately)."""
+        self.stop_queue()
         with self._mutex:
             for owned in self._owned.values():
                 owned.close()

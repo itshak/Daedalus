@@ -27,7 +27,7 @@ export function ReviewedBatchProvider({role,children,accountIds}:{role:string;ch
       const response=await fetch("/api/controller/accounts/"+encodeURIComponent(account)+"/activity",{cache:"no-store",signal:AbortSignal.timeout(10000)});
       if(!response.ok)throw new Error("Activity unavailable");return response.json();
     });
-      if(mounted.current){setResults(result);setEntries([]);setMessage("Inspect Activity before retrying any operation.");}
+      if(mounted.current){setResults(result);setEntries([]);setMessage(result.every(r=>r.status==="started"||r.status==="queued")?"Reviewed tasks accepted. Check Activity for queued work and execution status.":"Inspect Activity before retrying any operation.");}
     }catch{if(mounted.current){setMessage("Batch check unavailable. Inspect Activity before preparing new reviews.");setEntries([]);}}
     finally{flight.current=false;if(mounted.current)setBusy(false);}
   }

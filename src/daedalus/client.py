@@ -244,7 +244,7 @@ class DaedalusClient:
         data = self._read(f"accounts/{account_id}/tasks/preflight?task={quote(task)}")
         if (data.get("account_id") != account_id or data.get("task") != task
                 or type(data.get("ready")) is not bool
-                or data.get("reason") not in {"none", "notifications_required", "protected_transport_unavailable"}
+                or data.get("reason") not in {"none", "notifications_required", "protected_transport_unavailable", "queued_conflict", "transport_conflict"}
                 or type(data.get("unresolved_request")) is not bool):
             raise APIConnectionError("Backend returned invalid prerequisite status")
         return data
@@ -276,6 +276,23 @@ class DaedalusClient:
         if not re.fullmatch(r"[0-9a-f]{24}", task_id):
             raise ValueError("Invalid managed task ID")
         return self._write(f"accounts/{account_id}/tasks/{task_id}/stop", {})
+
+    def change_queued_task(self, account_id: str, request_id: str, action: str) -> dict[str, object]:
+        if (not _ACCOUNT_ID.fullmatch(account_id)
+                or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", request_id)
+                or action not in {"cancel", "up", "down"}):
+            raise ValueError("Invalid queued task selection")
+        path = f"accounts/{account_id}/tasks/requests/{request_id}/"
+        if action == "cancel":
+            result = self._write(path + "cancel", {"confirmed": True})
+            if (result.get("account_id") != account_id or result.get("request_id") != request_id
+                    or result.get("status") != "canceled"):
+                raise APIConnectionError("Invalid cancellation receipt")
+        else:
+            result = self._write(path + "move", {"confirmed": True, "direction": action})
+            if result.get("account_id") != account_id or not isinstance(result.get("entries"), list):
+                raise APIConnectionError("Invalid queue order receipt")
+        return {**result, "status": "canceled" if action == "cancel" else "queue_reordered"}
 
     def acknowledge_task(
         self, account_id: str, request_id: str, *, confirmed: bool,

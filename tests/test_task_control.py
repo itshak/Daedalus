@@ -285,17 +285,122 @@ def test_protected_transport_unavailable_is_deterministic_before_dispatch(fixtur
     assert TaskLedger(temp / "ledger.sqlite3").entries("alpha") == []
 
 
-def test_transport_conflict_is_visible_before_review_and_launch(fixtures):
+def test_reviewed_transport_conflict_queues_and_dispatches_once(fixtures):
     controller, ipc, _, temp = fixtures
-    ipc.list_managed_tasks = lambda account: [{"task": "distributeResources", "status": "running"}]
+    active = [{"task": "distributeResources", "status": "running"}]
+    ipc.list_managed_tasks = lambda account: list(active)
     readiness = controller.preflight("alpha", "fillCityWarehouse")
-    assert readiness["ready"] is False
-    assert readiness["reason"] == "transport_conflict"
+    assert readiness["ready"] is True
+    assert readiness["reason"] == "queued_conflict"
+    rid = str(uuid.uuid4())
+    config = {"destination_city": 101, "resource": "wood", "useFreighters": False,
+              "reviewed_sources": [{"city_id": 102, "amount": 100}]}
+    receipt = controller.start("alpha", "fillCityWarehouse", config, rid,
+                               confirmed=True, queue_reviewed=True)
+    assert receipt["status"] == "queued"
+    assert receipt["task_id"] is None
+    assert controller.start("alpha", "fillCityWarehouse", config, rid,
+                            confirmed=True, queue_reviewed=True) == receipt
+    assert not ipc.sent
+    controller.queue_tick()
+    assert not ipc.sent
+    active.clear()
+    controller.queue_tick()
+    assert ipc.sent == [("alpha", "fillCityWarehouse", config)]
+    assert TaskLedger(temp / "ledger.sqlite3").entries("alpha")[0]["status"] == "started"
+    controller.queue_tick()
+    assert len(ipc.sent) == 1
+
+
+def test_queue_cancellation_and_restart_preserve_review(fixtures):
+    controller, ipc, _, temp = fixtures
+    active = [{"task": "distributeResources", "status": "running"}]
+    ipc.list_managed_tasks = lambda account: list(active)
+    config = {"destination_city": 101, "resource": "wood", "useFreighters": False,
+              "reviewed_sources": [{"city_id": 102, "amount": 100}]}
+    first, second = str(uuid.uuid4()), str(uuid.uuid4())
+    for rid in (first, second):
+        assert controller.start("alpha", "fillCityWarehouse", config, rid,
+                                confirmed=True, queue_reviewed=True)["status"] == "queued"
+    controller.cancel_queued("alpha", first, confirmed=True)
+    with pytest.raises(ValueError):
+        controller.cancel_queued("alpha", first, confirmed=True)
+    controller.close()
+    accounts = [Account("alpha", "s301-en", "ExamplePlayer", "Example", True)]
+    owner = AccountSessionCoordinator(accounts, state_dir=temp / "leases")
+    restarted = TaskController(accounts, owner, ipc, ledger_path=temp / "ledger.sqlite3")
+    try:
+        active.clear()
+        restarted.queue_tick()
+        assert ipc.sent == [("alpha", "fillCityWarehouse", config)]
+        states = {r["request_id"]: r["status"] for r in restarted._ledger.entries("alpha")}
+        assert states == {first: "canceled", second: "started"}
+    finally:
+        restarted.close()
+
+
+def test_queue_never_replays_ambiguous_dispatch(fixtures):
+    controller, ipc, _, _temp = fixtures
+    active = [{"task": "distributeResources", "status": "running"}]
+    ipc.list_managed_tasks = lambda account: list(active)
+    rid = str(uuid.uuid4())
+    controller.start("alpha", "fillCityWarehouse", {}, rid, confirmed=True, queue_reviewed=True)
+    active.clear()
+    attempts = []
+    def ambiguous(*args):
+        attempts.append(args)
+        raise EngineIPCUnavailable("Lost launch receipt")
+    ipc.start_managed_task = ambiguous
+    controller.queue_tick()
+    controller.queue_tick()
+    assert len(attempts) == 1
+    assert controller._ledger.entries("alpha")[0]["status"] == "unconfirmed"
+    assert controller._ledger.queued() == []
+
+
+def test_generic_conflicting_launch_does_not_queue(fixtures):
+    controller, ipc, _, _temp = fixtures
+    ipc.list_managed_tasks = lambda account: [{"task": "distributeResources", "status": "running"}]
     with pytest.raises(TaskPrerequisiteMissing, match="Another transport task"):
         controller.start("alpha", "fillCityWarehouse", {}, str(uuid.uuid4()), confirmed=True)
     assert not ipc.sent
-    assert not TaskLedger(temp / "ledger.sqlite3").entries("alpha")
-    ipc.list_managed_tasks = lambda account: [{"task": "distributeResources", "status": "finished"}]
-    assert controller.preflight("alpha", "fillCityWarehouse")["ready"] is True
-    ipc.list_managed_tasks = lambda account: [{"task": "fillCityWarehouse", "status": "running"}]
-    assert controller.preflight("alpha", "distributeResources")["reason"] == "transport_conflict"
+    assert not controller._ledger.queued()
+
+
+def test_queue_reordering_is_lane_scoped(fixtures):
+    controller, ipc, _, _temp = fixtures
+    active = [{"task": "distributeResources", "status": "running"}]
+    ipc.list_managed_tasks = lambda account: list(active)
+    first, second = str(uuid.uuid4()), str(uuid.uuid4())
+    for rid in (first, second):
+        controller.start("alpha", "fillCityWarehouse", {"destination_city": 101},
+                         rid, confirmed=True, queue_reviewed=True)
+    result = controller.move_queued("alpha", second, direction="up", confirmed=True)
+    assert [row["request_id"] for row in result["entries"]] == [second, first]
+    assert all(set(row) == {"request_id", "task", "lane"} for row in result["entries"])
+    active.clear()
+    controller.queue_tick()
+    assert controller._ledger.entries("alpha")[0]["status"] == "started"
+    assert [row["request_id"] for row in controller.queue_status("alpha")["entries"]] == [first]
+
+
+def test_waiting_account_does_not_block_other_accounts(tmp_path):
+    accounts = [Account("alpha", "s301-en", "ExamplePlayer", "Example", True),
+                Account("beta", "s301-en", "AnotherPlayer", "Another", True)]
+    owner = AccountSessionCoordinator(accounts, state_dir=tmp_path / "leases")
+    ipc = FakeTaskIPC()
+    ipc.has_account = lambda account: True
+    active = {"alpha": [{"task": "distributeResources", "status": "running"}],
+              "beta": [{"task": "distributeResources", "status": "running"}]}
+    ipc.list_managed_tasks = lambda account: active[account.id]
+    controller = TaskController(accounts, owner, ipc, ledger_path=tmp_path / "queue.sqlite3")
+    try:
+        for aid in ("alpha", "beta"):
+            controller.start(aid, "fillCityWarehouse", {}, str(uuid.uuid4()), confirmed=True, queue_reviewed=True)
+        active["beta"] = []
+        controller.queue_tick()
+        assert [row[0] for row in ipc.sent] == ["beta"]
+        assert len(controller.queue_status("alpha")["entries"]) == 1
+        assert controller.queue_status("beta")["entries"] == []
+    finally:
+        controller.close()

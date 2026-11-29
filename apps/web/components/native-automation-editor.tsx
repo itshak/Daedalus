@@ -78,7 +78,7 @@ export function NativeAutomationEditor({account,accountName,task,enabled,role,ba
   const [busy,setBusy]=useState(false);
   const [locked,setLocked]=useState(false);
   const [message,setMessage]=useState("");
-  const [launchOutcome,setLaunchOutcome]=useState<"started"|"rejected"|"uncertain"|null>(null);
+  const [launchOutcome,setLaunchOutcome]=useState<"started"|"queued"|"rejected"|"uncertain"|null>(null);
   const [launchRequestId,setLaunchRequestId]=useState<string|null>(null);
   const [batchReceipts,setBatchReceipts]=useState<BatchReceipt[]>([]);
   const inFlight=useRef(false);
@@ -96,6 +96,7 @@ export function NativeAutomationEditor({account,accountName,task,enabled,role,ba
     ]).then(([p,c])=>{
       if (!alive)return;
       setReady(readyPreflight(p,account,task));
+      if(p&&typeof p==="object"&&"reason" in p&&p.reason==="queued_conflict")setMessage("This task can be reviewed now and queued until the current operation finishes.");
       setTransportConflict(!!p&&typeof p==="object"&&"reason" in p&&p.reason==="transport_conflict");
       setProtectedUnavailable(!!p&&typeof p==="object"&&"reason" in p&&p.reason==="protected_transport_unavailable");
       if (cityTask) setCities(scopedCities(c,account));
@@ -258,9 +259,9 @@ export function NativeAutomationEditor({account,accountName,task,enabled,role,ba
     } catch {if(mounted.current)showLaunchOutcome("uncertain");}
     finally {if(mounted.current)setBusy(false);inFlight.current=false;}
   };
-  const showLaunchOutcome=(outcome:"started"|"rejected"|"uncertain")=>{
+  const showLaunchOutcome=(outcome:"started"|"queued"|"rejected"|"uncertain")=>{
     setLaunchOutcome(outcome);
-    setMessage(outcome==="started"?"Task launch confirmed. See Activity for execution status.":outcome==="rejected"?"Task was rejected. No launch confirmed. Review Activity.":"Launch not confirmed. Check Activity and existing tasks before retrying.");
+    setMessage(outcome==="queued"?"Task queued. It will start automatically when the conflict clears. Manage it in Activity.":outcome==="started"?"Task launch confirmed. See Activity for execution status.":outcome==="rejected"?"Task was rejected. No launch confirmed. Review Activity.":"Launch not confirmed. Check Activity and existing tasks before retrying.");
   };
   const checkReceipt=async()=>{
     if(!launchRequestId||inFlight.current)return;

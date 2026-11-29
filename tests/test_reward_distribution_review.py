@@ -261,3 +261,74 @@ def test_shared_preview_scope_does_not_forward_mutations_and_is_discarded():
     assert session.get(city_url+"101") == "third"
     assert session.get.call_count == 3
     session.post.assert_not_called()
+
+
+def test_reviewed_fill_api_durably_queues_until_transport_finishes(monkeypatch, tmp_path):
+    import uuid
+
+    from fastapi.testclient import TestClient
+
+    from daedalus.account_sessions import AccountSessionCoordinator
+    from daedalus.accounts import load_accounts
+    from daedalus.api import create_app
+    from daedalus.engine_ipc import ControlledIPCClient
+    from daedalus.task_control import TaskController
+
+    file = tmp_path / "accounts.toml"
+    file.write_text('schema = 1\n[[accounts]]\nid = "alpha"\nworld = "s1-en"\nplayer = "Mine"\n'
+                    '[[accounts]]\nid = "beta"\nworld = "s1-en"\nplayer = "Other"\n')
+    accounts = load_accounts(file)
+    owner = AccountSessionCoordinator(accounts, state_dir=tmp_path / "locks")
+    ipc = ControlledIPCClient()
+    active = [{"task": "distributeResources", "status": "running"}]
+    monkeypatch.setattr(ipc, "preflight_task", lambda _a,t: {
+        "task": t, "ready": True, "reason": "none", "notifications_required": False, "checked": []})
+    monkeypatch.setattr(ipc, "has_account", lambda _a: True)
+    monkeypatch.setattr(ipc, "list_managed_tasks", lambda _a: list(active))
+    draft = {"destination_city": 102, "resource": "wood", "useFreighters": False}
+    observation = {"destination_city": 102, "destination_name": "Sparta", "stock": 50,
+                   "free_space": 100, "incoming": 20, "budget": 80, "amount": 80,
+                   "sources": [{"city_id": 101, "city_name": "Athens", "stock": 100, "amount": 80}],
+                   "capacity": 100, "total_ships": 1, "available_ships": 0}
+    monkeypatch.setattr(ipc, "fill_preview", lambda _a,_d: observation)
+    starts = []
+    def start(account, task, config, rid):
+        starts.append((account.id, task, config, rid))
+        return {"task_id": "a"*24, "pid": 1234, "task": task, "status": "running"}
+    monkeypatch.setattr(ipc, "start_managed_task", start)
+    controller = TaskController(accounts, owner, ipc, ledger_path=tmp_path / "tasks.sqlite")
+    token = "x"*48
+    auth = {"Authorization": "Bearer "+token}
+    client = TestClient(create_app(accounts_path=file, api_token=token, session_coordinator=owner,
+                                   task_controller=controller, ipc_client=ipc))
+    path = "/api/v1/accounts/alpha"
+    try:
+        ids = []
+        for _ in range(2):
+            preview = client.post(path+"/reward-distribution-plan", headers=auth,
+                                  json={"task": "fillCityWarehouse", "draft": draft})
+            assert preview.status_code == 200
+            rid = str(uuid.uuid4())
+            ids.append(rid)
+            result = client.post(path+"/tasks/fill-warehouse-start", headers=auth,
+                                 json={"preview_id": preview.json()["preview_id"],
+                                       "request_id": rid, "confirmed": True})
+            assert result.status_code == 200 and result.json()["status"] == "queued"
+        assert not starts
+        assert client.get(path+"/task-queue").status_code in (401,403)
+        queue = client.get(path+"/task-queue", headers=auth).json()
+        assert [r["request_id"] for r in queue["entries"]] == ids
+        assert client.post(path.replace("alpha","beta")+"/tasks/requests/"+ids[0]+"/cancel",
+                           headers=auth, json={"confirmed": True}).status_code == 409
+        assert client.post(path+"/tasks/requests/"+ids[0]+"/cancel", headers=auth,
+                           json={"confirmed": True}).json()["status"] == "canceled"
+        active.clear()
+        controller.queue_tick()
+        controller.queue_tick()
+        assert starts == [("alpha", "fillCityWarehouse",
+                           {**draft, "reviewed_sources": [{"city_id": 101, "amount": 80}]}, ids[1])]
+        assert client.get(path+"/task-queue", headers=auth).json()["entries"] == []
+        events = client.get(path+"/activity", headers=auth).json()["events"]
+        assert {r["request_id"]:r["status"] for r in events} == {ids[0]:"canceled",ids[1]:"started"}
+    finally:
+        controller.close()
