@@ -2,6 +2,16 @@
 export type Locale = "en" | "ru";
 export const LOCALE_COOKIE = "daedalus-locale";
 export const RU: Readonly<Record<string, string>> = {
+  "All selected accounts": "Все выбранные аккаунты",
+  "Apply the same settings independently to every selected account.": "Применить одинаковые настройки отдельно к каждому выбранному аккаунту.",
+  "All owned cities in each account": "Все собственные города каждого аккаунта",
+  "Preview all selected accounts": "Предпросмотр для всех выбранных аккаунтов",
+  "I approve starting this automation for all selected accounts": "Подтверждаю запуск для всех выбранных аккаунтов",
+  "Start all selected accounts": "Запустить для всех выбранных аккаунтов",
+  "Every selected account must have a valid preview before any launch.": "Перед запуском необходим корректный предпросмотр для каждого выбранного аккаунта.",
+  "Task prerequisites are not ready.": "Условия запуска задачи не выполнены.",
+  "Account data unavailable. No automation was started.": "Данные аккаунта недоступны. Задачи не запущены.",
+
   "Reviewed production tasks started. Check execution history for completion.": "Проверенные задачи производства запущены. Проверьте историю выполнения.",
   "Production": "Производство",
   "Configure workers": "Настроить рабочих",

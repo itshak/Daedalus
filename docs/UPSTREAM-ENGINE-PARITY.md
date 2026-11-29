@@ -297,3 +297,20 @@ review paths (market, donation, layout, construction without supply and
 vacation) were inspected for repeated stock-equality comparisons; no
 equivalent comparison was identified. Unsupported experimental tasks and
 real game effects remain outside this offline certification.
+
+### Account-wide shared settings in web automations
+
+When more than one enabled account belongs to the current working scope,
+account-wide workflows expose "All selected accounts" in the account
+selector. Resource distribution resolves all owned cities separately for
+each account, never sharing numeric city IDs across worlds. Tavern
+management, miracles, shrine activation, owned-island monitoring, world
+reports and alerts use the same shared-settings concept; fixed tavern
+servings are derived from each account's actual available options. Operations
+requiring a specific source, destination, building or unit retain their
+single-account editor. Unsupported protected-worker paths are not enabled
+by this scope control. Independent reviews use existing strict validation,
+the existing reviewed-batch check and existing account-bound launch tickets.
+No task starts until every selected account has a valid preview and explicit
+approval. Scope/settings changes invalidate approval, and unknown receipts
+halt the remaining launches without replay or rollback.
