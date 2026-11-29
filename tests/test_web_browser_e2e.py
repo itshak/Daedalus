@@ -135,7 +135,11 @@ def web_stack(tmp_path):
             counts[path]+=1
             if path=="/api/v1/accounts":return self.reply({"accounts":[a for a in accounts if a["id"] not in state["hidden_accounts"]]})
             if path=="/api/v1/health":return self.reply({"mode":"task_control_opt_in","version":"0.1.0"})
-            if path=="/api/v1/capabilities":return self.reply({"operations":[{"name":"alertAttacks","workflow":{"web":"native"}},{"name":"fillCityWarehouse","workflow":{"web":"native"}}]})
+            if path=="/api/v1/capabilities":
+                names=["alertAttacks","fillCityWarehouse"]
+                if state["distribution_mode"]:
+                    names.extend(["distributeResources","sendResources"])
+                return self.reply({"operations":[{"name":name,"workflow":{"web":"native"}} for name in names]})
             if path.startswith("/api/v1/warehouses/"):
                 aid=path.split("/")[-1];is_a=aid=="alpha"
                 if is_a and state["hold_alpha"]:
