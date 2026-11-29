@@ -1,6 +1,11 @@
 # Changelog
 
-## 0.1.2 — proposed coordinated beta (unreleased)
+## 0.2.0 — coordinated beta candidate
+
+- Durable task monitoring with scoped lifecycle, execution runs, evidence-aware progress and partial/unknown states in web and native clients.
+- Isolated opt-in telemetry journal, bounded retention, nonblocking event ingestion and existing recovery/queue authority.
+- Reviewed conflicting operations queue durably and preserve original request identities.
+- Existing 0.1.2 engineering changes are included:
 
 - One application-wide macOS Keychain master, encrypted scoped local records and isolated helper reuse; legacy migration may require existing ACL approval.
 - Exact upstream deployment and empty-market listing forms on protected workers; bounded reads, normal upstream construction waiting and explicit refusal of unsupported legacy mutation paths.
