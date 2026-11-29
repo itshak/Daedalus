@@ -139,7 +139,7 @@ export function ProductionPanel({accounts,role,configureWorkers}:{accounts:Accou
       const response=await fetch("/api/controller/accounts/"+encodeURIComponent(account)+"/activity",{cache:"no-store",signal:AbortSignal.timeout(10000)});
       if(!response.ok)throw new Error("Activity unavailable");return response.json();
     });
-      if(mounted.current){setResults(launched);setMessage(launched.every(r=>r.status==="started")?"Reviewed production tasks started. Check execution history for completion.":"Inspect Activity before retrying any operation.");}
+      if(mounted.current){setResults(launched);setMessage(launched.every(r=>r.status==="started")?"Reviewed production tasks started. Check execution history for completion.":launched.every(r=>r.status==="started"||r.status==="queued")?"Reviewed tasks accepted. Check Activity for queued work and execution status.":"Inspect Activity before retrying any operation.");}
     }catch{if(mounted.current)setMessage("Batch check unavailable. Inspect Activity before preparing new reviews.");}
     finally{flight.current=false;if(mounted.current){setPending(false);setReviews([]);}}
   }

@@ -84,12 +84,12 @@ def dispatch_reviewed_batch(client, entries: object) -> dict[str, object]:
                 if (receipt.get("account_id") != row["account_id"]
                         or receipt.get("task") != row["task"]
                         or receipt.get("request_id") != rid
-                        or receipt.get("status") != "started"):
+                        or receipt.get("status") not in {"started", "queued"}):
                     raise ValueError("Unconfirmed receipt")
             except Exception:  # noqa: BLE001 - any ambiguous dispatch must halt the remaining batch
                 halted = {"account_id": row["account_id"], "request_id": rid, "status": "unconfirmed"}
                 break
-            submitted.append({"account_id": row["account_id"], "request_id": rid, "status": "started"})
+            submitted.append({"account_id": row["account_id"], "request_id": rid, "status": receipt["status"]})
     return {"account_ids": ids, "submitted": submitted, "blocked": blocked, "halted": halted}
 
 

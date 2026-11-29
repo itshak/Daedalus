@@ -193,7 +193,7 @@ class LogPage(QWidget):
         self.server_account = ComboBox()
         self.server_account.setAccessibleName("Server activity account")
         self.server_status = ComboBox()
-        self.server_status.addItems(["All statuses", "Started", "Rejected", "Unconfirmed", "Dispatching", "Operator reconciled"])
+        self.server_status.addItems(["All statuses", "Started", "Rejected", "Unconfirmed", "Dispatching", "Operator reconciled", "Queued", "Canceled"])
         self.server_status.setAccessibleName("Server receipt status")
         self.server_refresh = PushButton("Refresh")
         self.server_older = PushButton("Older")
@@ -247,7 +247,7 @@ class LogPage(QWidget):
 
     def _server_filter(self):
         return ("all", "started", "rejected", "unconfirmed", "dispatching",
-                "operator_reconciled")[max(0, self.server_status.currentIndex())]
+                "operator_reconciled", "queued", "canceled")[max(0, self.server_status.currentIndex())]
 
     def _server_controls(self):
         self.server_refresh.setEnabled(bool(self._server_ids))

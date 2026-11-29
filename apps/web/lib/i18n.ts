@@ -2,6 +2,25 @@
 export type Locale = "en" | "ru";
 export const LOCALE_COOKIE = "daedalus-locale";
 export const RU: Readonly<Record<string, string>> = {
+  "Move down": "Переместить вниз",
+  "Reviewed tasks accepted. Check Activity for queued work and execution status.": "Задачи приняты. Очередь и статус выполнения доступны в разделе «Активность».",
+
+  "Task queue": "Очередь задач",
+  "Approved tasks wait for conflicts to clear and fresh server validation.": "Подтверждённые задачи ожидают завершения конфликтующих операций и новой проверки сервером.",
+  "Task queue unavailable.": "Очередь задач недоступна.",
+  "No waiting tasks.": "Нет ожидающих задач.",
+  "Queue order updated.": "Порядок задач обновлён.",
+
+  "queued_conflict": "Задача будет добавлена в очередь до завершения текущей операции",
+  "queued": "В очереди",
+  "canceled": "Отменено",
+  "Task queued. It will start automatically when the conflict clears. Manage it in Activity.": "Задача добавлена в очередь. Она запустится автоматически после завершения конфликтующей операции. Управление — в разделе «Активность».",
+  "This task can be reviewed now and queued until the current operation finishes.": "Можно проверить задачу сейчас и добавить её в очередь до завершения текущей операции.",
+  "Cancel this queued task?": "Отменить задачу в очереди?",
+  "Cancel queued task": "Отменить задачу в очереди",
+  "Queued task canceled.": "Задача в очереди отменена.",
+  "Queue changed or cancellation was not confirmed. Refresh Activity.": "Очередь изменилась или отмена не подтверждена. Обновите раздел «Активность».",
+
   "Another transport task is running on this account. Finish or stop it before starting this operation.": "На этом аккаунте уже выполняется другая транспортная задача. Дождитесь её завершения или остановите её перед запуском этой операции.",
   "transport_conflict": "Уже выполняется другая транспортная задача",
 

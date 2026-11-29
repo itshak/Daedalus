@@ -133,6 +133,7 @@ def test_controller_supply_ticket_and_owned_source_validation(game, monkeypatch,
         "world": p["world"], "username": p["player"], "city_id": p["city_id"],
         "plan": engine.preview_native_construction(session, p["city_id"], p["upgrades"], p.get("supply"))})
     monkeypatch.setattr(ipc, "has_account", lambda _a: True)
+    monkeypatch.setattr(ipc, "list_managed_tasks", lambda _a: [])
     monkeypatch.setattr(ipc, "preflight_task", lambda _a, task: {
         "task": task, "ready": True, "reason": "none", "notifications_required": False, "checked": []})
     starts = Mock(return_value={"task_id": "a"*24, "pid": 1234, "task": "constructionList", "status": "running"})
