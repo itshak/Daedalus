@@ -1035,3 +1035,89 @@ def test_production_default_fallback_and_scoped_native_review(app):
         assert calls == ["modifyAcademyWorkers"]
     finally:
         _dispose(page, app)
+
+
+def test_warehouse_report_survives_status_poll_and_same_client_handshake(app, monkeypatch):
+    import daedalus.desktop.app as module
+    from daedalus.gui_preferences import GuiPreferences
+
+    monkeypatch.setattr(module, "load_gui_preferences", lambda: GuiPreferences())
+    window = MainWindow()
+    monkeypatch.setattr(window, "_save_gui_preferences", lambda: None)
+    monkeypatch.setattr(window, "_success_notice", lambda *_: None)
+
+    class FakeClient:
+        _server = "https://example.invalid"
+
+        def close(self):
+            pass
+
+    try:
+        rows = accounts(2)
+        window.client = FakeClient()
+        handshake = {"accounts": rows, "capabilities": {"operations": []}}
+        window._on_completed("connect", handshake)
+        page = window.warehouses_page
+        page.only_220k.setChecked(False)
+        window._on_completed("warehouses_all", [
+            {"account_id": row["id"], "cities": [
+                {"city_name": row["label"], "resources": {"unsecured": {"wood": 300_000}}}
+            ]} for row in rows
+        ])
+        assert page.table.rowCount() == 2
+        assert page.print_button.isEnabled()
+        report_note = window.home_page._warehouse_report_note
+
+        changed = [dict(row, session_status="needs_assistance") for row in rows]
+        window._on_completed("assistance_pending", {
+            "enabled": True, "tickets": [], "accounts": changed, "connected_accounts": [],
+        })
+        assert page.table.rowCount() == 2
+        assert page.print_button.isEnabled()
+        assert window.accounts_page._accounts[0]["session_status"] == "needs_assistance"
+
+        window._on_completed("connect", handshake)
+        assert page.table.rowCount() == 2
+        assert page.print_button.isEnabled()
+        assert window.home_page._warehouse_report_note == report_note
+
+        window._set_working_scope(["account-0"])
+        assert page.table.rowCount() == 0
+        assert not page.print_button.isEnabled()
+    finally:
+        _dispose(window, app)
+
+
+def test_new_client_clears_warehouse_report_even_with_same_account_ids(app, monkeypatch):
+    import daedalus.desktop.app as module
+    from daedalus.gui_preferences import GuiPreferences
+
+    monkeypatch.setattr(module, "load_gui_preferences", lambda: GuiPreferences())
+    window = MainWindow()
+    monkeypatch.setattr(window, "_save_gui_preferences", lambda: None)
+    monkeypatch.setattr(window, "_success_notice", lambda *_: None)
+
+    class FakeClient:
+        _server = "https://example.invalid"
+
+        def close(self):
+            pass
+
+    try:
+        rows = accounts(1)
+        window.client = FakeClient()
+        handshake = {"accounts": rows, "capabilities": {"operations": []}}
+        window._on_completed("connect", handshake)
+        page = window.warehouses_page
+        page.only_220k.setChecked(False)
+        page.set_snapshots("account-0", [
+            {"city_name": "Synthetic", "resources": {"unsecured": {"wood": 300_000}}}
+        ])
+        assert page.table.rowCount() == 1
+
+        window._pending_client = FakeClient()
+        window._on_completed("connect", handshake)
+        assert page.table.rowCount() == 0
+        assert not page.print_button.isEnabled()
+    finally:
+        _dispose(window, app)
