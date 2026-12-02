@@ -1059,3 +1059,20 @@ The native macOS client SHALL use one application-owned Keychain master key for 
 - **GIVEN** legacy independently protected records or a denied master key request
 - **WHEN** the client resolves credentials
 - **THEN** it respects existing macOS ACLs, migrates successfully read legacy records without destroying them, and does not repeatedly request a denied master key during the process lifetime. It never falls back to plaintext persistence.
+
+
+### Requirement: Retain warehouse snapshots during status refresh
+
+The desktop SHALL retain the last loaded warehouse report and its export controls when an account status refresh or an in-place authenticated backend handshake leaves the working account identities unchanged. The report SHALL remain a captured snapshot, not a claim of current game connectivity. The desktop SHALL clear reports when the working account identities, backend authorization context or live/demo mode change.
+
+#### Scenario: Background status poll after a successful report
+
+- **GIVEN** the user has loaded a multi-account warehouse report
+- **WHEN** a background session-status poll or in-place handshake returns the same account identities
+- **THEN** the loaded warehouse rows and print/export actions remain available while session status is updated
+
+#### Scenario: Change of warehouse account context
+
+- **GIVEN** a warehouse report is displayed
+- **WHEN** the operator changes the working account identities or connects with a different client authorization context
+- **THEN** the old report is cleared before displaying data from the new context

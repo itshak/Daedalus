@@ -1806,7 +1806,19 @@ class MainWindow(FluentWindow):
             else names[ids[0]] if len(ids) == 1 else f"{len(ids)} accounts selected"
         )
         self._render_scope_accounts()
-        self.warehouses_page.clear_reports()
+        # Session/worker metadata is refreshed periodically. A warehouse
+        # snapshot belongs to the account identities, not their current status.
+        previous_warehouse_scope = {
+            aid: (row.get("world"), row.get("player"))
+            for aid, row in self.warehouses_page._accounts.items()
+        }
+        warehouse_scope = {
+            str(row["id"]): (row.get("world"), row.get("player"))
+            for row in rows
+        }
+        if previous_warehouse_scope != warehouse_scope:
+            self.warehouses_page.clear_reports()
+            self.home_page._warehouse_report_note = "Not loaded"
         self.military_page.reset_backend_context()
         self.appearance_page.set_admin_accounts(rows)
         self.warehouses_page.set_accounts(rows)
@@ -1814,7 +1826,6 @@ class MainWindow(FluentWindow):
         self.military_page.set_accounts(rows)
         self.production_page.set_accounts(rows)
         self.log_page.set_accounts(rows)
-        self.home_page._warehouse_report_note = "Not loaded"
         self.home_page._task_report_note = "Not checked"
         self.home_page.set_accounts(rows)
         self.appearance_page.set_report_scope(len(self._authorized_accounts), len(ids))
@@ -2344,6 +2355,11 @@ class MainWindow(FluentWindow):
             action = "connect"
         if action == "connect":
             assert isinstance(payload, dict)
+            # A fresh client may have different authorization even at the same
+            # URL. Only an in-place handshake can retain its private report.
+            replacing_client = (
+                self._pending_client is not None and self._pending_client is not self.client
+            )
             if self._pending_client is not None:
                 if self.client is not None and self.client is not self._pending_client:
                     self.client.close()
@@ -2374,8 +2390,15 @@ class MainWindow(FluentWindow):
             health = payload.get("health") or {}
             demo = bool(health.get("synthetic_demo") is True)
             self.connection_page.set_connected(True, demo=demo)
+            preserve_report = (
+                not replacing_client
+                and self.client is not None
+                and self.home_page._demo == demo
+            )
+            report_note = self.home_page._warehouse_report_note
             self.home_page.set_connected(True, demo=demo)
-            logger.info("Connected to Daedalus API")
+            if preserve_report:
+                self.home_page._warehouse_report_note = report_note
             self._success_notice(
                 "Connected to Daedalus",
                 "Secure connection verified. You can now open Overview or Accounts.",
@@ -2385,7 +2408,8 @@ class MainWindow(FluentWindow):
                 not demo and browser_capability.get("enabled") is True
             )
             self.warehouses_page.set_demo(demo)
-            self.warehouses_page.clear_reports()
+            if not preserve_report:
+                self.warehouses_page.clear_reports()
             self.setWindowTitle("Daedalus for Ikariam — SYNTHETIC DEMO" if demo else "Daedalus for Ikariam")
             # Report selection must never leak across remote backends.
             self._syncing_report_preferences = True
@@ -2400,6 +2424,8 @@ class MainWindow(FluentWindow):
                 )
                 if (prior_backend_url is not None
                         and prior_backend_url != self._active_backend_url):
+                    self.warehouses_page.clear_reports()
+                    self.home_page._warehouse_report_note = "Not loaded"
                     # Equal account IDs on two servers are not equal authority.
                     # Never carry a prior backend's task review, preflight,
                     # selection or cached account summary into the new session.
