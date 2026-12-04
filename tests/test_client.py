@@ -471,3 +471,21 @@ def test_client_trainable_catalog_wrong_account_rejected():
         "city": {}, "units": [], "available": [0] * 5, "free_citizens": 0,
     })) as client, pytest.raises(APIConnectionError, match="invalid trainable"):
         client.trainable_units("alpha", 42, train_troops=True)
+
+
+@pytest.mark.parametrize("path, status, detail", [
+    ("accounts/alpha/cities/1/worker-plan", 503, "Protected production journal unavailable"),
+    ("accounts/alpha/cities/1/construction-preview", 503, "Authenticated construction preview unavailable"),
+    ("accounts/alpha/cities/1/worker-plan", 422, "Worker preview rejected"),
+])
+def test_planner_errors_are_audited(path, status, detail):
+    with mock_client(lambda _: httpx.Response(status, json={"detail": detail})) as client:
+        with pytest.raises(APIConnectionError, match=detail):
+            client._write(path, {})
+
+
+def test_planner_error_never_discloses_untrusted_detail():
+    with mock_client(lambda _: httpx.Response(503, json={"detail": "private-session-data"})) as client:
+        with pytest.raises(APIConnectionError, match="Backend task request was rejected") as error:
+            client._write("accounts/alpha/cities/1/worker-plan", {})
+        assert "private-session-data" not in str(error.value)

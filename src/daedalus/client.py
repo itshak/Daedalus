@@ -110,6 +110,27 @@ class DaedalusClient:
             # Only recognize a specifically audited, nonsecret error string.
             # Never surface arbitrary server messages, which may contain
             # session data or tokens from older engine versions.
+            preview_errors = {
+                "/worker-plan": {
+                    422: {"Invalid worker draft", "Worker preview rejected"},
+                    503: {"Real worker planner unavailable", "Worker preview unavailable",
+                          "Protected production journal unavailable"},
+                },
+                "/construction-preview": {
+                    422: {"Invalid city", "Choose valid building targets", "Invalid building target",
+                          "Construction preview rejected invalid city or targets"},
+                    503: {"Real construction planner unavailable",
+                          "Authenticated construction preview unavailable"},
+                },
+            }
+            for suffix, errors in preview_errors.items():
+                if path.endswith(suffix):
+                    try:
+                        detail = response.json().get("detail")
+                    except (TypeError, ValueError, AttributeError):
+                        detail = None
+                    if isinstance(detail, str) and detail in errors.get(response.status_code, set()):
+                        raise APIConnectionError(detail, response.status_code)
             if response.status_code in {409, 422}:
                 try:
                     detail = response.json().get("detail")

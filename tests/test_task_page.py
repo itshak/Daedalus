@@ -1129,3 +1129,35 @@ def test_construction_supplier_choices_are_scoped_and_invalidate_ticket(page):
     page._form_inputs["city_id"].setCurrentIndex(2)
     assert page.construction_suppliers.item(0).data(Qt.UserRole) == 101
     assert page.construction_supply_mode.currentIndex() == 0
+
+
+def test_explicit_review_scope_requires_every_selected_account(page):
+    import time
+
+    page.set_accounts([
+        {"id": aid, "label": aid, "world": "s301-en", "player": aid, "enabled": True}
+        for aid in ("alpha", "beta", "gamma")
+    ])
+    page.set_capabilities([{"name": "constructionList", "kind": "background_task"},
+                           {"name": "alertAttacks", "kind": "background_task"}], enabled=True)
+    page.select_task("constructionList")
+    page._bulk_account_ids = ["alpha", "beta"]
+    page._bulk_explicit = True
+    page._review_queue["alpha"] = {
+        "account_id": "alpha", "task": "constructionList", "preview_id": "a" * 43,
+        "summary": "Example", "expires": time.monotonic() + 120,
+    }
+    page._render_review_queue()
+    assert not page.review_queue_start.isEnabled()
+    page.select_task("alertAttacks")
+    assert not page.review_queue_start.isEnabled()
+    page.select_task("constructionList")
+    page._review_queue["beta"] = {
+        "account_id": "beta", "task": "constructionList", "preview_id": "b" * 43,
+        "summary": "Example", "expires": time.monotonic() + 120,
+    }
+    page._render_review_queue()
+    assert page.review_queue_start.isEnabled()
+    page._bulk_account_ids.append("gamma")
+    page._update_review_queue_controls()
+    assert not page.review_queue_start.isEnabled()

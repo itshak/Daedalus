@@ -3018,7 +3018,9 @@ class MainWindow(FluentWindow):
                 self._automatic_login_failures += 1
                 self._reset_automatic_attempt()
                 self._automatic_login_pending_advance = True
-        if action in {"production_preview", "production_start", "production_history", "production_reconcile_plan", "production_reconcile"}:
+        if action == "production_preview":
+            self.production_page.set_review_unavailable(f"{error}. No assignments started.")
+        elif action in {"production_start", "production_history", "production_reconcile_plan", "production_reconcile"}:
             self.production_page.set_review_unavailable()
         if action in {"production_cities", "production_inventory"}:
             aid = getattr(self._worker, "account_id", None)
@@ -3154,7 +3156,7 @@ class MainWindow(FluentWindow):
             request = getattr(worker, "task_payload", None)
             city_id = request.get("city_id") if isinstance(request, dict) else None
             if isinstance(account_id, str) and type(city_id) is int:
-                self.tasks_page.set_construction_preview_unavailable(account_id, city_id)
+                self.tasks_page.set_construction_preview_unavailable(account_id, city_id, error)
         if action == "task_preflight":
             worker = self._worker
             request = getattr(worker, "task_payload", None)

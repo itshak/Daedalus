@@ -1639,13 +1639,13 @@ class TasksPage(QWidget):
         self.construction_preview_button.setEnabled(True)
         self._invalidate_review()
 
-    def set_construction_preview_unavailable(self, account_id: str, city_id: int) -> None:
+    def set_construction_preview_unavailable(self, account_id: str, city_id: int, reason: str | None = None) -> None:
         if (account_id == self.selected_account_id()
                 and city_id == self._selected_construction_city()):
             self._reset_construction_preview()
             self.building_note.setText(
-                "IkaBot could not safely calculate this upgrade queue. "
-                "No upgrade has started; reconnect and recheck the building targets."
+                (reason + ". " if reason else "IkaBot could not safely calculate this upgrade queue. ")
+                + "No upgrade has started; reconnect and recheck the building targets."
             )
 
     def _workshop_city_requested(self, city_id: int) -> None:
@@ -1853,8 +1853,17 @@ class TasksPage(QWidget):
             ),
         )
         if dialog.exec() == dialog.Accepted:
-            self._bulk_account_ids = dialog.selected_ids()
+            new_ids = dialog.selected_ids()
+            if new_ids != self._bulk_account_ids or not self._bulk_explicit:
+                self._clear_review_queue()
+            self._bulk_account_ids = new_ids
             self._bulk_explicit = True
+            if (self.selected_task_name() in BATCH_REVIEW_TASKS
+                    and self.selected_account_id() not in new_ids):
+                for aid in new_ids:
+                    if aid in self._account_ids:
+                        self.select_account(aid)
+                        break
             self._invalidate_review()
             self._update_bulk_buttons()
 
@@ -1972,18 +1981,35 @@ class TasksPage(QWidget):
             return self._city_review_plan.get("preview_id"), self._city_review_expires
         return None
 
+    def _explicit_review_scope(self):
+        if self._bulk_explicit and (self.selected_task_name() in BATCH_REVIEW_TASKS or self._review_queue):
+            return set(self._bulk_account_ids)
+        return None
+
+    def _batch_scope_complete(self):
+        scope = self._explicit_review_scope()
+        return scope is None or (
+            bool(scope) and len(scope) <= 32 and scope <= set(self._account_ids)
+            and set(self._review_queue) == scope
+            and all(row["task"] == self.selected_task_name() for row in self._review_queue.values())
+        )
+
     def _update_review_queue_controls(self):
         ticket = self._current_review_ticket()
         task = self.selected_task_name()
         account = self.selected_account_id()
+        scope = self._explicit_review_scope()
         self.queue_review_button.setVisible(task in BATCH_REVIEW_TASKS)
+        self.queue_review_button.setText("Approve account & continue" if scope is not None else "Add to batch")
         self.queue_review_button.setEnabled(bool(
             ticket and ticket[0] and ticket[1] > time.monotonic() and account
             and self.start_button.isEnabled() and self._reviewed and self.confirm_box.isChecked()
+            and (scope is None or (account in scope and len(scope) <= 32))
             and (account in self._review_queue or len(self._review_queue) < 32)))
         self.review_queue_remove.setEnabled(bool(self._review_queue) and not self._pending_launch)
         self.review_queue_clear.setEnabled(bool(self._review_queue) and not self._pending_launch)
-        self.review_queue_start.setEnabled(bool(self._review_queue) and self._dispatch_enabled and not self._pending_launch)
+        self.review_queue_start.setEnabled(bool(self._review_queue) and self._batch_scope_complete()
+                                           and self._dispatch_enabled and not self._pending_launch)
 
     def _render_review_queue(self):
         _populate(self.review_queue_table, [
@@ -1993,6 +2019,12 @@ class TasksPage(QWidget):
         self.review_queue_note.setText(
             f"{len(self._review_queue)} independently approved accounts. Expired reviews block the whole batch; no job starts until all checks pass."
             if self._review_queue else "Configure and approve each account separately, then add its review. Tickets expire after two minutes.")
+        scope = self._explicit_review_scope()
+        if scope is not None:
+            self.review_queue_note.setText(
+                f"{len(set(self._review_queue) & scope)} of {len(scope)} selected accounts reviewed. "
+                "Each account needs an independent preview; all selected accounts must be approved before starting."
+            )
         self._update_review_queue_controls()
 
     def _clear_review_queue(self):
@@ -2016,6 +2048,9 @@ class TasksPage(QWidget):
         if task == "constructionList" and self._construction_prepared:
             buildings = self._construction_prepared.get("buildings", [])
             summary = "; ".join(f"{b['name']} {b['level']} → {b['upgradeTo']}" for b in buildings) + ". " + summary
+        if self._explicit_review_scope() is not None:
+            if any(row["task"] != task for row in self._review_queue.values()):
+                self._clear_review_queue()
         row = {"account_id": account, "task": task, "preview_id": ticket[0]}
         validated_batch_entries([row])
         self._review_queue[account] = {**row, "summary": summary, "expires": ticket[1]}
@@ -2025,6 +2060,15 @@ class TasksPage(QWidget):
         self._construction_preview_ready = False
         self._invalidate_review()
         self._render_review_queue()
+        scope = self._explicit_review_scope()
+        if scope is not None:
+            remaining = [aid for aid in self._bulk_account_ids
+                         if aid not in self._review_queue and aid in self._account_ids]
+            if remaining:
+                self.select_account(remaining[0])
+                self._show_section(0)
+                self.building_note.setText("Next selected account: choose its own targets and prepare a preview.")
+                return
         self._show_section(3)
 
     def _start_reviewed_batch(self):
@@ -3037,6 +3081,11 @@ class TasksPage(QWidget):
         task = self.selected_task_name()
         if (not self._dispatch_enabled or account_id is None or task is None
                 or self._pending_launch or not self.start_button.isEnabled()):
+            return
+        scope = self._explicit_review_scope()
+        if task in BATCH_REVIEW_TASKS and scope is not None and scope != {account_id}:
+            QMessageBox.information(self, "Review selected accounts",
+                "Use Approve account & continue to review each selected account before starting the batch.")
             return
         if self._unresolved:
             QMessageBox.warning(self, "Request needs review",

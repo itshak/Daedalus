@@ -100,3 +100,14 @@ Reproduction outline: create QApplication offscreen; build operations from inspe
 - Live backend connection succeeded from the source Mac GUI using the normal approved connection flow: ten enabled accounts and ten attached workers. Production inventory fetched 16 city observations before bounded probe ended; independently fetched real worker inventory and real building inventory (19 rows in one city). Both normal and extra worker live previews returned HTTP 503, as did construction preview. Alert preflight on three attached accounts returned notifications_required; no alert launched. No real workforce assignment, construction, or attack was started.
 - Mac screenshots (synthetic data, actual native source window): [maximum workers](evidence/mac-production-max-extra.png), [review](evidence/mac-production-review.png), [Automations entry](evidence/mac-automations-production.png). Do not infer live acceptance from them.
 - The full command-scope mapping and overall redesign remain active. Do not mark unperformed tasks or live acceptance complete.
+
+
+### Follow-up: explicit reviewed batches and planner errors
+On native macOS, the selected-account reviewed-command workflow now advances to
+the next account after approving an independent ticket. It prevents launching
+a subset of an explicitly selected batch or mixing command types. It still
+requires individual configuration for account-specific targets; common-policy
+automatic remapping for all operations is not implemented. Worker and
+construction preview errors are allowlisted by route and status to preserve
+diagnostic messages without exposing arbitrary backend content.
+The native client/task-page/preset regression run passed 69 tests.
