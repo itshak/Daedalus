@@ -10,7 +10,7 @@
 - [ ] Add common field validation and structured sanitized errors; preserve draft and invalidate stale previews.
 ## 3. Resource workforce
 - [ ] Replace competing generic resource worker UI with shared resource-first editor and dedicated academy/temple forms.
-- [ ] Implement target mode, extra-worker constraints and available-only option; retain default donor release, reviewed fallback and shortfall.
+- [ ] Implement exactly two automatic maximum presets, extra-worker constraints and available-only option; retain default donor release, reviewed fallback and shortfall.
 - [ ] Add typed adapter and regression tests for both legacy and priority draft formats, exact API contract and build compatibility.
 - [ ] Verify inventory, preview, readback, protected journal, and reconciliation behavior using synthetic data.
 ## 4. Per-command completion

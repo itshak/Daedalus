@@ -5,13 +5,14 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHBoxLayout,
+    QHeaderView,
     QInputDialog,
     QMessageBox,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
-from qfluentwidgets import CaptionLabel, CheckBox, ComboBox, PrimaryPushButton, PushButton, SpinBox
+from qfluentwidgets import CaptionLabel, CheckBox, ComboBox, PrimaryPushButton, PushButton
 
 from daedalus.account_display import account_player_names
 from daedalus.desktop.design_system import PageHeading
@@ -39,7 +40,7 @@ class ProductionPage(QWidget):
         self._busy = False
         self._reviews = []
         self._excluded = set()
-        self._overrides = {}
+        self._command_account_ids = None
         self._target_keys = []
         self._history = []
         self._reconciliation = None
@@ -55,6 +56,10 @@ class ProductionPage(QWidget):
             self.resource_combo.addItem(text, userData=key)
         self.resource_combo.currentIndexChanged.connect(self._resource_changed)
         toolbar.addWidget(self.resource_combo, 1)
+        self.scope_button = PushButton("All accounts")
+        self.scope_button.setAccessibleName("Choose accounts for this production command")
+        self.scope_button.clicked.connect(self._choose_command_accounts)
+        toolbar.addWidget(self.scope_button)
         self.refresh_button = PrimaryPushButton("Refresh")
         self.refresh_button.clicked.connect(self.refresh)
         toolbar.addWidget(self.refresh_button)
@@ -68,7 +73,12 @@ class ProductionPage(QWidget):
         self.table = _table(["Account", "City", "Resource", "Current", "Normal capacity",
                              "Extra capacity", "Free citizens"])
         self.table.setAccessibleName("Production workforce inventory")
+        self.inventory_button = PushButton("Show current workforce")
+        self.inventory_button.setCheckable(True)
+        self.inventory_button.toggled.connect(self._toggle_inventory)
+        layout.addWidget(self.inventory_button)
         layout.addWidget(self.table, 1)
+        self.table.hide()
         policy = QHBoxLayout()
         self.both_priority = ComboBox()
         for key, text in (("", "Choose priority"), ("wood", "Wood first"), ("luxury", "Luxury first")):
@@ -77,27 +87,33 @@ class ProductionPage(QWidget):
         self.both_priority.currentIndexChanged.connect(self._resource_changed)
         policy.addWidget(self.both_priority)
         self.mode = ComboBox()
-        for key, text in (("maximum", "Maximum"), ("percentage", "Percentage"), ("exact", "Exact workers")):
-            self.mode.addItem(text, userData=key)
-        self.mode.setAccessibleName("Production target")
-        self.amount = SpinBox()
-        self.amount.setRange(0, 2_000_000)
-        self.amount.setValue(100)
-        self.amount.setAccessibleName("Target amount")
-        self.overcharge = CheckBox("Include extra workers")
-        self.available_only = CheckBox("Use only available population")
+        self.mode.addItem("Maximum normal workers", userData="maximum")
+        self.mode.addItem("Maximum including extra workers", userData="maximum_extra")
+        self.mode.setAccessibleName("Automatic production capacity")
+        self.mode.setToolTip("Capacity is determined from each city's actual resource production.")
+        self.available_only = CheckBox("Use only free citizens")
+        self.available_only.setToolTip("Leave workers in other resource production unchanged.")
         self.fallback = CheckBox("Allow reviewed full donor release")
         self.fallback.setToolTip("Only if available citizens or target capacity are unknown; restore unused donor workers.")
         self.fallback.setChecked(False)
+        self.fallback.hide()
         self.available_only.toggled.connect(self._available_policy_changed)
-        self.mode.currentIndexChanged.connect(self._update_controls)
-        self.available_only.toggled.connect(self._update_controls)
-        for widget in (self.mode, self.amount, self.overcharge, self.available_only, self.fallback):
+        self.mode.currentIndexChanged.connect(self._discard_review)
+        self.available_only.toggled.connect(self._discard_review)
+        for widget in (self.mode, self.available_only):
             policy.addWidget(widget)
         layout.addLayout(policy)
-        self.targets = _table(["Include", "Account", "City", "Exact override (optional)"])
+        self.policy_note = CaptionLabel("Use free citizens first, then move workers from other production if needed. "
+                                        "Unused donor workers are restored after a reviewed fallback.")
+        self.policy_note.setWordWrap(True)
+        layout.addWidget(self.policy_note)
+        self.targets = _table(["Include", "Account", "City"])
         self.targets.setAccessibleName("Cities for reviewed allocation")
-        self.targets.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked | QAbstractItemView.EditTrigger.EditKeyPressed)
+        target_header = self.targets.horizontalHeader()
+        target_header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        target_header.setSectionResizeMode(1, QHeaderView.Stretch)
+        target_header.setSectionResizeMode(2, QHeaderView.Stretch)
+        self.targets.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.targets.itemChanged.connect(self._target_changed)
         layout.addWidget(self.targets, 1)
         controls = QHBoxLayout()
@@ -117,12 +133,45 @@ class ProductionPage(QWidget):
         layout.addLayout(controls)
         self.review_table = _table(["Account", "City", "Target before → after", "Donor before → after", "Release", "Shortfall"])
         self.review_table.setAccessibleName("Reviewed production impact")
+        review_header = self.review_table.horizontalHeader()
+        for column in range(6):
+            review_header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
+        review_header.setSectionResizeMode(2, QHeaderView.Stretch)
+        review_header.setSectionResizeMode(3, QHeaderView.Stretch)
         layout.addWidget(self.review_table, 1)
         self._update_controls()
 
+    def _toggle_inventory(self, checked):
+        self.table.setVisible(checked)
+        self.inventory_button.setText("Hide current workforce" if checked else "Show current workforce")
+
+    def _choose_command_accounts(self):
+        from daedalus.desktop.account_scope import AccountSelectionDialog
+
+        dialog = AccountSelectionDialog(
+            list(self._accounts.values()), self.command_account_ids(), self,
+            title="Accounts for this production command", allow_all=True,
+            explanation="Choose one or more accounts from the working scope. Disabled or unavailable "
+                        "accounts cannot be applied without a valid review.",
+        )
+        if dialog.exec() == dialog.Accepted:
+            self.set_command_accounts(None if dialog.all_mode else dialog.selected_ids())
+
+    def command_account_ids(self):
+        return list(self._accounts) if self._command_account_ids is None else [
+            aid for aid in self._accounts if aid in self._command_account_ids
+        ]
+
+    def set_command_accounts(self, ids):
+        if self._busy or self._loading:
+            return
+        self._command_account_ids = None if ids is None else set(ids) & set(self._accounts)
+        self._excluded.clear()
+        self._discard_review()
+        self._render()
+
     def _resource_changed(self):
         self._excluded.clear()
-        self._overrides.clear()
         if self.resource_combo.currentData() == "all":
             self.mode.setCurrentIndex(0)
             self.fallback.setChecked(False)
@@ -149,17 +198,29 @@ class ProductionPage(QWidget):
         self.both_priority.setEnabled(not self._busy and not self._reviews and not self._loading)
         editing = not self._loading and not self._busy and not self._reviews and (
             resource in {"wood", "wine", "marble", "crystal", "sulfur"} or both and bool(self.both_priority.currentData()))
-        self.mode.setEnabled(editing and not both)
-        self.amount.setEnabled(editing and self.mode.currentData() != "maximum")
-        if self.mode.currentData() == "percentage":
-            self.amount.setMaximum(100)
-        else:
-            self.amount.setMaximum(2_000_000)
-        self.overcharge.setEnabled(editing)
+        self.mode.setVisible(resource not in {"academy", "temple"})
+        self.available_only.setVisible(resource not in {"academy", "temple"})
+        self.policy_note.setVisible(resource not in {"academy", "temple"})
+        self.mode.setEnabled(editing)
         self.available_only.setEnabled(editing)
         self.fallback.setEnabled(editing and not both and not self.available_only.isChecked())
+        self.scope_button.setEnabled(not self._busy and not self._loading and bool(self._accounts))
+        count = len(self.command_account_ids())
+        self.scope_button.setText(f"All accounts ({count})" if self._command_account_ids is None else f"Selected accounts ({count})")
+        self.policy_note.setText(
+            "Use free citizens only; other resource production stays unchanged."
+            if self.available_only.isChecked() else
+            "Use free citizens first, then move workers from other production if needed. "
+            "Unused donor workers are restored after a reviewed fallback."
+        )
         self.targets.setVisible(resource in {"wood", "wine", "marble", "crystal", "sulfur"} or both and bool(self.both_priority.currentData()))
         self.targets.setEnabled(editing)
+        self.targets.setVisible(not self._reviews and (
+            resource in {"wood", "wine", "marble", "crystal", "sulfur"}
+            or both and bool(self.both_priority.currentData())))
+        self.preview_button.setVisible(not self._reviews and resource not in {"academy", "temple"})
+        self.confirm_button.setVisible(bool(self._reviews))
+        self.cancel_button.setVisible(bool(self._reviews))
         self.preview_button.setEnabled(editing and bool(self._target_keys))
         self.confirm_button.setEnabled(not self._busy and bool(self._reviews))
         self.cancel_button.setEnabled(not self._busy and bool(self._reviews))
@@ -177,13 +238,13 @@ class ProductionPage(QWidget):
                 self._excluded.discard(key)
             else:
                 self._excluded.add(key)
-        elif item.column() == 3:
-            self._overrides[key] = item.text().strip()
 
     def _render_targets(self, names):
         resource = self.resource_combo.currentData()
+        chosen = set(self.command_account_ids())
         self._target_keys = [key for key, result in self._results.items()
-                             if resource in ("all", "wood") or resource == result["luxury"]]
+                             if key[0] in chosen and
+                             (resource in ("all", "wood") or resource == result["luxury"])]
         self.targets.blockSignals(True)
         try:
             self.targets.setRowCount(len(self._target_keys))
@@ -193,11 +254,9 @@ class ProductionPage(QWidget):
                 selected.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable | Qt.ItemIsSelectable)
                 selected.setCheckState(Qt.Unchecked if key in self._excluded else Qt.Checked)
                 self.targets.setItem(i, 0, selected)
-                for column, value in ((1, names[aid]), (2, self._cities[key]),
-                                      (3, self._overrides.get(key, ""))):
+                for column, value in ((1, names[aid]), (2, self._cities[key])):
                     item = QTableWidgetItem(value)
-                    if column != 3 or resource == "all":
-                        item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+                    item.setFlags(item.flags() & ~Qt.ItemIsEditable)
                     self.targets.setItem(i, column, item)
         finally:
             self.targets.blockSignals(False)
@@ -210,31 +269,33 @@ class ProductionPage(QWidget):
             return
         grouped = {}
         resource = self.resource_combo.currentData()
-        mode = self.mode.currentData()
+        include_extra = self.mode.currentData() == "maximum_extra"
         for key in self._target_keys:
             if key in self._excluded:
                 continue
             aid, cid = key
-            override = "" if resource == "all" else self._overrides.get(key, "")
-            if override and (not override.isascii() or not override.isdecimal() or len(override) > 7):
-                self.status.setText("Enter a valid exact override.")
-                return
-            draft = {"resource": resource, "mode": "exact" if override else mode,
-                     "amount": int(override) if override else None if mode == "maximum" else self.amount.value(),
-                     "overcharge": self.overcharge.isChecked(),
+            draft = {"resource": resource, "mode": "maximum", "amount": None,
+                     "overcharge": include_extra,
                      "available_only": self.available_only.isChecked(),
                      "allow_fallback": self.fallback.isChecked() and not self.available_only.isChecked()}
             if resource == "all":
                 draft.update(resource="wood" if self.both_priority.currentData() == "wood" else self._results[key]["luxury"],
                              mode="maximum", amount=None, allow_fallback=False, fill_both=True)
             grouped.setdefault(aid, []).append({"city_id": cid, "draft": draft})
+        missing = set(self.command_account_ids()) - set(grouped)
+        if missing:
+            names = account_player_names(list(self._accounts.values()))
+            omitted = ", ".join(names.get(aid, aid) for aid in sorted(missing))
+            self.status.setText("No eligible selected cities for: " + omitted +
+                                ". Change account selection or review only eligible accounts.")
+            return
         try:
             if not grouped or len(grouped) > 32:
                 raise ValueError("Choose 1 to 32 accounts")
             for rows in grouped.values():
                 validate_priority_draft(rows[0]["city_id"], rows)
-        except ValueError:
-            self.status.setText("Invalid allocation. Choose at most 16 cities per account, and valid amounts.")
+        except ValueError as exc:
+            self.status.setText(str(exc))
             return
         self._busy = True
         self.status.setText("Preparing fresh account-scoped review…")
@@ -267,10 +328,10 @@ class ProductionPage(QWidget):
         self.status.setText(f"Review {len(rows)} cities in {len(reviews)} accounts. No assignments started.")
         self._update_controls()
 
-    def set_review_unavailable(self):
+    def set_review_unavailable(self, reason=None):
         self._busy = False
         self._discard_review()
-        self.status.setText("Review or dispatch unavailable. Check Activity before retrying.")
+        self.status.setText(reason or "Review or dispatch unavailable. Check Tasks before retrying.")
 
     def _confirm(self):
         if not self.confirm_button.isEnabled():
@@ -381,6 +442,8 @@ class ProductionPage(QWidget):
 
     def set_accounts(self, accounts):
         self._accounts = {row["id"]: dict(row) for row in accounts if isinstance(row.get("id"), str)}
+        if self._command_account_ids is not None:
+            self._command_account_ids &= set(self._accounts)
         self._cities.clear()
         self._results.clear()
         self._unavailable.clear()
@@ -388,7 +451,6 @@ class ProductionPage(QWidget):
         self._history = []
         self._reconciliation = None
         self._excluded.clear()
-        self._overrides.clear()
         self._discard_review()
         self.finish_refresh()
         self._render()
@@ -482,4 +544,6 @@ class ProductionPage(QWidget):
                 rows.append([names[aid], "Unavailable", None, None, None, None, None])
         _populate(self.table, rows)
         self._render_targets(names)
-        self.status.setText(f"{len(self._results)} city observations · Unknown values are not zero.")
+        self.status.setText(f"{len(self._results)} city observations · "
+                            f"{len(self._target_keys)} matching cities in selected accounts. "
+                            "Unknown values are not zero.")

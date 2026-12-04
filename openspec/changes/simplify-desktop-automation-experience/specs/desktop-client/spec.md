@@ -25,11 +25,11 @@ Every applicable command SHALL offer All, Selected and One account scope, inheri
 
 ### Requirement: Resource-first workforce editing
 
-Production and Automations SHALL use a shared resource-first worker editor with named resources, explicit target modes, applicable extra-worker options, and donor impact preview. The default SHALL use available citizens followed by reviewed donor reallocation; available-only SHALL prohibit donor changes.
+Production and Automations SHALL use a shared resource-first worker editor with named resources, two automatic capacity choices (Maximum normal workers and Maximum including extra workers), without requiring numeric worker input, and donor impact preview. The default SHALL use available citizens followed by reviewed donor reallocation; available-only SHALL prohibit donor changes.
 
 #### Scenario: Maximize crystal across accounts
 - **GIVEN** selected cities producing crystal with insufficient free citizens
-- **WHEN** the user selects Maximum and includes extra workers
+- **WHEN** the user selects Maximum including extra workers
 - **THEN** each preview shows target and donor assignments, approved release/restoration and shortfall before dispatch
 
 #### Scenario: Invalid worker value

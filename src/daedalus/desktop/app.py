@@ -734,6 +734,7 @@ class MainWindow(FluentWindow):
         self._authorized_accounts: list[dict[str, object]] = []
         self._working_ids: list[str] | None = None
         self._scope_generation = 0
+        self._warehouse_scope_identity = None
         self._pending_scope_refresh = False
         self._manage_all = False
         self._applying_scope = False
@@ -764,6 +765,7 @@ class MainWindow(FluentWindow):
         # Preserve the public operations_page alias for legacy navigation
         # callers without constructing a disconnected second catalog.
         self.tasks_page = TasksPage(self)
+        self.tasks_page.shared_production_editor = True
         self.operations_page = self.tasks_page.catalog_panel
         self._task_views = (self.tasks_page,)
         self.log_page = LogPage(self)
@@ -924,6 +926,7 @@ class MainWindow(FluentWindow):
         )
         self.military_page.refresh_requested.connect(self._queue_military_reads)
         self.production_page.configure_workers.connect(self._configure_catalog_task)
+        self.tasks_page.production_editor_requested.connect(self._open_production_editor)
         self.production_page.refresh_requested.connect(self._queue_production_reads)
         self.production_page.preview_requested.connect(
             lambda grouped: self._request_production_action("production_preview", {"grouped": grouped}))
@@ -1164,7 +1167,18 @@ class MainWindow(FluentWindow):
         self.switchTo(self.tasks_page)
         self._request_task_refresh(account_id)
 
+    def _open_production_editor(self) -> None:
+        self.production_page.set_command_accounts(
+            list(self.tasks_page._bulk_account_ids) if self.tasks_page._bulk_explicit else None
+        )
+        self.switchTo(self.production_page)
+        if self.client is not None and not self.production_page._loading:
+            self.production_page.refresh()
+
     def _configure_catalog_task(self, name: str) -> None:
+        if name == "modifyProduction":
+            self._open_production_editor()
+            return
         self.tasks_page.select_task(name)
         self.switchTo(self.tasks_page)
         account_id = self.tasks_page.selected_account_id()
@@ -1806,7 +1820,14 @@ class MainWindow(FluentWindow):
             else names[ids[0]] if len(ids) == 1 else f"{len(ids)} accounts selected"
         )
         self._render_scope_accounts()
-        self.warehouses_page.clear_reports()
+        warehouse_identity = (self._active_backend_url, frozenset(
+            (str(row["id"]), str(row.get("world", "")), str(row.get("player", "")))
+            for row in rows
+        ))
+        warehouse_changed = warehouse_identity != self._warehouse_scope_identity
+        if warehouse_changed:
+            self.warehouses_page.clear_reports()
+        self._warehouse_scope_identity = warehouse_identity
         self.military_page.reset_backend_context()
         self.appearance_page.set_admin_accounts(rows)
         self.warehouses_page.set_accounts(rows)
@@ -1814,7 +1835,8 @@ class MainWindow(FluentWindow):
         self.military_page.set_accounts(rows)
         self.production_page.set_accounts(rows)
         self.log_page.set_accounts(rows)
-        self.home_page._warehouse_report_note = "Not loaded"
+        if warehouse_changed:
+            self.home_page._warehouse_report_note = "Not loaded"
         self.home_page._task_report_note = "Not checked"
         self.home_page.set_accounts(rows)
         self.appearance_page.set_report_scope(len(self._authorized_accounts), len(ids))
@@ -2050,7 +2072,7 @@ class MainWindow(FluentWindow):
             self.production_page.finish_refresh()
             return
         allowed = set(self.production_page.eligible_ids())
-        self._pending_production_reads = [(aid, None) for aid in dict.fromkeys(account_ids[:100]) if aid in allowed]
+        self._pending_production_reads = [(aid, None) for aid in dict.fromkeys(account_ids) if aid in allowed]
         self._run_next_production_read()
 
     def _run_next_production_read(self) -> None:
@@ -2073,7 +2095,7 @@ class MainWindow(FluentWindow):
             return
         valid = set(self.military_page.selected_account_ids())
         self._pending_military_reads = [
-            (aid, kind) for aid in dict.fromkeys(account_ids[:100])
+            (aid, kind) for aid in dict.fromkeys(account_ids)
             if aid in valid
         ]
         self._run_next_military_read()
@@ -2385,7 +2407,6 @@ class MainWindow(FluentWindow):
                 not demo and browser_capability.get("enabled") is True
             )
             self.warehouses_page.set_demo(demo)
-            self.warehouses_page.clear_reports()
             self.setWindowTitle("Daedalus for Ikariam — SYNTHETIC DEMO" if demo else "Daedalus for Ikariam")
             # Report selection must never leak across remote backends.
             self._syncing_report_preferences = True
@@ -2952,9 +2973,8 @@ class MainWindow(FluentWindow):
             return
         if action in {"accounts", "assistance_pending"}:
             self.accounts_page.set_connected_ids(None)
-            rows = [dict(row, session_status="unknown")
-                    for row in self.accounts_page._accounts]
-            if rows != self.accounts_page._accounts:
+            rows = [dict(row, session_status="unknown") for row in self._authorized_accounts]
+            if rows != self._authorized_accounts:
                 self._show_accounts(rows)
         if action == "proxy_profiles":
             self.appearance_page.set_proxy_unavailable(getattr(self._worker, "account_id", None))

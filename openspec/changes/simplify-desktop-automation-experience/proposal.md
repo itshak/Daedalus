@@ -5,7 +5,7 @@ The owner could not configure resource workers in the macOS app: the fields were
 ## What Changes
 
 - Audit every desktop screen and operation against the manifest, with a per-command acceptance matrix and evidence; reproduce worker draft failure on the installed and current builds.
-- Unify production worker configuration around a resource-first workflow, retaining priority reallocation, reviewed fallback, available-only and protected recovery.
+- Unify production worker configuration around a resource-first workflow, offering two automatic presets (maximum normal workers or maximum including extra workers), retaining priority reallocation, reviewed fallback, available-only and protected recovery.
 - Redesign Automations around a searchable categorized action list, one task-specific form, one account scope and a single review/start flow. Move management/receipt details to Tasks, retain shortcuts into the same editor.
 - Make All accounts and Selected accounts first-class command targets; allow per-account/city overrides and independent plans, with explicit exclusions and verified results.
 - Preserve validated upstream operations, account ownership, preview tickets, durable queue and uncertainty safeguards. Do not duplicate gameplay calls or alter production in UX tests.

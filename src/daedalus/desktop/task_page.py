@@ -152,6 +152,7 @@ class TasksPage(QWidget):
     construction_supply_preview_requested = Signal(str, int, object, object)
     donation_preview_requested = Signal(str, object, str)
     worker_preview_requested = Signal(str, str, object, str)
+    production_editor_requested = Signal()
     layout_preview_requested = Signal(str, object, str)
     station_preview_requested = Signal(str, object, str)
     training_preview_requested = Signal(str, object, str)
@@ -175,6 +176,7 @@ class TasksPage(QWidget):
         if workflow not in {None, "wine", "construction"}:
             raise ValueError("Unsupported native task workflow")
         self._workflow = workflow
+        self.shared_production_editor = False
         self._template_filter: str | None = None
         self.setObjectName("tasks_page" if workflow is None else f"{workflow}_page")
         self._account_ids: list[str] = []
@@ -286,7 +288,8 @@ class TasksPage(QWidget):
                 button.hide()
 
         account_row = QHBoxLayout()
-        account_row.addWidget(BodyLabel("Account"))
+        self.account_label = BodyLabel("Edit account")
+        account_row.addWidget(self.account_label)
         self.account_combo = ComboBox()
         self.account_combo.setAccessibleName("Player account for automation")
         self.account_combo.currentIndexChanged.connect(self._account_changed)
@@ -373,6 +376,10 @@ class TasksPage(QWidget):
         self.task_description.setWordWrap(True)
         layout.addWidget(self.task_description)
         self.task_description.hide()
+        self.production_editor_button = PrimaryPushButton("Configure resource workers…")
+        self.production_editor_button.clicked.connect(self.production_editor_requested.emit)
+        self.production_editor_button.hide()
+        layout.addWidget(self.production_editor_button)
         self.expert_note = CaptionLabel("")
         self.expert_note.setWordWrap(True)
         self.expert_note.hide()
@@ -380,7 +387,8 @@ class TasksPage(QWidget):
         self.prerequisite_label = CaptionLabel("Select an automation to check readiness.")
         self.prerequisite_label.setWordWrap(True)
         layout.addWidget(self.prerequisite_label)
-        layout.addWidget(SubtitleLabel("Parameters"))
+        self.parameter_heading = SubtitleLabel("Settings")
+        layout.addWidget(self.parameter_heading)
 
         self.parameter_scroll = QScrollArea()
         self.parameter_scroll.setWidgetResizable(True)
@@ -438,6 +446,7 @@ class TasksPage(QWidget):
         )
         self.building_note.setWordWrap(True)
         layout.addWidget(self.building_note)
+        layout.addStretch(1)
         self.building_header.hide()
         self.building_table.hide()
         self.building_note.hide()
@@ -1834,7 +1843,8 @@ class TasksPage(QWidget):
 
         dialog = AccountSelectionDialog(
             self._all_account_metadata, self._bulk_account_ids, self,
-            title="Choose automation accounts",
+            title="Accounts for this command",
+            allow_all=True,
             display_names=self._account_names,
             explanation=(
                 "View task status for any chosen accounts, including disabled accounts. "
@@ -1854,7 +1864,10 @@ class TasksPage(QWidget):
         self.view_selected_button.setEnabled(bool(count))
         self.choose_bulk_button.setEnabled(bool(self._status_account_ids))
         self.overview_choose_button.setEnabled(bool(self._status_account_ids))
-        self.choose_bulk_button.setText(f"Choose accounts ({count})…")
+        all_selected = count == len(self._status_account_ids)
+        self.choose_bulk_button.setText(
+            f"All command accounts ({count})…" if all_selected else f"Selected command accounts ({count})…"
+        )
         self.overview_choose_button.setText(f"Choose accounts ({count})…")
         self.view_selected_button.setText(f"Refresh selected ({count})")
         self.start_selected_button.setText(f"Start for selected ({count})…")
@@ -1867,13 +1880,14 @@ class TasksPage(QWidget):
         if expert_configuration_needed(
                 self._config_fields_by_task.get(self.selected_task_name() or "", [])):
             can_start = False
+        self.start_selected_button.setVisible(self.selected_task_name() in BATCH_TASKS)
         self.start_selected_button.setEnabled(
             self._dispatch_enabled and can_start
             and not self._pending_launch and bool(self._task_names)
         )
         if self.selected_task_name() not in BATCH_TASKS:
             self.bulk_note.setText(
-                "Account-specific plans must be configured separately for each account."
+                "Choose accounts for this command. City-specific plans need independent previews."
             )
         elif count > 32:
             self.bulk_note.setText(
@@ -2338,7 +2352,7 @@ class TasksPage(QWidget):
             f"{_friendly_task(name)}  ·  {_category(name)}. {task_explanation(name)}"
             if name else "No automations match this filter."
         )
-        self.task_description.setVisible(not bool(name))
+        self.task_description.setVisible(True)
         self.task_combo.setToolTip(self.task_description.text())
         self.task_combo.setAccessibleDescription(self.task_description.text())
         self.task_description.setAccessibleName(
@@ -2354,6 +2368,30 @@ class TasksPage(QWidget):
                 "Not yet available in the desktop app: this action needs a dedicated "
                 "game-data editor. Starting is disabled until that editor is supported."
             )
+        shared_production = self.shared_production_editor and name == "modifyProduction"
+        self.production_editor_button.setVisible(shared_production)
+        self.browse_button.setVisible(not self.shared_production_editor)
+        if shared_production:
+            self.account_label.hide()
+            self.account_combo.hide()
+            self.only_account_label.hide()
+            self.refresh_button.hide()
+        else:
+            self.account_label.show()
+            self.account_combo.setVisible(len(self._account_ids) != 1)
+            self.only_account_label.setVisible(len(self._account_ids) == 1)
+            self.refresh_button.show()
+        self.parameter_heading.setVisible(not shared_production and bool(fields))
+        self.configure_footer.setVisible(not shared_production)
+        if shared_production:
+            self.task_description.setText("Set normal or maximum including extra workers automatically for one or more accounts. "
+                                          "The Production editor reviews city capacity and any donor workforce changes.")
+            self.building_note.hide()
+            self.construction_preview_button.hide()
+            self.prerequisite_label.hide()
+            fields = []
+        else:
+            self.prerequisite_label.show()
         for field in fields:
             key = str(field["name"])
             if name == "constructionList" and key not in {"city_id", "city_name"}:
@@ -2590,7 +2628,7 @@ class TasksPage(QWidget):
         )
         self._set_controls()
         account_id = self.selected_account_id()
-        if self._dispatch_enabled and account_id and name:
+        if self._dispatch_enabled and account_id and name and not shared_production:
             self.preflight_requested.emit(account_id, name)
         if (account_id and account_id not in self._cities_by_account
                 and (name == "constructionList"
@@ -2943,6 +2981,7 @@ class TasksPage(QWidget):
         enabled = self._dispatch_enabled and bool(self._account_ids)
         self.start_button.setEnabled(
             enabled and bool(self._task_names)
+            and not (self.shared_production_editor and self.selected_task_name() == "modifyProduction")
             and self._prereq_ready is True and not self._unresolved
             and not self._pending_launch
             and self.selected_task_name() != "webServer"
