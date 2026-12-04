@@ -84,3 +84,11 @@ Each row SHALL be exercised with correct and invalid input, applicable one/selec
 ## Release gate
 
 No row is considered accepted until exact build, environment, steps, actual/expected result, defects, scope and evidence are recorded. A passing pre-existing unit test is not manual acceptance. Do not deploy or mutate production accounts for this proposal. Keep open audit and implementation tasks unchecked.
+
+## Additional per-command smoke evidence
+
+A separate offscreen Qt smoke run instantiated a fresh TasksPage for each native action, loaded the actual AST-derived engine capability schema plus operation manifest (the same assembly as /api/v1/capabilities), supplied a synthetic account and two synthetic cities, and selected each command via select_task. **33 of 33 native editors opened successfully**, including both notification tests. Every A and N row above therefore has an editor-open result of PASS; this does not establish valid input, preview, visual clarity, or end-to-end execution for that row. Existing-view/protected entries were inventoried but not individually exercised.
+
+For all three worker commands, selected a real fixture city and serialized the default fields. The resulting drafts passed validated_worker_draft: academy/temple percentage=100, production percentage=100/project=resource/overcharge=false. Thus the default legacy worker draft is valid on current source; the reported incident remains unresolved rather than attributing it to a guessed malformed field. The installed 0.1.1 vs source 0.2.0 gap is a concrete compatibility investigation point.
+
+Reproduction outline: create QApplication offscreen; build operations from inspect_engine() and operation_workflow(); for each native operation instantiate TasksPage, set_accounts, set_capabilities, set_cities, select_task and dispose. For worker tasks set city picker to first fixture city and project to Forest, call _form_config and validate the draft after removing city_id. No preview/start signals were dispatched to a live client.
