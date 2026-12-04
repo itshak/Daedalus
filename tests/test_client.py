@@ -479,9 +479,11 @@ def test_client_trainable_catalog_wrong_account_rejected():
     ("accounts/alpha/cities/1/worker-plan", 422, "Worker preview rejected"),
 ])
 def test_planner_errors_are_audited(path, status, detail):
-    with mock_client(lambda _: httpx.Response(status, json={"detail": detail})) as client:
-        with pytest.raises(APIConnectionError, match=detail):
-            client._write(path, {})
+    with (
+        mock_client(lambda _: httpx.Response(status, json={"detail": detail})) as client,
+        pytest.raises(APIConnectionError, match=detail),
+    ):
+        client._write(path, {})
 
 
 def test_planner_error_never_discloses_untrusted_detail():

@@ -2048,9 +2048,9 @@ class TasksPage(QWidget):
         if task == "constructionList" and self._construction_prepared:
             buildings = self._construction_prepared.get("buildings", [])
             summary = "; ".join(f"{b['name']} {b['level']} → {b['upgradeTo']}" for b in buildings) + ". " + summary
-        if self._explicit_review_scope() is not None:
-            if any(row["task"] != task for row in self._review_queue.values()):
-                self._clear_review_queue()
+        if (self._explicit_review_scope() is not None
+                and any(row["task"] != task for row in self._review_queue.values())):
+            self._clear_review_queue()
         row = {"account_id": account, "task": task, "preview_id": ticket[0]}
         validated_batch_entries([row])
         self._review_queue[account] = {**row, "summary": summary, "expires": ticket[1]}
