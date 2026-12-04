@@ -1,0 +1,86 @@
+# Desktop UX audit and acceptance matrix
+
+Baseline 34b6d62, tag v0.2.0, on macOS; installed Daedalus 0.1.1 and IkaBot 0.0.0. Source inspection of desktop/app.py, task_page.py, production_page.py, pages.py, operation_manifest.py, reviewed_operations.py, reviewed_batch.py, client.py and worker-plan route. Manifest contains 49 entries; all currently have live_accepted=false. Manifest coverage is not evidence of usability.
+
+## Test evidence, 2026-12-04
+
+- Fresh isolated Python 3.11 venv with desktop/dev extras; no production credentials or accounts accessed. Offline tests only.
+- Worker/planner/batch tests: 48 passed (test_native_workers.py, test_production_workforce.py, test_reviewed_batch.py). Validates legacy and priority worker plan, donor release/fallback, readback, fencing, and batch safeguards.
+- Dedicated editor and native-operation tests: 77 passed (test_native_task_editors.py, test_native_attack.py, test_native_build.py, test_native_donation.py, test_native_grind.py, test_native_layout.py, test_native_military.py, test_native_station.py, test_native_vacation.py, test_native_notifications.py, test_native_policy_review.py). Synthetic Qt controls and API/engine tests; does not establish full per-command end-to-end or installed-app acceptance.
+- Full desktop suite attempt: fatal segmentation fault at qframelesswindow/mac/__init__.py updateFrameless on first MainWindow test in test_desktop_account_scopes.py with QT_QPA_PLATFORM=offscreen. This is a test-environment blocker, not evidence that the production app crashes. Retest on native Cocoa, and use isolated QWidget tests meanwhile.
+- Exact user's worker rejection not reproduced; known validation paths identified in design.md. Both a legacy percentage editor and resource-first production editor exist. Need build/backend pairing and sanitized error reproduction.
+- All rows below are source-level findings and proposed acceptance criteria, not claims of manual walkthroughs. Evidence from targeted tests above applies to their tested behavior only. Add explicit actual results and screenshots per row during implementation. No live writes performed.
+
+## Per-command audit
+
+Each row SHALL be exercised with correct and invalid input, applicable one/selected/all scopes, differing city IDs, unavailable and disabled account, preview or read, cancel/confirm, simulated execution and receipt as appropriate. Every row is open for full GUI acceptance. A=account batch via independent review, R=read/manage, P=protected boundary, N=notification test (separate consent per destination). The 49 rows match the manifest.
+
+| Operation | Scope | UX and specific acceptance |
+| --- | --- | --- |
+| activateMiracle | A | Show owned temples, real wonder, cooldown and eligible cities; select ready wonders, preview faith/cooldown and repeat rule; missing temple skipped explicitly. |
+| activateShrine | A | Show actual shrine gods, favor, costs and cooldown, one-time versus repeat; hide count in indefinite mode; no shrine gets clear reason. |
+| alertAttacks | A | One enable policy with configured notification destination health; explain ongoing monitoring and test message separately. |
+| alertLowWine | A | Show hours threshold, current estimated remaining time, optional automatic transfer with amount/source; disable transfer fields unless enabled, preview actual effects. |
+| attackBarbarians | A | Choose origin, actual village level and troops/ships, editable wave table and losses/limits; show verified account-specific targets and separate confirmation. |
+| autoBarbarians | A | Choose grind goal, available military and caps; show prerequisites and recurring stop condition; no assumed fleet. |
+| autoPirate | A | Select real missions and simple day/night schedule with local/server time labels; hide inactive fields; show capture/stop policy and next run. |
+| buyResources | A | Show current offers, amount, price cap, gold, ship and storage constraints; each account has its own quote and explicit review. |
+| checkForUpdate | P | Show actual installed and available versions in Settings; backend/client compatibility; do not pretend to update game worker. |
+| consolidateResources | A | Select destination per account and all other or selected source cities; matrix of resources and reserves; preview routes, capacity and exclusions. |
+| constructBuilding | A | Verified empty slots and available building choices, costs and requirements; map by available slot per city, not copied IDs. |
+| constructionList | A | Select cities/buildings, target levels, reorder queue, show prerequisites/time/resources and optional suppliers; preview per city and queued conflicts. |
+| decaptchaConf | P | Clearly explain protected CAPTCHA settings and supported human recovery; never promise automatic bypass. |
+| developer | P | Separate advanced diagnostics; no raw terminal, credentials or arbitrary execution from normal automation. |
+| distributeResources | A | Choose named resource and distribution goal, eligible cities and reserves; show per-city before/after and explain invalid producer policy for wood. |
+| donate | A | Select island project, donation amount, actual available wood and remaining goal; prevent duplicate donation to same project without explicit intent. |
+| donationBot | A | Set recurring donation rules, limits and city/project mappings; show schedule, cost and stop conditions. |
+| dumpWorld | A | Choose bounded report area or whole-world mode; show progress, report output and world identity; avoid duplicate redundant scans where safe. |
+| fillCityWarehouse | A | Choose destination, resource(s), source cities, ship type, reserve and fill target; show free storage, incoming cargo, planned quantity, queued fleet wait. |
+| getStatus | R | Combined overview with account freshness and partial/unavailable results; no side effects. |
+| importExportCookie | P | Protected session recovery/import only; explicit account identity, no secret display/export or batch credentials. |
+| killTasks | R | Select actual running/queued jobs across accounts; distinguish cancel versus stop, show pending/confirmed status and prevent accidental all-stop. |
+| loadCustomModule | P | Explain unsupported/protected code loading; no arbitrary module execution in normal GUI. |
+| loginDaily | A | Show eligibility, actual daily reward options and intended collection, one-time versus recurring semantics; no duplicate claims. |
+| logs | R | Account filter incl. all selected, severity/search, timestamps, redacted diagnostics; preserve last logs when refresh fails. |
+| modifyAcademyWorkers | A | Dedicated scientists form, current/maximum/free citizens, percentage or maximum, explicit no-academy reason; independent city previews. |
+| modifyProduction | A | One resource-first editor shared with Production; target mode/extra workers/available-only with donor impact, field-level errors and exact draft regression. |
+| modifyTempleWorkers | A | Dedicated priests form, temple level, current/maximum/free citizens and eligibility; no irrelevant resource fields. |
+| proxyConf | P | Verified per-account profile/status and protected editing; no secrets; explain why changing a busy worker is blocked. |
+| reorganizeCityBuildings | A | Visual actual and desired layouts, verified template mapping, differences and unsupported slots; review before changes. |
+| research | A | Choose research/experiment, available academies and actual crystal/cooldowns; fixed experiments require one academy as applicable; show cost. |
+| resourceTransportManager | A | Plain consolidate/distribute strategy, source/destination and recurring schedule/retention; only show relevant fields; map each account's cities. |
+| searchForIslandSpaces | A | Actual island/map area, resource filters and alert schedule; verify coordinate origin and output. |
+| sellResources | A | Current quote or explicit price, quantity, reserve and trading capacity; preview proceeds and costs independently. |
+| sendResources | A | Actual origins and verified destination (including external lookup), amounts, fleet, travel and storage; clear shipping receipt and no cross-account ID copying. |
+| shipMovements | R | Combined shipments table grouped by account with destination, cargo, ETA and freshness; read only. |
+| show_proxy | R | Read-only redacted profile/status and account labels; no secret fields. |
+| stationArmy | A | Verified origin and destination, troop/fleet quantity and transport, per-city availability; show all origins only when reviewed. |
+| tavernManager | A | Live tavern levels, current serving, wine stock and consumption, target hours and reserves; separate one-time/recurring, preview actual serving per city. |
+| testDiscordBot | N | Choose verified configured destination per account; explicit test-message scope, prevent repeated duplicate notifications; display delivery success/failure. |
+| testTelegramBot | N | Same destination-scoped test policy; no token/chat identifiers exposed. |
+| trainArmy | A | Ground/naval unit table with actual unlocks, quantity and cost, per-city recruitment rules and maximum; show queue/shortfall. |
+| update | P | Explicit app/backend update boundary in Settings, versions and release channel, no arbitrary engine update via automation. |
+| updateDiscordData | P | Protected per-account notification configuration, masked values and explicit test; never copy secrets to other accounts implicitly. |
+| updateTelegramData | P | Same protected notification configuration and per-destination verification. |
+| UpgradeUnits | A | Actual workshop units, available upgrades, cost and current level; show unavailable units and per-account plan. |
+| vacationMode | A | Clearly high-impact account-wide mode, duration and pending jobs/recovery consequences; stronger explicit confirmation and never default all silently. |
+| viewArmy | R | Combined city military inventory for all/selected, separate land and navy, read-only freshness. |
+| webServer | P | Explain deployment/admin boundary; do not expose raw game server or insecure engine port. |
+
+## Screen-level audit
+
+| Screen | Required improvement and acceptance |
+| --- | --- |
+| Overview | One global scope, clear account health and shortcuts into same editors. No stale checkmarks for lost sessions; show unknown vs unavailable. |
+| Accounts | Distinguish saved login, verified session, attached worker and recovery status; actionable connect/reconnect, progress/error and multi-select for applicable actions. No secrets in reports. |
+| Warehouses | Combined all/selected reports and familiar exact legacy island export; preserve table on unrelated health refresh; label partial/missing snapshots. |
+| Production | Separate inventory and worker configuration; collapse advanced overrides, hide unused fields, resource-first editor and per-city review. |
+| Military | Account-scoped inventory and movements, direct links into relevant training/station workflow; stale/empty distinct. |
+| Automations | Single action list, one target selector, guided editor with inline validation and review; no competing bulk selector or manual review queue requirement. |
+| Tasks | One durable task management workspace; batch grouping, child receipts, queued/running/uncertain distinction, stop/cancel and reconciliation. |
+| Connection | Show client/backend compatibility, saved token presence without value, explicit success/failure, nonblocking. |
+| Settings/appearance | Consistent accessible sections, protected admin boundaries, native dark/light, keyboard and small window. |
+
+## Release gate
+
+No row is considered accepted until exact build, environment, steps, actual/expected result, defects, scope and evidence are recorded. A passing pre-existing unit test is not manual acceptance. Do not deploy or mutate production accounts for this proposal. Keep open audit and implementation tasks unchecked.
