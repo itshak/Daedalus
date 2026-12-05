@@ -367,3 +367,39 @@ def test_settings_sections_keep_common_account_and_scope_visible(qt_app):
             assert widget.width() <= page.width()
     finally:
         _dispose(page, qt_app)
+
+
+def test_warehouse_report_survives_same_backend_health_refresh(qt_app, monkeypatch):
+    import daedalus.desktop.app as module
+    from daedalus.gui_preferences import GuiPreferences
+
+    monkeypatch.setattr(module, "load_gui_preferences", lambda: GuiPreferences())
+    monkeypatch.setattr(module, "save_gui_preferences", lambda _: None)
+    window = MainWindow()
+    try:
+        window._active_backend_url = "https://synthetic.example"
+        rows = [{"id": "alpha", "world": "s1-en", "player": "A", "enabled": True},
+                {"id": "beta", "world": "s1-en", "player": "B", "enabled": True}]
+        window._show_accounts(rows)
+        window._on_completed("warehouses_all", [
+            {"account_id": aid, "cities": [{"city_name": aid, "island": "12:34",
+                "resources": {"unsecured": {"wood": 250000}}}]} for aid in ("alpha", "beta")
+        ])
+        page = window.warehouses_page
+        original = list(page._source_rows)
+        note = window.home_page._warehouse_report_note
+        assert page.table.rowCount() == 2
+        window._on_completed("accounts", [dict(row, session_status="needs_assistance")
+                                         for row in reversed(rows)])
+        window._on_completed("connected_accounts", [])
+        assert page.table.rowCount() == 2
+        assert page._source_rows == original
+        assert window.home_page._warehouse_report_note == note
+        assert page.export_button.isEnabled()
+        # A different backend, even with identical IDs, must never inherit data.
+        window._active_backend_url = "https://different.example"
+        window._show_accounts(rows)
+        assert page.table.rowCount() == 0
+        assert not page.export_button.isEnabled()
+    finally:
+        _dispose(window, qt_app)

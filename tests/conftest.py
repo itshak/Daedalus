@@ -11,7 +11,16 @@ if sys.platform == "darwin":
 
 
 @pytest.fixture(scope="session", autouse=True)
-def _native_application_lifetime():
+def _isolated_config(tmp_path_factory):
+    # Default-path reads and writes must never access the developer's actual
+    # connection or account configuration, even when a module imports late.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("synthetic-config")))
+        yield
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _native_application_lifetime(_isolated_config):
     # Backend-only runs must not import optional desktop dependencies.
     # Collection has already imported QtWidgets for selected GUI tests.
     widgets = sys.modules.get("PySide6.QtWidgets")

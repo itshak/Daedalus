@@ -15,10 +15,10 @@ from unittest.mock import patch
 from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QToolTip
-from qfluentwidgets import Theme, setTheme
+from qfluentwidgets import Theme
 
 from daedalus.desktop import app as desktop_app
-from daedalus.desktop.theme import apply_app_palette
+from daedalus.desktop.theme import change_app_theme
 from daedalus.engine_registry import inspect_engine
 from daedalus.gui_preferences import GuiPreferences
 from daedalus.operation_manifest import operation_workflow
@@ -67,7 +67,7 @@ def synthetic_operations():
 
 def capture(output_dir: Path) -> list[Path]:
     output_dir.mkdir(parents=True, exist_ok=True)
-    app = QApplication.instance() or QApplication([])
+    app = QApplication.instance() or QApplication(["capture-native-ui", "-style", "Fusion"])
 
     # The screenshot command cannot look up a saved backend or other private
     # connection data. It never constructs DaedalusClient or starts an IPC task.
@@ -78,8 +78,7 @@ def capture(output_dir: Path) -> list[Path]:
         patch("daedalus.desktop.ssh_tunnel.load_ssh_destination", return_value=None),
         patch.object(desktop_app.MainWindow, "_request", lambda *args, **kwargs: None),
     ):
-        setTheme(Theme.LIGHT)
-        apply_app_palette()
+        change_app_theme(Theme.LIGHT)
         window = desktop_app.MainWindow()
         window.setWindowTitle("Daedalus — SYNTHETIC UI FIXTURES")
         window._show_accounts(SYNTHETIC_ACCOUNTS)
@@ -158,8 +157,7 @@ def capture(output_dir: Path) -> list[Path]:
         app.processEvents()
         try:
             for theme, name in ((Theme.LIGHT, "light"), (Theme.DARK, "dark")):
-                setTheme(theme)
-                apply_app_palette()
+                change_app_theme(theme)
                 app.processEvents()
                 for width, height in ((900, 650), (1200, 800)):
                     window.resize(width, height)

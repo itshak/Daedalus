@@ -145,14 +145,21 @@ def test_scope_change_during_confirmation_cannot_launch(page, monkeypatch):
     assert not starts
 
 
-def test_production_worker_reports_all_accounts_after_preview_error():
+@pytest.mark.parametrize("status,detail,expected", [
+    (503, "synthetic untrusted content", "HTTP 503"),
+    (503, "Protected production journal unavailable", "HTTP 503 — Protected production journal unavailable"),
+    (503, "Worker preview unavailable", "HTTP 503 — Worker preview unavailable"),
+    (422, "Worker preview rejected", "HTTP 422 — Worker preview rejected"),
+    (500, "Worker preview unavailable", "HTTP 500"),
+])
+def test_production_worker_reports_all_accounts_after_preview_error(status, detail, expected):
     from daedalus.client import APIConnectionError
     from daedalus.desktop.app import APIWorker
 
     class Backend:
         def worker_preview(self, aid, city, task, draft):
             if aid == "alpha":
-                raise APIConnectionError("synthetic", 503)
+                raise APIConnectionError(detail, status)
             return {"account_id": aid, "plans": [], "expires_in": 120}
 
     worker = APIWorker(Backend(), "production_preview", task_payload={
@@ -161,5 +168,5 @@ def test_production_worker_reports_all_accounts_after_preview_error():
     results = []
     worker.completed.connect(lambda action, result: results.extend(result))
     worker.run()
-    assert results[0] == {"account_id": "alpha", "error": "HTTP 503"}
+    assert results[0] == {"account_id": "alpha", "error": expected}
     assert results[1]["account_id"] == "beta"

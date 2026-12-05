@@ -92,3 +92,11 @@ def test_closed_window_never_reconnects_from_queued_startup(qt_app, monkeypatch)
     window = MainWindow()
     _dispose(window, qt_app)
     assert not calls
+
+
+def test_runtime_palette_does_not_replace_existing_style(qt_app):
+    from daedalus.desktop.theme import apply_app_palette
+
+    style = qt_app.style()
+    apply_app_palette()
+    assert qt_app.style() is style

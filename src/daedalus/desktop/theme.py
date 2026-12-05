@@ -11,8 +11,8 @@ def apply_app_palette() -> None:
     app = QApplication.instance()
     if app is None:
         return
-    if app.style().objectName() != "fusion":
-        app.setStyle("Fusion")
+    # The application selects Fusion at startup, before widgets exist.
+    # Never replace a live Qt style (and its stylesheet proxies) here.
 
     dark = isDarkTheme()
     window = QColor(28, 28, 30) if dark else QColor(245, 245, 247)

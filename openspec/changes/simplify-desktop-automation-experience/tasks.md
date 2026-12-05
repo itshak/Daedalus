@@ -1,6 +1,6 @@
 ## 1. Audit and reproduce
 - [ ] Inventory every manifest entry and every desktop navigation view; reconcile audit.md with actual capability schema.
-- [ ] Run all existing native/editor/controller tests in a clean offline environment; record results and failures.
+- [x] Run all existing native/editor/controller tests in a clean offline environment; record results and failures.
 - [ ] Exercise each action individually using Qt controls and synthetic backend, including preview/read, valid and invalid inputs and simulated mutation/receipt; record evidence for every audit row.
 - [ ] Reproduce Invalid worker draft on installed 0.1.1 and current 0.2.0 (or identify actual running build/backend); record sanitized exact draft field types and failing validation stage.
 - [ ] Capture synthetic macOS before/after screenshots at 900x650 and wide; review keyboard and dark/light.
@@ -22,7 +22,7 @@
 - [ ] Reuse existing preview endpoints and reviewed batch dispatch; add bounded orchestration and exact effective scope.
 - [ ] Preserve expiration, idempotency, account isolation, queue lanes, recovery and uncertainty fences; show individual receipts and parent summary.
 - [ ] Test blocked account, explicit exclusions, expired tickets, network loss, stale responses, duplicate click, queue and reconnect.
-- [ ] Ensure warehouse table survives unrelated refresh, preserve export format, and verify read-only multi-account reports.
+- [x] Ensure warehouse table survives unrelated refresh, preserve export format, and verify read-only multi-account reports (synthetic native regression; live acceptance remains separate).
 - [x] Reject incomplete production account/city review and recheck approval after modal confirmation; report individual account failures.
 ## 6. Acceptance
 - [ ] Full synthetic GUI/API acceptance matrix with zero unexplained gaps; run pytest, ruff and strict OpenSpec validation.

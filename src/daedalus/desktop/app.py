@@ -420,6 +420,16 @@ class APIWorker(QThread):
                     except APIConnectionError as exc:
                         status = exc.status_code
                         reason = f"HTTP {status}" if type(status) is int and 400 <= status <= 599 else "Preview unavailable"
+                        # The HTTP client only exposes audited route-specific
+                        # messages. Recheck the allowlist before presenting a
+                        # reason from any alternate client or transport.
+                        safe_reasons = {
+                            422: {"Invalid worker draft", "Worker preview rejected"},
+                            503: {"Real worker planner unavailable", "Worker preview unavailable",
+                                  "Protected production journal unavailable"},
+                        }
+                        if str(exc) in safe_reasons.get(status, set()):
+                            reason += f" — {exc}"
                         result.append({"account_id": aid, "error": reason})
                     except ValueError:
                         result.append({"account_id": aid, "error": "Invalid production draft"})
