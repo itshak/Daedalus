@@ -111,3 +111,10 @@ automatic remapping for all operations is not implemented. Worker and
 construction preview errors are allowlisted by route and status to preserve
 diagnostic messages without exposing arbitrary backend content.
 The native client/task-page/preset regression run passed 69 tests.
+
+### macOS native theme and window lifecycle regression (2026-12-05)
+
+- Reproduced the supplied native stylesheet crash in a clean Cocoa process on Apple Silicon with matching PySide6/Qt 6.8.3 and Fluent 1.11.3. Isolated theme tests passed before the fix, but combined desktop tests crashed; a single library-version mismatch does not explain the failure.
+- Keep one QApplication for the combined test session, establish Fusion before window construction, dispose transient top-level test widgets, and use Fluent lazy theme refresh. Bind queued callbacks to the owning Qt window and prohibit auto-reconnect after close. Test startup defaults to Cocoa on macOS, and local tests suppress saved connection access through cleanup. The isolated test process bypasses macOS's crash-window restoration prompt without changing system settings.
+- Full native suite after lifecycle fixes: 1032 passed, 8 skipped, no failures or crashes (101 seconds). Additional production review and lifecycle regression run: 13 passed. The production review freezes exact account/city scope, reports individual HTTP failures, blocks incomplete or duplicate reviews and rechecks identity/expiry after modal confirmation.
+- Added a combined native regression to desktop CI so future releases cannot rely on isolated theme tests alone. This source validation does not establish compatibility of every Qt version or an installed packaged app. No live game mutation or deployment performed. Full command parity and previously blocked live preview tests remain outstanding.

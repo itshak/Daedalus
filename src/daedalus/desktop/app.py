@@ -20,7 +20,6 @@ from qfluentwidgets import (
     NavigationItemPosition,
     PushButton,
     Theme,
-    setTheme,
 )
 
 from daedalus.account_display import account_player_names
@@ -59,6 +58,7 @@ from daedalus.desktop.ssh_tunnel import (
 )
 from daedalus.desktop.task_page import TasksPage
 from daedalus.desktop.task_presentation import BATCH_TASKS
+from daedalus.desktop.theme import change_app_theme
 from daedalus.gui_preferences import (
     GuiPreferenceError,
     GuiPreferences,
@@ -413,9 +413,16 @@ class APIWorker(QThread):
                 grouped = self.task_payload["grouped"]
                 result = []
                 for aid, priority in grouped.items():
-                    review = self.client.worker_preview(aid, priority[0]["city_id"],
-                                                        "modifyProduction", {"priority": priority})
-                    result.append({**review, "deadline": time.monotonic() + review["expires_in"]})
+                    try:
+                        review = self.client.worker_preview(aid, priority[0]["city_id"],
+                                                            "modifyProduction", {"priority": priority})
+                        result.append({**review, "deadline": time.monotonic() + review["expires_in"]})
+                    except APIConnectionError as exc:
+                        status = exc.status_code
+                        reason = f"HTTP {status}" if type(status) is int and 400 <= status <= 599 else "Preview unavailable"
+                        result.append({"account_id": aid, "error": reason})
+                    except ValueError:
+                        result.append({"account_id": aid, "error": "Invalid production draft"})
             elif self.action == "production_start" and self.task_payload:
                 from daedalus.reviewed_batch import dispatch_reviewed_batch
                 result = dispatch_reviewed_batch(self.client, self.task_payload["entries"])
@@ -1087,7 +1094,7 @@ class MainWindow(FluentWindow):
         # Keychain access is deferred until the native window has rendered.
         # Only previously approved HTTPS endpoints are auto-connected; an old
         # loopback/SSH URL is never silently revived or migrated to a new host.
-        QTimer.singleShot(0, self._auto_reconnect_securely)
+        QTimer.singleShot(0, self, self._auto_reconnect_securely)
 
     def systemTitleBarRect(self, size: QSize) -> QRect:
         """Preserve the original Mac GUI's traffic-light positioning."""
@@ -1135,7 +1142,7 @@ class MainWindow(FluentWindow):
         self._gui_preferences.theme = str(theme)
         self._gui_preferences.only_220k = values.get("only_220k") is True
         self._gui_preferences.group_by_island = values.get("group_by_island") is True
-        setTheme({"auto": Theme.AUTO, "light": Theme.LIGHT, "dark": Theme.DARK}[theme])
+        change_app_theme({"auto": Theme.AUTO, "light": Theme.LIGHT, "dark": Theme.DARK}[theme])
         self.warehouses_page.set_display_preferences(
             only_220k=self._gui_preferences.only_220k,
             group_by_island=self._gui_preferences.group_by_island,
@@ -1270,7 +1277,7 @@ class MainWindow(FluentWindow):
         self._advance_automatic_login()
 
     def _advance_automatic_login(self) -> None:
-        if not self._automatic_login_active or self._worker is not None:
+        if self._closing_requested or not self._automatic_login_active or self._worker is not None:
             return
         if self._automatic_login_cancelled:
             self._automatic_login_queue.clear()
@@ -1580,7 +1587,7 @@ class MainWindow(FluentWindow):
             return
         if self._automatic_login_needs_credentials:
             self._automatic_login_needs_credentials = False
-            QTimer.singleShot(0, self._prompt_automatic_login_credentials)
+            QTimer.singleShot(0, self, self._prompt_automatic_login_credentials)
             return
         if self._retry_rejected_handoff_visibly():
             return
@@ -1588,7 +1595,7 @@ class MainWindow(FluentWindow):
         # arrive in either order. Advance exactly once after BOTH are idle.
         if self._worker is None and self._automatic_login_pending_advance:
             self._automatic_login_pending_advance = False
-            QTimer.singleShot(0, self._advance_automatic_login)
+            QTimer.singleShot(0, self, self._advance_automatic_login)
 
     def _cancel_selenium_handoff(self, challenge: dict[str, object]) -> None:
         if self._automatic_login_cancel_sent:
@@ -1846,7 +1853,7 @@ class MainWindow(FluentWindow):
             view.multi_summary.setText("Refresh task status for the working scope.")
 
     def _auto_reconnect_securely(self) -> None:
-        if self.client is not None or self._worker is not None:
+        if self._closing_requested or self.client is not None or self._worker is not None:
             return
         try:
             saved = saved_connection()
@@ -2465,7 +2472,7 @@ class MainWindow(FluentWindow):
             self._seen_assistance_ids.clear()
             if enabled:
                 self._assistance_poll.start()
-                QTimer.singleShot(0, self._poll_pending_assistance)
+                QTimer.singleShot(0, self, self._poll_pending_assistance)
             else:
                 self._assistance_poll.stop()
             self.accounts_page.set_editable_config(
@@ -2548,14 +2555,14 @@ class MainWindow(FluentWindow):
             self.accounts_page.set_editable_config(payload)
             logger.info("Account metadata changed after explicit confirmation")
             self._notice("Account metadata saved", "Account metadata updated; refreshing views.")
-            QTimer.singleShot(0, lambda: self._request("accounts"))
+            QTimer.singleShot(0, self, lambda: self._request("accounts"))
         elif action == "monitor_attach":
             assert isinstance(payload, dict)
             self._notice(
                 "Session monitoring enabled",
                 "Existing IkaBot session validated; no new login or task was started.",
             )
-            QTimer.singleShot(0, lambda: self._request("accounts"))
+            QTimer.singleShot(0, self, lambda: self._request("accounts"))
         elif action == "assistance_pending":
             assert isinstance(payload, dict)
             rows = payload.get("accounts")
@@ -2711,10 +2718,10 @@ class MainWindow(FluentWindow):
                 if generation != self._scope_generation:
                     return
                 if self._worker is not None:
-                    QTimer.singleShot(50, show_when_idle)
+                    QTimer.singleShot(50, self, show_when_idle)
                     return
                 handler(payload)
-            QTimer.singleShot(0, show_when_idle)
+            QTimer.singleShot(0, self, show_when_idle)
         elif action == "production_reconcile":
             self.production_page.set_reconciled(payload)
         elif action == "production_preview":
@@ -3259,9 +3266,9 @@ class MainWindow(FluentWindow):
         )
         if challenge is not None and self.client is not None:
             if self._automatic_login_active:
-                QTimer.singleShot(0, lambda: self._launch_headless_selenium(challenge))
+                QTimer.singleShot(0, self, lambda: self._launch_headless_selenium(challenge))
             else:
-                QTimer.singleShot(0, lambda: self._open_native_browser_login(challenge))
+                QTimer.singleShot(0, self, lambda: self._open_native_browser_login(challenge))
             return
         followup, self._recovery_followup = self._recovery_followup, None
         if followup is not None and self.client is not None:
@@ -3278,7 +3285,7 @@ class MainWindow(FluentWindow):
         if (self._worker is None and self._selenium_worker is None
                 and self._automatic_login_pending_advance):
             self._automatic_login_pending_advance = False
-            QTimer.singleShot(0, self._advance_automatic_login)
+            QTimer.singleShot(0, self, self._advance_automatic_login)
         if self._worker is None and not self._automatic_login_active:
             self._run_next_military_read()
         if self._worker is None and not self._automatic_login_active and self._pending_production_reads:
@@ -3352,14 +3359,14 @@ class MainWindow(FluentWindow):
                 # the supervisor exits; do not require another Cmd+Q.
                 event.ignore()
                 self._selenium_worker.finished.connect(
-                    lambda: QTimer.singleShot(0, self.close)
+                    lambda: QTimer.singleShot(0, self, self.close)
                 )
                 return
         if self._worker is not None and self._worker.isRunning():
             # API requests may be in flight; never block Qt for 9 seconds.
             # Once the bounded HTTP request finishes, close automatically.
             event.ignore()
-            self._worker.finished.connect(lambda: QTimer.singleShot(0, self.close))
+            self._worker.finished.connect(lambda: QTimer.singleShot(0, self, self.close))
             return
         if self.client is not None:
             self.client.close()

@@ -49,10 +49,12 @@ def test_scope_filters_stale_results_and_safe_export():
 @pytest.mark.parametrize("dark",[False,True])
 @pytest.mark.parametrize("size",[(900,650),(1200,800)])
 def test_native_task_monitor_compact_theme_and_detail(dark, size, tmp_path):
-    from qfluentwidgets import Theme, setTheme
+    from qfluentwidgets import Theme
+
+    from daedalus.desktop.theme import change_app_theme
 
     app=QApplication.instance() or QApplication([])
-    setTheme(Theme.DARK if dark else Theme.LIGHT)
+    change_app_theme(Theme.DARK if dark else Theme.LIGHT)
     monitor=LogicalTaskMonitor()
     try:
         monitor.set_accounts([{"id":"test","player":"Synthetic","world":"s1"}])
@@ -80,4 +82,4 @@ def test_native_task_monitor_compact_theme_and_detail(dark, size, tmp_path):
         assert monitor.width()==size[0]
     finally:
         monitor.close()
-        setTheme(Theme.LIGHT)
+        change_app_theme(Theme.LIGHT)

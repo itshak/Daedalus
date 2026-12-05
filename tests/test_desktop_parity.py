@@ -149,7 +149,7 @@ def test_native_appearance_preferences_and_scoped_selection(qt_app, monkeypatch)
         (prefs.theme, prefs.only_220k, prefs.group_by_island, dict(prefs.excluded_by_backend))
     ))
     # Avoid depending on the host OS theme in this regression.
-    monkeypatch.setattr(module, "setTheme", lambda *_: None)
+    monkeypatch.setattr(module, "change_app_theme", lambda *_: None)
     window = MainWindow()
     try:
         window.appearance_page.theme_combo.setCurrentIndex(2)

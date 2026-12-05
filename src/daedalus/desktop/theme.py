@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication, QScrollArea
-from qfluentwidgets import isDarkTheme, qconfig
+from qfluentwidgets import Theme, isDarkTheme, qconfig, setTheme
 
 
 def apply_app_palette() -> None:
@@ -48,6 +48,12 @@ def apply_app_palette() -> None:
             scroll.viewport().setPalette(palette)
             if scroll.widget() is not None:
                 scroll.widget().setPalette(palette)
+
+
+def change_app_theme(theme: Theme) -> None:
+    """Use Fluent's supported lazy refresh for hidden pages and transient widgets."""
+    setTheme(theme, lazy=True)
+    apply_app_palette()
 
 
 def init_app_theme() -> None:

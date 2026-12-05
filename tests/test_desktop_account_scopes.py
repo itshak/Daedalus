@@ -892,6 +892,9 @@ def test_warehouse_selected_action_is_keyboard_accessible(app):
         selected=[]
         page.load_selected_requested.connect(selected.append)
         page.show()
+        page.raise_()
+        page.activateWindow()
+        QTest.qWaitForWindowActive(page, 1500)
         page.load_selected_button.setFocus(Qt.TabFocusReason)
         app.processEvents()
         assert page.load_selected_button.accessibleName()=="Load warehouses for selected accounts"

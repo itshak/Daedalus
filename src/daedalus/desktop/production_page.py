@@ -39,6 +39,7 @@ class ProductionPage(QWidget):
         self._loading = False
         self._busy = False
         self._reviews = []
+        self._pending_review_scope = None
         self._excluded = set()
         self._command_account_ids = None
         self._target_keys = []
@@ -185,6 +186,7 @@ class ProductionPage(QWidget):
             self.fallback.setChecked(not checked)
 
     def _discard_review(self):
+        self._pending_review_scope = None
         self._reviews = []
         self.review_table.setRowCount(0)
         self._update_controls()
@@ -297,24 +299,41 @@ class ProductionPage(QWidget):
         except ValueError as exc:
             self.status.setText(str(exc))
             return
+        self._pending_review_scope = {aid: {row["city_id"] for row in rows} for aid, rows in grouped.items()}
         self._busy = True
         self.status.setText("Preparing fresh account-scoped review…")
         self._update_controls()
         self.preview_requested.emit(grouped)
 
     def set_reviews(self, reviews):
+        expected, self._pending_review_scope = self._pending_review_scope, None
         self._busy = False
         self._reviews = []
-        rows = []
         names = account_player_names([{k: row.get(k) for k in ("id", "player", "world")}
                                       for row in self._accounts.values()])
+        # Never authorize a subset of the frozen request, even when another
+        # account has a valid ticket. Failed accounts must be explicitly removed.
+        if not expected or not isinstance(reviews, list) or len(reviews) != len(expected):
+            self.set_review_unavailable("Review scope changed or incomplete. Prepare a fresh preview.")
+            return
+        observed = set()
+        failures = []
+        rows = []
         for review in reviews:
-            aid = review["account_id"]
-            if aid not in self.eligible_ids():
-                self.set_review_unavailable()
+            aid = review.get("account_id")
+            if aid in observed or aid not in expected or aid not in self.eligible_ids():
+                self.set_review_unavailable("Review account scope changed. Prepare a fresh preview.")
                 return
-            self._reviews.append(review)
-            for plan in review["plans"]:
+            observed.add(aid)
+            if review.get("error"):
+                failures.append(f'{names[aid]}: {review["error"]}')
+                continue
+            plans = review.get("plans")
+            if (not isinstance(plans, list) or len(plans) != len(expected[aid])
+                    or {plan["city_id"] for plan in plans} != expected[aid]):
+                self.set_review_unavailable("Review city scope changed. Prepare a fresh preview.")
+                return
+            for plan in plans:
                 key = (aid, plan["city_id"])
                 if key not in self._results:
                     self.set_review_unavailable()
@@ -324,6 +343,11 @@ class ProductionPage(QWidget):
                 rows.append([names[aid], self._cities[key],
                              f'{plan["resource"]}: {plan["target_before"]} → {target}',
                              f'{plan["donor_before"]} → {donor}', plan["donor_release"], plan["shortfall"]])
+        if failures:
+            self.set_review_unavailable("No assignments started. Review blocked: " + "; ".join(failures)
+                                        + ". Retry or explicitly change account selection.")
+            return
+        self._reviews = reviews
         _populate(self.review_table, rows)
         self.status.setText(f"Review {len(rows)} cities in {len(reviews)} accounts. No assignments started.")
         self._update_controls()
@@ -340,14 +364,24 @@ class ProductionPage(QWidget):
             self._discard_review()
             self.status.setText("Review expired; prepare a new preview.")
             return
-        count = sum(len(r["plans"]) for r in self._reviews)
-        if QMessageBox.question(self, "Confirm production allocation",
+        reviews = self._reviews
+        count = sum(len(r["plans"]) for r in reviews)
+        self._busy = True
+        self._update_controls()
+        accepted = QMessageBox.question(self, "Confirm production allocation",
                 f"Apply the reviewed allocation to {count} cities in {len(self._reviews)} accounts? "
                 "Other production may be reduced as shown. Check Activity for results.",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
+        if self._reviews is not reviews:
+            return
+        if not accepted or any(r["deadline"] <= time.monotonic() for r in reviews):
+            self._busy = False
+            if accepted:
+                self.set_review_unavailable("Review expired; prepare a new preview.")
+            self._update_controls()
             return
         entries = [{"account_id": r["account_id"], "task": "modifyProduction",
-                    "preview_id": r["preview_id"]} for r in self._reviews]
+                    "preview_id": r["preview_id"]} for r in reviews]
         self._busy = True
         self._update_controls()
         self.start_requested.emit(entries)

@@ -38,6 +38,8 @@ jobs:
           done
           python -m pytest -q tests/test_task_page.py tests/test_native_task_editors.py tests/test_live_auth_gui.py
           python -m pytest -q tests/test_selenium_warehouse_login.py tests/test_selenium_isolated_process.py tests/test_selenium_login_gui.py
+      - name: Verify combined native window lifecycle and production review
+        run: python -m pytest -q tests/test_desktop_account_scopes.py tests/test_desktop_task_monitor.py tests/test_desktop_theme.py tests/test_desktop_worker_presets.py
       - name: Confirm desktop CLI is installed
         run: python -c "from daedalus.desktop import main; assert callable(main)"
       - name: Verify optional synthetic screenshot harness is available

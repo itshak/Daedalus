@@ -100,3 +100,66 @@ def test_missing_selected_account_blocks_preview(page):
     page.set_command_accounts(["alpha"])
     page.preview_button.click()
     assert set(requests[0]) == {"alpha"}
+
+
+def _preview_rows(page):
+    requests = []
+    page.preview_requested.connect(requests.append)
+    page.preview_button.click()
+    return [{"account_id": aid,
+             "plans": [plan_city_production(page._results[aid, row["city_id"]], row["draft"])
+                       for row in rows],
+             "preview_id": aid[0] * 43, "deadline": time.monotonic() + 120}
+            for aid, rows in requests[0].items()]
+
+
+@pytest.mark.parametrize("invalid", ["missing", "duplicate", "wrong_city", "unavailable"])
+def test_incomplete_production_review_never_authorizes_subset(page, invalid):
+    reviews = _preview_rows(page)
+    if invalid == "missing":
+        reviews.pop()
+    elif invalid == "duplicate":
+        reviews[1] = reviews[0]
+    elif invalid == "wrong_city":
+        reviews[1]["plans"][0]["city_id"] = 101
+    else:
+        reviews[1] = {"account_id": "beta", "error": "HTTP 503"}
+    page.set_reviews(reviews)
+    assert not page.confirm_button.isEnabled()
+    assert not page._reviews
+    if invalid == "unavailable":
+        assert "Beta: HTTP 503" in page.status.text()
+
+
+def test_scope_change_during_confirmation_cannot_launch(page, monkeypatch):
+    page.set_reviews(_preview_rows(page))
+    starts = []
+    page.start_requested.connect(starts.append)
+
+    def confirm(*args):
+        page.set_accounts([])
+        return QMessageBox.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", confirm)
+    page.confirm_button.click()
+    assert not starts
+
+
+def test_production_worker_reports_all_accounts_after_preview_error():
+    from daedalus.client import APIConnectionError
+    from daedalus.desktop.app import APIWorker
+
+    class Backend:
+        def worker_preview(self, aid, city, task, draft):
+            if aid == "alpha":
+                raise APIConnectionError("synthetic", 503)
+            return {"account_id": aid, "plans": [], "expires_in": 120}
+
+    worker = APIWorker(Backend(), "production_preview", task_payload={
+        "grouped": {"alpha": [{"city_id": 101}], "beta": [{"city_id": 202}]},
+    })
+    results = []
+    worker.completed.connect(lambda action, result: results.extend(result))
+    worker.run()
+    assert results[0] == {"account_id": "alpha", "error": "HTTP 503"}
+    assert results[1]["account_id"] == "beta"

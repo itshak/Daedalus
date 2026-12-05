@@ -11,7 +11,7 @@ import sys
 def main() -> int:
     try:
         from PySide6.QtWidgets import QApplication
-        from qfluentwidgets import Theme, setTheme
+        from qfluentwidgets import Theme
     except ImportError:
         print('Install desktop dependencies with: pip install "daedalus[desktop]"', file=sys.stderr)
         return 2
@@ -21,9 +21,9 @@ def main() -> int:
 
     configure_desktop_diagnostics()
     from daedalus.desktop.branding import application_icon
-    from daedalus.desktop.theme import init_app_theme
+    from daedalus.desktop.theme import change_app_theme, init_app_theme
 
-    app = QApplication.instance() or QApplication(sys.argv)
+    app = QApplication.instance() or QApplication([*sys.argv, "-style", "Fusion"])
     app.setApplicationName("Daedalus")
     app.setWindowIcon(application_icon())
     from daedalus.gui_preferences import (
@@ -36,7 +36,7 @@ def main() -> int:
         saved = load_gui_preferences()
     except GuiPreferenceError:
         saved = GuiPreferences()
-    setTheme({"auto": Theme.AUTO, "light": Theme.LIGHT, "dark": Theme.DARK}[saved.theme])
+    change_app_theme({"auto": Theme.AUTO, "light": Theme.LIGHT, "dark": Theme.DARK}[saved.theme])
     init_app_theme()
     window = MainWindow()
     # macOS's application-menu Quit may bypass the window close event.
