@@ -140,6 +140,13 @@ The desktop SHALL retain last successful reports during refresh and distinguish 
 - **AND** independent overrides SHALL NOT change the common values for subsequent accounts
 - **AND** city identifiers, cargo observations and tickets SHALL NOT be copied
 
+#### Scenario: Share mission and NPC target preferences
+- **WHEN** the operator reviews a mission policy across accounts
+- **THEN** the common count, schedule and conversion preferences SHALL carry as editable suggestions, with hours identified as game schedule settings
+- **AND** optional shared fortress and active mission selections SHALL match a unique current owned fortress and every selected mission; missing or ambiguous matches SHALL leave targets unselected
+- **AND** shared NPC city names SHALL resolve only to current independently owned cities; troop plans and observations SHALL remain account-specific
+- **AND** no shared preference SHALL grant an approval or bypass any game challenge
+
 #### Scenario: Independent complete command acceptance
 - **WHEN** a supported command is reviewed for multiple accounts
 - **THEN** independent owned targets, overrides, stale and unavailable data, cancellation, launch and receipts SHALL be exercised through actual synthetic controls before release

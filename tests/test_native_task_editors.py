@@ -1984,3 +1984,93 @@ def test_fill_stock_limit_controls_and_approval_invalidation(page):
     target.setText("-1")
     with pytest.raises(ValueError, match="Invalid warehouse stock limit"):
         page._form_config()
+
+@pytest.mark.parametrize("missing", [None, "city", "mission", "ambiguous"])
+def test_shared_piracy_schedule_requires_fresh_exact_fortress_and_missions(page, missing):
+    from daedalus.engine_registry import inspect_engine
+
+    page.set_accounts([{"id": aid, "world": "s301-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta", "gamma")])
+    cap = next(c for c in inspect_engine() if c.name == "autoPirate")
+    page.set_capabilities([cap.to_dict()], True)
+    page.select_account("alpha")
+    page.match_city_names.setChecked(True)
+    row = {"city_id": 101, "city_name": "Port", "fortress_level": 3,
+           "missions": [{"number": 1, "duration_seconds": 180}, {"number": 2, "duration_seconds": 360}]}
+    page.set_pirate_fortresses({"account_id": "alpha", "fortresses": [row]})
+    editor = page._form_inputs["pirateCount"]
+    editor.city.setCurrentIndex(1)
+    editor.count.setValue(5)
+    editor.schedule.setChecked(True)
+    editor.day_start.setValue(8)
+    editor.night_end.setValue(7)
+    editor.day_mission.setCurrentIndex(1)
+    editor.night_mission.setCurrentIndex(2)
+    editor.convert.setChecked(True)
+    editor.convert_amount.setValue(100)
+    common = page._shared_policy_values()
+    assert common["pirateCount"][2] == ("Port", True, (1, 2))
+    page.select_account("beta")
+    page._restore_shared_policy(common)
+    editor = page._form_inputs["pirateCount"]
+    assert editor.count.value() == 5 and editor.schedule.isChecked()
+    assert editor.day_start.value() == 8 and editor.night_end.value() == 7
+    assert "08:00" in editor.schedule_note.text()
+    assert editor.convert.isChecked() and editor.convert_amount.value() == 100
+    with pytest.raises(ValueError, match="real owned pirate fortress"):
+        page._form_config()
+    receiving = {**row, "city_id": 202, "missions": list(reversed(row["missions"]))}
+    if missing == "city":
+        receiving["city_name"] = "Different port"
+    elif missing == "mission":
+        receiving["missions"] = row["missions"][:1]
+    rows = [receiving]
+    if missing == "ambiguous":
+        rows.append({**receiving, "city_id": 203})
+    page.set_pirate_fortresses({"account_id": "gamma", "fortresses": rows})
+    with pytest.raises(ValueError, match="real owned pirate fortress"):
+        page._form_config()
+    page.set_pirate_fortresses({"account_id": "beta", "fortresses": rows})
+    if missing:
+        assert editor.city.currentIndex() == 0
+        assert "missing, ambiguous or ineligible" in editor.note.text()
+        with pytest.raises(ValueError, match="real owned pirate fortress"):
+            page._form_config()
+    else:
+        config = page._form_config()
+        assert config["piracyCities"] == [{"id": 202}]
+        assert config["pirateMissionDayChoice"] == 1 and config["pirateMissionNightChoice"] == 2
+        assert config["pirateCount"] == 5
+        assert not page.confirm_box.isChecked()
+        editor.count.setValue(9)
+        page.select_account("gamma")
+        page._restore_shared_policy(common)
+        assert page._form_inputs["pirateCount"].count.value() == 5
+        assert not page.confirm_box.isChecked()
+
+
+def test_shared_piracy_without_name_matching_never_selects_fortress(page):
+    from daedalus.engine_registry import inspect_engine
+
+    page.set_accounts([{"id": aid, "world": "s301-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == "autoPirate")
+    page.set_capabilities([cap.to_dict()], True)
+    row = {"city_id": 101, "city_name": "Port", "fortress_level": 1,
+           "missions": [{"number": 1, "duration_seconds": 180}]}
+    page.set_pirate_fortresses({"account_id": "alpha", "fortresses": [row]})
+    editor = page._form_inputs["pirateCount"]
+    editor.city.setCurrentIndex(1)
+    editor.main_mission.setCurrentIndex(1)
+    editor.count.setValue(3)
+    page.match_city_names.setChecked(False)
+    common = page._shared_policy_values()
+    assert len(common["pirateCount"]) == 2
+    page.select_account("beta")
+    page._restore_shared_policy(common)
+    page.set_pirate_fortresses({"account_id": "beta", "fortresses": [{**row, "city_id": 202}]})
+    editor = page._form_inputs["pirateCount"]
+    assert editor.count.value() == 3
+    assert editor.city.currentIndex() == 0
+    with pytest.raises(ValueError, match="real owned pirate fortress"):
+        page._form_config()

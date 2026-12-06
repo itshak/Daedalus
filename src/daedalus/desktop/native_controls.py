@@ -2308,6 +2308,10 @@ class PiracyMissionsEditor(QWidget):
         )
         self.note.setWordWrap(True)
         layout.addWidget(self.note)
+        self.schedule_note = QLabel()
+        self.schedule_note.setWordWrap(True)
+        self.schedule_note.setAccessibleName("Mission schedule summary")
+        layout.addWidget(self.schedule_note)
         self._fortresses: list[dict[str, object]] | None = None
         self.city.currentIndexChanged.connect(self._city_changed)
         self.schedule.stateChanged.connect(self._mode_changed)
@@ -2315,7 +2319,7 @@ class PiracyMissionsEditor(QWidget):
         self.convert_all.stateChanged.connect(self._mode_changed)
         for field in (self.count, self.waiting, self.day_start, self.day_end,
                       self.night_start, self.night_end, self.convert_amount):
-            field.valueChanged.connect(self.changed)
+            field.valueChanged.connect(self._mode_changed)
         for mission in (self.main_mission, self.day_mission, self.night_mission):
             mission.currentIndexChanged.connect(self.changed)
         self._mode_changed()
@@ -2329,6 +2333,14 @@ class PiracyMissionsEditor(QWidget):
         converting = self.convert.isChecked()
         self.convert_all.setEnabled(converting)
         self.convert_amount.setEnabled(converting and not self.convert_all.isChecked())
+        if scheduled:
+            self.schedule_note.setText(
+                f"Game hours: day {self.day_start.value():02d}:00–{self.day_end.value():02d}:00; "
+                f"night {self.night_start.value():02d}:00–{self.night_end.value():02d}:00. "
+                "These are game schedule settings, not local time or a completion estimate."
+            )
+        else:
+            self.schedule_note.setText("Use one selected mission for the requested mission count.")
         self.changed.emit()
 
     def _city_changed(self, *_args: object) -> None:
@@ -2370,6 +2382,45 @@ class PiracyMissionsEditor(QWidget):
                 )
             self.city.setCurrentIndex(0)
         self._city_changed()
+
+    def shared_target(self):
+        """Semantic fortress name and active mission choices; never a city ID."""
+        index = self.city.currentIndex()
+        if self._fortresses is None or not 1 <= index <= len(self._fortresses):
+            return None
+        name = self._fortresses[index - 1]["city_name"]
+        if sum(row["city_name"] == name for row in self._fortresses) != 1:
+            return None
+        scheduled = self.schedule.isChecked()
+        pickers = (self.day_mission, self.night_mission) if scheduled else (self.main_mission,)
+        missions = tuple(picker.currentData() for picker in pickers)
+        if any(type(mission) is not int for mission in missions):
+            return None
+        return name, scheduled, missions
+
+    def restore_shared_target(self, intent):
+        # Always clear the previous city and all mission picks before applying
+        # an independently resolved suggestion. Do not choose a lower level
+        # or fall back to a different fortress if any mission is unavailable.
+        self.city.setCurrentIndex(0)
+        self._city_changed()
+        if self._fortresses is None or intent is None:
+            return
+        name, scheduled, missions = intent
+        matches = [(i, row) for i, row in enumerate(self._fortresses, 1) if row["city_name"] == name]
+        if len(matches) == 1 and scheduled == self.schedule.isChecked():
+            index, row = matches[0]
+            supported = [mission["number"] for mission in row["missions"]]
+            if len(missions) == (2 if scheduled else 1) and all(supported.count(m) == 1 for m in missions):
+                self.city.setCurrentIndex(index)
+                pickers = (self.day_mission, self.night_mission) if scheduled else (self.main_mission,)
+                for picker, mission in zip(pickers, missions, strict=True):
+                    picker.setCurrentIndex(picker.findData(mission))
+                self.note.setText("Shared fortress and mission choices match this account. Review or override before preview.")
+                self.changed.emit()
+                return
+        self.note.setText("Shared fortress or mission missing, ambiguous or ineligible. Select the account's actual fortress and every mission manually.")
+        self.changed.emit()
 
     def set_unavailable(self) -> None:
         self._fortresses = None

@@ -2147,3 +2147,38 @@ def test_distribution_preview_displays_verified_balances_and_invalidates_review(
     assert "Sparta: 25" not in page.building_note.text()
     page.set_reward_distribution_preview(result, nonce)
     assert not page.start_button.isEnabled()
+
+@pytest.mark.parametrize("task", ["attackBarbarians", "autoBarbarians"])
+@pytest.mark.parametrize("missing", [False, True])
+def test_shared_npc_targets_resolve_independent_owned_cities_without_troop_plan(page, task, missing):
+    from daedalus.engine_registry import inspect_engine
+
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == task)
+    page.set_capabilities([cap.to_dict()], True)
+    page.set_cities("alpha", [{"id": 101, "name": "Port"}, {"id": 102, "name": "Island"}])
+    page.set_cities("beta", [{"id": 201, "name": "Port"}, {"id": 202, "name": "Other" if missing else "Island"}])
+    page.select_account("alpha")
+    page.match_city_names.setChecked(True)
+    page._form_inputs["city_id"].setCurrentIndex(1)
+    page._form_inputs["target_city_id"].setCurrentIndex(2)
+    if task == "autoBarbarians":
+        page._form_inputs["send_notifications"].setChecked(True)
+    common, names = page._shared_policy_values(), page._capture_city_names()
+    assert names == {"city_id": "Port", "target_city_id": "Island"}
+    assert common == ({"send_notifications": ("check", True)} if task == "autoBarbarians" else {})
+    page.select_account("beta")
+    page._restore_shared_policy(common)
+    page._pending_city_mapping = ("beta", task, names)
+    page._apply_city_name_suggestions()
+    assert page._form_inputs["city_id"].currentIndex() == 1
+    assert page._form_inputs["target_city_id"].currentIndex() == (0 if missing else 2)
+    if task == "attackBarbarians":
+        assert not page._form_inputs["waves"].loaded
+    elif missing:
+        with pytest.raises(ValueError, match="Select an actual city"):
+            page._form_config()
+    else:
+        assert page._form_config() == {"city_id": 201, "target_city_id": 202, "send_notifications": True}
+    assert not page.confirm_box.isChecked()

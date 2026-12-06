@@ -2095,6 +2095,7 @@ class TasksPage(QWidget):
         editor = self._form_inputs.get("pirateCount")
         if isinstance(editor, PiracyMissionsEditor):
             editor.set_fortresses(result["fortresses"])
+            self._restore_pending_compound_target(editor)
 
     def set_pirate_fortresses_unavailable(self, account_id: str) -> None:
         if account_id != self.selected_account_id():
@@ -2487,6 +2488,7 @@ class TasksPage(QWidget):
         "dumpWorld": {"waiting_time", "shallow", "non_empty_islands"},
         "loginDaily": {"favour_tasks", "collect_ambrosia"},
         "stationArmy": {"ground", "all_origins", "both"},
+        "autoBarbarians": {"send_notifications"},
     }
     _SHARED_COMPOUND_FIELDS: ClassVar[dict[str, tuple[type, tuple[str, ...]]]] = {
         "donationBot": (DonationPoliciesEditor, ()),
@@ -2500,6 +2502,9 @@ class TasksPage(QWidget):
         "UpgradeUnits": (WorkshopUpgradesEditor, ()),
         "searchForIslandSpaces": (IslandMonitorEditor, ("all_owned",)),
         "dumpWorld": (MapAreaEditor, ()),
+        "autoPirate": (PiracyMissionsEditor, ("count", "schedule", "day_start", "day_end",
+                                            "night_start", "night_end", "convert", "convert_all",
+                                            "convert_amount", "waiting")),
     }
 
     @staticmethod
@@ -2580,7 +2585,9 @@ class TasksPage(QWidget):
                         self._apply_policy_value(getattr(widget, field), value)
                 if len(snapshot) == 3 and snapshot[2] is not None:
                     self._pending_compound_target = (self.selected_account_id(), task, snapshot[2])
-                    if isinstance(widget, MapAreaEditor) or (isinstance(widget, (DonationPoliciesEditor, WorkshopUpgradesEditor, TrainableUnitsEditor, IslandMonitorEditor)) and widget._cities):
+                    if (isinstance(widget, MapAreaEditor)
+                            or (isinstance(widget, (DonationPoliciesEditor, WorkshopUpgradesEditor, TrainableUnitsEditor, IslandMonitorEditor)) and widget._cities)
+                            or (isinstance(widget, PiracyMissionsEditor) and widget._fortresses is not None)):
                         self._restore_pending_compound_target(widget)
 
     def _restore_pending_compound_target(self, editor):
@@ -2602,6 +2609,8 @@ class TasksPage(QWidget):
         "constructionList": ("city_id",),
         "constructBuilding": ("city_id",),
         "stationArmy": ("city_id", "destination_city_id"),
+        "autoBarbarians": ("city_id", "target_city_id"),
+        "attackBarbarians": ("city_id", "target_city_id"),
         "reorganizeCityBuildings": ("city_id", "template_city_id"),
         "resourceTransportManager": ("origin_city", "destination_cities", "origin_cities", "destination_city"),
     }
