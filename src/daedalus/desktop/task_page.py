@@ -1496,15 +1496,29 @@ class TasksPage(QWidget):
         if any(result.get(key) != draft.get(key) for key in ("city_id", "project", "amount")):
             return
         self._city_review_nonce = None
-        self._city_review_plan = result if result.get("ready") and result.get("preview_id") else None
+        self._city_review_plan = result if (result.get("ready") and result.get("preview_id")
+            and not result.get("upgrading") and result["amount"] <= min(result["stock"], result["remaining"])) else None
         self._city_review_expires = time.monotonic() + int(result.get("expires_in") or 0)
-        self.building_note.setText(
-            f"{result['city_name']} · {result['project_name']} (level {result['level']}). "
-            f"Wood available: {result['stock']:,}; project remaining: {result['remaining']:,}. "
-            f"Donate {result['amount']:,} wood once. "
-            + ("Ready for review." if self._city_review_plan else
-               "Project is upgrading or the amount is unavailable; adjust and preview again.")
-        )
+        stock, remaining, amount = result["stock"], result["remaining"], result["amount"]
+        lines = [
+            f"{result['city_name']} · {result['project_name']} (level {result['level']}).",
+            f"Wood available: {stock:,}; project remaining: {remaining:,}.",
+            f"Donate {amount:,} wood once.",
+        ]
+        if self._city_review_plan:
+            lines.append(f"Projected wood after donation: {stock - amount:,}; "
+                         f"project wood still required: {remaining - amount:,}.")
+            lines.append("Snapshot only; other donations and stock changes can invalidate this review.")
+            lines.append("Ready for review.")
+        else:
+            if result.get("upgrading"):
+                lines.append("The project is currently upgrading.")
+            if amount > stock:
+                lines.append(f"Wood stock shortfall: {amount - stock:,}.")
+            if amount > remaining:
+                lines.append(f"Requested amount exceeds remaining project need by {amount - remaining:,}.")
+            lines.append("Adjust and preview again; no approval available.")
+        self.building_note.setText(" ".join(lines))
         self._invalidate_review()
 
     def set_donation_preview_unavailable(self, nonce: str) -> None:
@@ -2564,6 +2578,10 @@ class TasksPage(QWidget):
                 if isinstance(widget, editor_type):
                     values[key] = ("compound", tuple((field, snapshot) for field in fields
                         if (snapshot := self._policy_value(getattr(widget, field))) is not None))
+                    if task == "sellResources" and isinstance(widget, MarketOffersEditor):
+                        intent = widget.shared_listing_price()
+                        if intent is not None:
+                            values[key] = ("listing_policy", values[key][1], intent)
                     if (self.match_city_names.isChecked() or isinstance(widget, MapAreaEditor)) and hasattr(widget, "shared_target"):
                         values[key] = ("compound", values[key][1], widget.shared_target())
         return values
@@ -2578,12 +2596,14 @@ class TasksPage(QWidget):
                     widget.setText("" if snapshot[1] is None else str(snapshot[1]))
                 else:
                     self._apply_policy_value(widget, snapshot)
-            elif (snapshot[0] == "compound" and compound is not None
+            elif (snapshot[0] in {"compound", "listing_policy"} and compound is not None
                   and isinstance(widget, compound[0])):
                 for field, value in snapshot[1]:
                     if field in compound[1]:
                         self._apply_policy_value(getattr(widget, field), value)
-                if len(snapshot) == 3 and snapshot[2] is not None:
+                if snapshot[0] == "listing_policy" and task == "sellResources" and isinstance(widget, MarketOffersEditor):
+                    widget.restore_listing_price(snapshot[2])
+                elif snapshot[0] == "compound" and len(snapshot) == 3 and snapshot[2] is not None:
                     self._pending_compound_target = (self.selected_account_id(), task, snapshot[2])
                     if (isinstance(widget, MapAreaEditor)
                             or (isinstance(widget, (DonationPoliciesEditor, WorkshopUpgradesEditor, TrainableUnitsEditor, IslandMonitorEditor)) and widget._cities)

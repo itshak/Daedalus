@@ -2074,3 +2074,59 @@ def test_shared_piracy_without_name_matching_never_selects_fortress(page):
     assert editor.city.currentIndex() == 0
     with pytest.raises(ValueError, match="real owned pirate fortress"):
         page._form_config()
+
+@pytest.mark.parametrize("bounds", [(5, 25), (20, 35)])
+def test_shared_listing_price_requires_independent_bounds(page, bounds):
+    from daedalus.engine_registry import inspect_engine
+
+    task = "sellResources"
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta", "gamma")])
+    cap = next(c for c in inspect_engine() if c.name == task)
+    page.set_capabilities([cap.to_dict()], True)
+    page.set_cities("alpha", CITIES)
+    page.select_account("alpha")
+    page.match_city_names.setChecked(True)
+    editor = page._form_inputs["mode"]
+    editor.mode.setCurrentIndex(1)
+    editor.city_picker.setCurrentIndex(1)
+    snapshot = {**MARKET_BASE, "side": "create_offer", "offers": [],
+                "price_min": 5, "price_max": 25, "sell_market_capacity": 2000, "currently_on_sale": 100}
+    page.set_market_quotes({**snapshot, "account_id": "alpha"})
+    editor.price.setValue(17)
+    editor.amount.setValue(300)
+    policy, names = page._shared_policy_values(), page._capture_city_names()
+    assert policy["mode"][0] == "listing_policy"
+    assert policy["mode"][2] == (0, 17)
+    page.select_account("beta")
+    page._restore_shared_policy(policy)
+    page._pending_city_mapping = ("beta", task, names)
+    page.set_cities("beta", [{**row, "id": row["id"]+900} for row in CITIES])
+    editor = page._form_inputs["mode"]
+    assert editor.city_picker.currentData() == 1001
+    assert editor.amount.value() == 300
+    fresh = {**snapshot, "city_id": 1001, "city": {**snapshot["city"], "id": "1001"},
+             "price_min": bounds[0], "price_max": bounds[1]}
+    page.set_market_quotes({**fresh, "account_id": "alpha"})
+    with pytest.raises(ValueError, match="load real market"):
+        page._form_config()
+    page.set_market_quotes({**fresh, "account_id": "beta"})
+    if bounds[0] > 17:
+        assert "outside this account's bounds" in editor.description.text()
+        with pytest.raises(ValueError, match="outside the market"):
+            page._form_config()
+        # A changed observation, even with a lower minimum, cannot turn
+        # an unresolved price sentinel into a valid decision.
+        newer = {**fresh, "price_min": 5}
+        page.set_market_quotes({**newer, "account_id": "beta"})
+        with pytest.raises(ValueError, match="outside the market"):
+            page._form_config()
+        editor.price.setValue(22)
+        assert page._form_config()["price"] == 22
+    else:
+        assert page._form_config()["price"] == 17
+    assert page._form_config()["city"]["id"] == "1001"
+    assert not page.confirm_box.isChecked()
+    page.select_account("gamma")
+    page._restore_shared_policy(policy)
+    assert page._form_inputs["mode"]._shared_listing_price == (0, 17)

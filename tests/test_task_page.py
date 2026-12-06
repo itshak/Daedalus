@@ -2182,3 +2182,145 @@ def test_shared_npc_targets_resolve_independent_owned_cities_without_troop_plan(
     else:
         assert page._form_config() == {"city_id": 201, "target_city_id": 202, "send_notifications": True}
     assert not page.confirm_box.isChecked()
+
+def test_shared_donation_batch_independent_projects_shortfalls_and_receipts(page, monkeypatch):
+    import json
+
+    import httpx
+
+    from daedalus.client import DaedalusClient
+    from daedalus.engine_registry import inspect_engine
+    from daedalus.reviewed_batch import dispatch_reviewed_batch
+
+    page.shared_production_editor = True
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta", "gamma")])
+    cap = next(c for c in inspect_engine() if c.name == "donate")
+    page.set_capabilities([cap.to_dict()], True)
+    for aid, cid in (("alpha", 101), ("beta", 201), ("gamma", 301)):
+        page.set_cities(aid, [{"id": cid, "name": "Port"}])
+    page.match_city_names.setChecked(True)
+    page._form_inputs["city_id"].setCurrentIndex(1)
+    page._form_inputs["project"].setCurrentIndex(1)
+    page._form_inputs["amount"].setValue(100)
+    calls, launched = [], []
+    page.donation_preview_requested.connect(lambda *args: calls.append(args))
+    page.reviewed_batch_requested.connect(launched.append)
+
+    def review(aid, cid, amount, project, *, stock=500, remaining=400, ready=True, upgrading=False):
+        page.set_preflight({"account_id": aid, "task": "donate", "ready": True,
+                            "reason": "none", "unresolved_request": False})
+        page._request_native_preview()
+        account, draft, nonce = calls[-1]
+        assert account == aid and draft == {"city_id": cid, "project": project, "amount": amount}
+        plan = {"account_id": aid, **draft, "city_name": "Port",
+                "project_name": "Luxury" if project == "tradegood" else "Forest",
+                "level": 3, "stock": stock, "remaining": remaining, "ready": ready, "upgrading": upgrading,
+                **({"preview_id": aid[0]*43, "expires_in": 120} if ready else {})}
+        def handler(request):
+            assert request.url.path == f"/api/v1/accounts/{aid}/cities/{cid}/donation-plan"
+            assert json.loads(request.content) == {"project": project, "amount": amount}
+            return httpx.Response(200, json=plan)
+        with DaedalusClient("http://127.0.0.1:8765", "x"*48, transport=httpx.MockTransport(handler)) as client:
+            result = client.donation_preview(aid, cid, project, amount)
+        page.set_donation_preview({**result, "account_id": "foreign"}, nonce)
+        assert not page.queue_review_button.isEnabled()
+        page.set_donation_preview(result, nonce)
+        if not ready:
+            assert not page.start_button.isEnabled()
+            assert not page.queue_review_button.isEnabled()
+            return
+        assert f"Projected wood after donation: {stock-amount:,}" in page.building_note.text()
+        page.confirm_box.setChecked(True)
+        assert page.queue_review_button.isEnabled()
+        page._queue_review()
+
+    review("alpha", 101, 100, "tradegood")
+    assert page.selected_account_id() == "beta"
+    review("beta", 201, 100, "tradegood", stock=80, remaining=70, ready=False)
+    assert "Wood stock shortfall: 20" in page.building_note.text()
+    assert "remaining project need by 30" in page.building_note.text()
+    assert not page.review_queue_start.isEnabled()
+    page._form_inputs["amount"].setValue(50)
+    page._form_inputs["project"].setCurrentIndex(0)
+    review("beta", 201, 50, "resource")
+    assert page.selected_account_id() == "gamma"
+    review("gamma", 301, 100, "tradegood")
+    assert page.review_queue_start.isEnabled()
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.Yes)
+    page._start_reviewed_batch()
+    assert len(launched) == 1 and [r["account_id"] for r in launched[0]] == ["alpha", "beta", "gamma"]
+    sent = []
+    def dispatch(request):
+        body = json.loads(request.content)
+        if request.url.path == "/api/v1/tasks/reviewed-batch-check":
+            assert body == {"entries": launched[0]}
+            return httpx.Response(200, json={"account_ids": ["alpha", "beta", "gamma"], "blocked": []})
+        aid = ["alpha", "beta", "gamma"][len(sent)]
+        assert request.url.path == f"/api/v1/accounts/{aid}/tasks/donation-start"
+        assert body["preview_id"] == aid[0]*43 and body["confirmed"] is True
+        sent.append(body["request_id"])
+        return httpx.Response(200, json={"account_id": aid, "task": "donate",
+                                         "request_id": body["request_id"], "status": "started"})
+    with DaedalusClient("http://127.0.0.1:8765", "x"*48, transport=httpx.MockTransport(dispatch)) as client:
+        page.set_batch_launch_result(dispatch_reviewed_batch(client, launched[0]))
+    assert len(set(sent)) == 3
+    assert all(page.batch_receipt_table.item(i, 1).text() == "Accepted" for i in range(3))
+
+
+def test_shared_station_batch_maps_each_city_and_requires_fresh_capacity(page, monkeypatch):
+    from daedalus.engine_registry import inspect_engine
+
+    task = "stationArmy"
+    page.shared_production_editor = True
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta", "gamma")])
+    cap = next(c for c in inspect_engine() if c.name == task)
+    page.set_capabilities([cap.to_dict()], True)
+    for aid, cid in (("alpha", 100), ("beta", 200), ("gamma", 300)):
+        page.set_cities(aid, [{"id": cid+1, "name": "Port"}, {"id": cid+2, "name": "Home"},
+                              {"id": cid+3, "name": "Other" if aid != "beta" else "Alternate"}])
+    page.match_city_names.setChecked(True)
+    page._form_inputs["city_id"].setCurrentIndex(1)
+    page._form_inputs["destination_city_id"].setCurrentIndex(2)
+    page._form_inputs["all_origins"].setChecked(True)
+    page._form_inputs["both"].setChecked(True)
+    calls, launched = [], []
+    page.station_preview_requested.connect(lambda *args: calls.append(args))
+    page.reviewed_batch_requested.connect(launched.append)
+
+    def review(aid, cid, both, all_origins, *, ready=True):
+        page.set_preflight({"account_id": aid, "task": task, "ready": True, "reason": "none"})
+        page._request_native_preview()
+        account, draft, nonce = calls[-1]
+        assert account == aid
+        expected = {"city_id": cid+1, "destination_city_id": cid+2, "ground": True}
+        if both:
+            expected["both"] = True
+        if all_origins:
+            expected["all_origins"] = True
+        assert draft == expected
+        plan = {"account_id": aid, **draft, "city_name": "Port", "destination_name": "Home",
+                "total": 5, "weight": 10, "capacity": 20 if ready else 1, "ready": ready,
+                **({"preview_id": aid[0]*43, "expires_in": 120} if ready else {})}
+        page.set_station_preview(plan, nonce)
+        if not ready:
+            assert not page.queue_review_button.isEnabled() and not page.start_button.isEnabled()
+            return
+        page.confirm_box.setChecked(True)
+        assert page.queue_review_button.isEnabled()
+        page._queue_review()
+
+    review("alpha", 100, True, True)
+    assert page.selected_account_id() == "beta"
+    review("beta", 200, True, True, ready=False)
+    page._form_inputs["both"].setChecked(False)
+    page._form_inputs["all_origins"].setChecked(False)
+    review("beta", 200, False, False)
+    assert page.selected_account_id() == "gamma"
+    review("gamma", 300, True, True)
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.Yes)
+    assert page.review_queue_start.isEnabled()
+    page._start_reviewed_batch()
+    assert launched == [[{"account_id": aid, "task": task, "preview_id": aid[0]*43}
+                         for aid in ("alpha", "beta", "gamma")]]

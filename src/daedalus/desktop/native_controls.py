@@ -1471,6 +1471,7 @@ class MarketOffersEditor(QWidget):
         self._loaded: tuple[int, int, str] | None = None
         self._snapshot: dict[str, object] | None = None
         self._offers: list[object] = []
+        self._shared_listing_price = None
         self.city_picker.currentIndexChanged.connect(self._refresh_selection)
         self.resource.currentIndexChanged.connect(self._refresh_selection)
         self.mode.currentIndexChanged.connect(self._refresh_selection)
@@ -1514,6 +1515,9 @@ class MarketOffersEditor(QWidget):
             (city_id, resource_type, side)
             if type(city_id) is int and 0 <= resource_type <= 4 else None
         )
+        if self._shared_listing_price is not None and (
+                side != "create_offer" or resource_type != self._shared_listing_price[0]):
+            self._shared_listing_price = None
         self.price.setEnabled(False)
         self.price.hide()
         self.price_label.hide()
@@ -1526,6 +1530,43 @@ class MarketOffersEditor(QWidget):
         if self._selected is not None:
             self.market_requested.emit(*self._selected)
 
+    def shared_listing_price(self):
+        # An operator-entered listing price is policy, never a buyer/seller
+        # quote. Capture it only from a currently verified listing draft.
+        if (self._buying or self._snapshot is None or self._loaded != self._selected
+                or self._loaded is None or self._loaded[2] != "create_offer"):
+            return None
+        price = self.price.value()
+        if self._snapshot["price_min"] <= price <= self._snapshot["price_max"]:
+            return self._loaded[1], price
+        return None
+
+    def restore_listing_price(self, intent):
+        self._shared_listing_price = intent
+        if (intent is not None and self._snapshot is not None and self._loaded == self._selected
+                and self._loaded is not None and self._loaded[2] == "create_offer"
+                and self._loaded[1] == intent[0]):
+            self._apply_listing_price()
+
+    def _apply_listing_price(self):
+        intent, self._shared_listing_price = self._shared_listing_price, None
+        if intent is None or self._loaded is None or self._loaded[1] != intent[0]:
+            return
+        lower, upper = self._snapshot["price_min"], self._snapshot["price_max"]
+        if intent[1] is not None and lower <= intent[1] <= upper:
+            self.price.setValue(intent[1])
+            self.description.setText(self.description.text() + " Shared listing price suggested; verify before preview.")
+        else:
+            # Do not silently clamp a common price to a materially different
+            # value. The extra sentinel is deliberately invalid in to_config.
+            self.price.setRange(lower - 1, upper)
+            self.price.setSpecialValueText("Choose price")
+            self.price.setValue(lower - 1)
+            reason = (f" Shared price {intent[1]:,} is outside this account's bounds."
+                      if intent[1] is not None else " Previous price selection remains unresolved.")
+            self.description.setText(self.description.text() + reason + " Choose a new price explicitly.")
+        self.changed.emit()
+
     def set_quotes(self, snapshot: dict[str, object]) -> None:
         scope = (
             snapshot.get("city_id"), snapshot.get("resource_type"), snapshot.get("side")
@@ -1535,6 +1576,8 @@ class MarketOffersEditor(QWidget):
         offers = snapshot.get("offers")
         if not isinstance(offers, list):
             return
+        if scope[2] == "create_offer" and self._loaded == scope and self._snapshot is not None and self._shared_listing_price is None:
+            self._shared_listing_price = (scope[1], self.price.value() if self._snapshot["price_min"] <= self.price.value() <= self._snapshot["price_max"] else None)
         self._loaded = self._selected
         self._snapshot = snapshot
         self._offers = list(offers)
@@ -1562,6 +1605,7 @@ class MarketOffersEditor(QWidget):
                     self.table.setItem(row, column, item)
         if listing:
             lower, upper = snapshot["price_min"], snapshot["price_max"]
+            self.price.setSpecialValueText("")
             self.price.setRange(lower, upper)
             self.price.setValue(lower)
             self.price.setEnabled(True)
@@ -1571,6 +1615,7 @@ class MarketOffersEditor(QWidget):
                 f"Already offered: {snapshot['currently_on_sale']:,}; "
                 f"market capacity: {snapshot['sell_market_capacity']:,}."
             )
+            self._apply_listing_price()
         else:
             self.description.setText(
                 f"{len(self._offers)} actual offers. Select sellers/buyers and a quantity. "
@@ -1581,6 +1626,9 @@ class MarketOffersEditor(QWidget):
     def set_unavailable(self, city_id: int, resource_type: int, side: str) -> None:
         if self._selected != (city_id, resource_type, side):
             return
+        if side == "create_offer" and self._snapshot is not None and self._loaded == self._selected:
+            price = self.price.value()
+            self._shared_listing_price = (resource_type, price if self._snapshot["price_min"] <= price <= self._snapshot["price_max"] else None)
         self._snapshot = None
         self._loaded = None
         self._offers.clear()

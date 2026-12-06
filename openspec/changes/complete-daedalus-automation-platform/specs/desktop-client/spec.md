@@ -147,6 +147,17 @@ The desktop SHALL retain last successful reports during refresh and distinguish 
 - **AND** shared NPC city names SHALL resolve only to current independently owned cities; troop plans and observations SHALL remain account-specific
 - **AND** no shared preference SHALL grant an approval or bypass any game challenge
 
+#### Scenario: Share a market listing price without sharing a live quote
+- **WHEN** the operator shares an explicitly selected listing price across accounts
+- **THEN** that price SHALL be an editable suggestion only after independent current price bounds have been observed
+- **AND** a price outside those bounds SHALL require explicit replacement; a refreshed observation SHALL NOT silently resolve an invalid selection
+- **AND** buyer/seller quotes, city IDs and approvals SHALL remain independent
+
+#### Scenario: Independent donation and stationing review
+- **WHEN** the operator reviews a donation or stationing policy across accounts
+- **THEN** the common project/quantity or troop-category and origin-scope settings SHALL remain editable while each account's owned city IDs, stock or capacity and approval are independently verified
+- **AND** donation previews SHALL distinguish stock shortfall, remaining project need, and upgrading state, showing projected balances only when ready
+
 #### Scenario: Independent complete command acceptance
 - **WHEN** a supported command is reviewed for multiple accounts
 - **THEN** independent owned targets, overrides, stale and unavailable data, cancellation, launch and receipts SHALL be exercised through actual synthetic controls before release
