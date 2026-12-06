@@ -22,10 +22,10 @@
 - [ ] Reuse existing preview endpoints and reviewed batch dispatch; add bounded orchestration and exact effective scope.
 - [ ] Preserve expiration, idempotency, account isolation, queue lanes, recovery and uncertainty fences; show individual receipts and parent summary.
 - [ ] Test blocked account, explicit exclusions, expired tickets, network loss, stale responses, duplicate click, queue and reconnect.
-- [x] Ensure warehouse table survives unrelated refresh, preserve export format, and verify read-only multi-account reports (synthetic native regression; live acceptance remains separate).
+- [x] Ensure warehouse table survives unrelated refresh, preserve export format, and verify read-only multi-account reports (synthetic native regression plus actual native combined 65-row report preserved through real account refresh; export format covered offline).
 - [x] Reject incomplete production account/city review and recheck approval after modal confirmation; report individual account failures.
 ## 6. Acceptance
 - [ ] Full synthetic GUI/API acceptance matrix with zero unexplained gaps; run pytest, ruff and strict OpenSpec validation.
-- [x] Test packaged macOS app and version compatibility against isolated backend; document reproducible evidence (0.2.0 package at 98024b9; actual executable smoke and DMG verification).
+- [x] Test packaged macOS app and version compatibility against isolated backend; document reproducible evidence (0.2.0 package at 8102828; actual executable smoke, strict code-signature and DMG checksum verification).
 - [ ] Run approved live read-only checks and explicitly authorized controlled mutation tests, or track deferred owner acceptance without claiming pass.
 - [ ] Review with owner before merge/release; archive only after verified implementation and canonical spec reconciliation.
