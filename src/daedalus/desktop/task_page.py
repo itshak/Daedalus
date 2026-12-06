@@ -200,6 +200,9 @@ class TasksPage(QWidget):
         self._reviewed = False
         self._pending_launch = False
         self._review_queue = {}
+        self._shared_batch_policy = None
+        self._shared_city_names = {}
+        self._pending_city_mapping = None
         self._construction_ticket = None
         self._bulk_account_ids: list[str] = []
         self._bulk_explicit = False
@@ -542,6 +545,10 @@ class TasksPage(QWidget):
         batch_row.addWidget(self.start_selected_button)
         footer_layout.addLayout(batch_row)
         footer_layout.addWidget(self.bulk_note)
+        self.match_city_names = CheckBox("Suggest matching destination city names")
+        self.match_city_names.setToolTip("Use unique exact names in each account’s own city inventory; review or override each suggestion. Never copy city IDs.")
+        self.match_city_names.hide()
+        footer_layout.addWidget(self.match_city_names)
         configure_layout.addWidget(self.configure_footer)
         if guided_workspace:
             footer_layout.insertWidget(0, self.construction_preview_button)
@@ -997,6 +1004,7 @@ class TasksPage(QWidget):
                     # Account-scoped read data are never portable between cities/worlds.
                     input_widget.set_cities(self._cities_by_account.get(account_id, []))
                     self._invalidate_review()
+            self._apply_city_name_suggestions()
 
     def _field_is_required(self, key: str) -> bool:
         return any(field["name"] == key and field["required"]
@@ -2020,6 +2028,8 @@ class TasksPage(QWidget):
                 self._config_fields_by_task.get(self.selected_task_name() or "", [])):
             can_start = False
         task = self.selected_task_name()
+        self.match_city_names.setVisible(self.shared_production_editor and task in self._CITY_NAME_FIELDS and count > 1)
+        self.match_city_names.setEnabled(not self._review_queue and not self._pending_launch)
         if self.shared_production_editor:
             self.choose_bulk_button.setVisible(task in BATCH_TASKS | BATCH_REVIEW_TASKS and task != "vacationMode")
             if task in BATCH_TASKS:
@@ -2180,13 +2190,20 @@ class TasksPage(QWidget):
 
     def _clear_review_queue(self):
         self._review_queue.clear()
+        self._shared_batch_policy = None
+        self._shared_city_names = {}
+        self._pending_city_mapping = None
+        self.match_city_names.setChecked(False)
         self._render_review_queue()
 
     def _remove_review(self):
         index = self.review_queue_table.currentRow()
         if 0 <= index < len(self._review_queue):
             self._review_queue.pop(list(self._review_queue)[index])
-            self._render_review_queue()
+            if not self._review_queue:
+                self._clear_review_queue()
+            else:
+                self._render_review_queue()
 
     # Only source-defined, account-independent policy fields are transferable.
     # All live city IDs, offers, slots, coordinates, observed quantities and
@@ -2267,6 +2284,47 @@ class TasksPage(QWidget):
                     if field in compound[1]:
                         self._apply_policy_value(getattr(widget, field), value)
 
+    _CITY_NAME_FIELDS: ClassVar[dict[str, tuple[str, ...]]] = {
+        "fillCityWarehouse": ("destination_city",),
+        "consolidateResources": ("destinationCityId",),
+    }
+
+    def _capture_city_names(self):
+        cities = self._cities_by_account.get(self.selected_account_id(), [])
+        names = {}
+        for key in self._CITY_NAME_FIELDS.get(self.selected_task_name(), ()):
+            widget = self._form_inputs.get(key)
+            if isinstance(widget, ComboBox) and 1 <= widget.currentIndex() <= len(cities):
+                name = cities[widget.currentIndex() - 1]["name"]
+                if sum(city["name"] == name for city in cities) == 1:
+                    names[key] = name
+        return names
+
+    def _apply_city_name_suggestions(self):
+        pending = self._pending_city_mapping
+        if pending is None:
+            return
+        aid, task, names = pending
+        if aid != self.selected_account_id() or task != self.selected_task_name():
+            self._pending_city_mapping = None
+            return
+        if aid not in self._cities_by_account:
+            return
+        self._pending_city_mapping = None
+        cities = self._cities_by_account[aid]
+        matched = 0
+        for key, name in names.items():
+            widget = self._form_inputs.get(key)
+            indices = [i + 1 for i, city in enumerate(cities) if city["name"] == name]
+            if isinstance(widget, ComboBox) and len(indices) == 1:
+                widget.setCurrentIndex(indices[0])
+                matched += 1
+        self._invalidate_review()
+        self.building_note.setText(
+            "Destination suggested from this account’s own inventory. Review or override, then preview."
+            if matched == len(names) else
+            "Destination name missing or ambiguous. Choose this account’s own city before preview.")
+
     def _queue_review(self):
         ticket = self._current_review_ticket()
         account, task = self.selected_account_id(), self.selected_task_name()
@@ -2283,6 +2341,9 @@ class TasksPage(QWidget):
             self._clear_review_queue()
         row = {"account_id": account, "task": task, "preview_id": ticket[0]}
         validated_batch_entries([row])
+        if self._shared_batch_policy is None:
+            self._shared_batch_policy = self._shared_policy_values()
+            self._shared_city_names = self._capture_city_names() if self.match_city_names.isChecked() else {}
         self._review_queue[account] = {**row, "summary": summary, "expires": ticket[1]}
         self._city_review_plan = None
         self._construction_ticket = None
@@ -2295,11 +2356,14 @@ class TasksPage(QWidget):
             remaining = [aid for aid in self._bulk_account_ids
                          if aid not in self._review_queue and aid in self._account_ids]
             if remaining:
-                common = self._shared_policy_values()
+                common = self._shared_batch_policy
                 self.select_account(remaining[0])
                 self._restore_shared_policy(common)
                 self._show_section(0)
-                self.building_note.setText("Next account: shared settings retained where applicable. Choose its own targets and prepare a fresh preview.")
+                self.building_note.setText("Next account: initial shared settings retained. Choose its own targets and prepare a fresh preview.")
+                if self._shared_city_names:
+                    self._pending_city_mapping = (remaining[0], task, dict(self._shared_city_names))
+                    self._apply_city_name_suggestions()
                 return
         self._show_section(3)
 
@@ -2670,6 +2734,7 @@ class TasksPage(QWidget):
         # unlock the new draft merely because its identifiers match again.
         self._selection_generation += 1
         self._approval_revision += 1
+        self._pending_city_mapping = None
         self._city_review_plan = None
         self._city_review_nonce = None
         while self.parameter_layout.rowCount():

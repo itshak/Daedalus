@@ -1358,3 +1358,76 @@ def test_reopened_batch_history_is_read_only_and_keeps_parent_summary(page, tmp_
     page.reset_backend_context()
     assert page.batch_history_picker.count() == 0
     assert page.batch_receipt_table.rowCount() == 0
+
+
+@pytest.mark.parametrize("targets,expected", [
+    ([{"id": 202, "name": "Port"}], 1),
+    ([{"id": 202, "name": "Other"}], 0),
+    ([{"id": 202, "name": "Port"}, {"id": 203, "name": "Port"}], 0),
+])
+def test_explicit_name_suggestion_uses_only_unique_owned_city(page, targets, expected):
+    from daedalus.engine_registry import inspect_engine
+
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == "fillCityWarehouse")
+    page.set_capabilities([cap.to_dict()], True)
+    page.set_cities("alpha", [{"id": 101, "name": "Port"}])
+    page._form_inputs["destination_city"].setCurrentIndex(1)
+    names = page._capture_city_names()
+    assert names == {"destination_city": "Port"}
+    page.select_account("beta")
+    page._pending_city_mapping = ("beta", "fillCityWarehouse", names)
+    page.set_cities("beta", targets)
+    assert page._form_inputs["destination_city"].currentIndex() == expected
+    assert not page.confirm_box.isChecked()
+    assert page._pending_city_mapping is None
+    if expected:
+        page._form_inputs["resource"].setCurrentIndex(0)
+        assert page._form_config()["destination_city"] == 202
+    else:
+        assert "missing or ambiguous" in page.building_note.text()
+
+
+def test_three_account_review_keeps_first_shared_policy_after_override(page):
+    import time
+
+    from daedalus.engine_registry import inspect_engine
+
+    page.shared_production_editor = True
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta", "gamma")])
+    cap = next(c for c in inspect_engine() if c.name == "fillCityWarehouse")
+    page.set_capabilities([cap.to_dict()], True)
+    for aid, cid in (("alpha", 101), ("beta", 202), ("gamma", 303)):
+        page.set_cities(aid, [{"id": cid, "name": "Port"}, {"id": cid + 1, "name": "Alternate"}])
+    page.match_city_names.setChecked(True)
+    page._form_inputs["destination_city"].setCurrentIndex(1)
+    page._form_inputs["resource"].setCurrentIndex(3)
+    page._form_inputs["useFreighters"].setChecked(True)
+
+    def approve(aid):
+        page.set_preflight({"account_id": aid, "task": "fillCityWarehouse", "ready": True,
+                            "reason": "none", "unresolved_request": False})
+        page._city_review_plan = {"preview_id": aid[0] * 43}
+        page._city_review_expires = time.monotonic() + 120
+        page.confirm_box.setChecked(True)
+        assert page.queue_review_button.isEnabled()
+        page._queue_review()
+
+    approve("alpha")
+    assert page.selected_account_id() == "beta"
+    assert page._form_config()["destination_city"] == 202
+    assert page._form_inputs["resource"].currentIndex() == 3
+    assert not page.confirm_box.isChecked()
+    page._form_inputs["destination_city"].setCurrentIndex(2)
+    page._form_inputs["resource"].setCurrentIndex(1)
+    page._form_inputs["useFreighters"].setChecked(False)
+    approve("beta")
+    assert page.selected_account_id() == "gamma"
+    assert page._form_config()["destination_city"] == 303
+    assert page._form_inputs["resource"].currentIndex() == 3
+    assert page._form_inputs["useFreighters"].isChecked()
+    assert not page.confirm_box.isChecked()
+    assert set(page._review_queue) == {"alpha", "beta"}
+    assert not page.review_queue_start.isEnabled()
