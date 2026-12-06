@@ -1281,3 +1281,48 @@ def test_common_warehouse_policy_never_copies_city_selection(page):
     assert page._form_inputs["useFreighters"].isChecked()
     assert page._form_inputs["destination_city"].currentIndex() == 0
     assert not page.confirm_box.isChecked()
+
+
+def test_shared_resource_reserves_carry_without_source_or_destination_ids(page):
+    from daedalus.engine_registry import inspect_engine
+
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == "consolidateResources")
+    page.set_capabilities([cap.to_dict()], True)
+    page.set_cities("alpha", [{"id": 101, "name": "Alpha"}])
+    page.set_cities("beta", [{"id": 202, "name": "Beta"}])
+    page.select_account("alpha")
+    page._form_inputs["limits"].values[0].setValue(12345)
+    page._form_inputs["destinationCityId"].setCurrentIndex(1)
+    common = page._shared_policy_values()
+    assert common["limits"] == ("amounts", (12345, -1, -1, -1, -1))
+    assert "destinationCityId" not in common and "sourceCityIds" not in common
+    page.select_account("beta")
+    page._restore_shared_policy(common)
+    assert page._form_inputs["limits"].to_config() == [12345, -1, -1, -1, -1]
+    assert page._form_inputs["destinationCityId"].currentIndex() == 0
+    assert not page.confirm_box.isChecked()
+
+
+def test_tavern_common_policy_reuses_percentage_without_account_city_selection(page):
+    from daedalus.engine_registry import inspect_engine
+
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == "tavernManager")
+    page.set_capabilities([cap.to_dict()], True)
+    page.select_account("alpha")
+    editor = page._form_inputs["cities_ids"]
+    editor.mode.setCurrentIndex(1)
+    editor.percentage.setValue(63)
+    editor.all_cities.setChecked(False)
+    common = page._shared_policy_values()
+    page.select_account("beta")
+    page._restore_shared_policy(common)
+    next_editor = page._form_inputs["cities_ids"]
+    assert next_editor.mode.currentIndex() == 1
+    assert next_editor.percentage.value() == 63
+    assert not next_editor.all_cities.isChecked()
+    assert next_editor.table.rowCount() == 0
+    assert not page.confirm_box.isChecked()

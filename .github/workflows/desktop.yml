@@ -93,7 +93,7 @@ jobs:
       - name: Generate and validate synthetic captures
         run: |
           python scripts/capture_native_ui.py --output-dir "${RUNNER_TEMP}/daedalus-synthetic-screenshots"
-          python -c 'from pathlib import Path; import os; from PySide6.QtGui import QImage; paths=list((Path(os.environ["RUNNER_TEMP"])/"daedalus-synthetic-screenshots").glob("*.png")); assert len(paths)==146; assert all(not QImage(str(p)).isNull() and QImage(str(p)).width()>=900 and QImage(str(p)).height()>=650 for p in paths)'
+          python -c 'from pathlib import Path; import os; from PySide6.QtGui import QImage; paths=list((Path(os.environ["RUNNER_TEMP"])/"daedalus-synthetic-screenshots").glob("*.png")); assert len(paths)==158; assert all(not QImage(str(p)).isNull() and QImage(str(p)).width()>=900 and QImage(str(p)).height()>=650 for p in paths)'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: synthetic-desktop-screenshots

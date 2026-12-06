@@ -434,3 +434,44 @@ def test_guided_chooser_is_complete_and_responsive(app):
         assert page.configure_footer.isHidden()
     finally:
         page.close()
+
+
+def test_every_catalog_operation_has_an_explicit_execution_boundary(app):
+    from daedalus.engine_registry import inspect_engine
+    from daedalus.operation_manifest import (
+        AUXILIARY_OPERATIONS,
+        coverage_manifest,
+        operation_workflow,
+    )
+
+    rows = [{**item.to_dict(), "workflow": operation_workflow(item.name)} for item in inspect_engine()]
+    manifest = coverage_manifest()["operations"]
+    assert len(manifest) == 49
+    assert set(manifest) == {row["name"] for row in rows} | AUXILIARY_OPERATIONS
+    page = OperationsPage()
+    try:
+        page.set_operations(rows)
+        assert page.table.rowCount() == 47
+        emitted = []
+        page.configure_requested.connect(emitted.append)
+        for index, record in enumerate(rows):
+            name = record["name"]
+            workflow = record["workflow"]
+            page.table.setCurrentCell(index, 0)
+            page._update_configure()
+            label, detail = page._boundary(record)
+            assert page.table.item(index, 4).text() == label
+            assert page.status_label.text() == detail
+            native = workflow["desktop"] == "native" and record["kind"] == "background_task"
+            assert page.configure_button.isEnabled() == native, name
+            count = len(emitted)
+            page._configure_selected()
+            assert len(emitted) == count + int(native), name
+            if name in {"vacationMode", "testTelegramBot", "testDiscordBot"}:
+                assert label == "Native · one account"
+        assert len(emitted) == 33
+        for name in AUXILIARY_OPERATIONS:
+            label, _ = page._boundary({"name": name, "workflow": manifest[name]})
+            assert label in {"Read-only view", "Protected settings"}
+    finally:
+        page.close()

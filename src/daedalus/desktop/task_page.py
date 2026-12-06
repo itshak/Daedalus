@@ -2027,6 +2027,8 @@ class TasksPage(QWidget):
         )
         if self.shared_production_editor and (task not in BATCH_TASKS | BATCH_REVIEW_TASKS or task == "vacationMode"):
             self.bulk_note.setText("This command applies only to the account shown above.")
+        elif self.shared_production_editor and task in BATCH_REVIEW_TASKS and count > 32:
+            self.bulk_note.setText("This command supports at most 32 accounts per reviewed batch. Choose a smaller scope; no account is silently omitted.")
         elif self.shared_production_editor and task in BATCH_REVIEW_TASKS:
             self.bulk_note.setText(f"{len(self._review_queue)} of {count} accounts reviewed. Select each account’s own targets and approve its preview. "
                                    "All selected accounts must be reviewed before launch." if count > 1 else "Review the selected account’s own targets before launch.")
@@ -2179,44 +2181,83 @@ class TasksPage(QWidget):
             self._render_review_queue()
 
     # Only source-defined, account-independent policy fields are transferable.
-    # Never preserve live IDs, offers, slots, coordinates, observed quantities,
-    # or compound editors when moving between accounts.
+    # All live city IDs, offers, slots, coordinates, observed quantities and
+    # selections in inventory tables must be chosen afresh per account.
     _SHARED_POLICY_FIELDS: ClassVar[dict[str, set[str]]] = {
         "fillCityWarehouse": {"resource", "useFreighters"},
-        "consolidateResources": {"shipType", "intervalInHours"},
+        "consolidateResources": {"shipType", "intervalInHours", "limits"},
         "donate": {"project", "amount"},
+        "donationBot": {"donate_method", "waiting_time"},
         "distributeResources": {"resource", "mode", "useFreighters"},
-        "resourceTransportManager": {"mode", "send_mode", "interval_hours", "useFreighters", "notify"},
+        "resourceTransportManager": {"mode", "send_mode", "interval_hours", "useFreighters", "notify", "resource_config"},
         "searchForIslandSpaces": {"time", "fights"},
+        "dumpWorld": {"waiting_time"},
+    }
+    _SHARED_COMPOUND_FIELDS: ClassVar[dict[str, tuple[type, tuple[str, ...]]]] = {
+        "research": (AcademyResearchEditor, ("count",)),
+        "tavernManager": (TavernCitiesEditor, ("mode", "percentage", "interval", "notifications", "all_cities")),
+        "activateMiracle": (MiracleTempleEditor, ("iterations",)),
+        "activateShrine": (OlympusShrineEditor, ("mode", "count")),
+        "buyResources": (MarketOffersEditor, ("resource", "mode")),
+        "sellResources": (MarketOffersEditor, ("resource", "mode")),
+        "trainArmy": (TrainableUnitsEditor, ("mode", "cycles")),
     }
 
+    @staticmethod
+    def _policy_value(widget):
+        if isinstance(widget, ComboBox) and not widget.property("city_picker"):
+            return "choice", widget.currentText()
+        if isinstance(widget, CheckBox):
+            return "check", widget.isChecked()
+        if isinstance(widget, (QSpinBox, QDoubleSpinBox)):
+            return "number", widget.value()
+        if isinstance(widget, (ResourceLimitsEditor, ResourceAmountsEditor)):
+            return "amounts", tuple(field.value() for field in widget.values)
+        return None
+
+    @staticmethod
+    def _apply_policy_value(widget, snapshot):
+        kind, value = snapshot
+        if kind == "choice" and isinstance(widget, ComboBox) and not widget.property("city_picker"):
+            index = widget.findText(value)
+            if index >= 0:
+                widget.setCurrentIndex(index)
+        elif kind == "check" and isinstance(widget, CheckBox):
+            widget.setChecked(value)
+        elif kind == "number" and isinstance(widget, (QSpinBox, QDoubleSpinBox)):
+            widget.setValue(value)
+        elif kind == "amounts" and isinstance(widget, (ResourceLimitsEditor, ResourceAmountsEditor)):
+            for field, amount in zip(widget.values, value, strict=True):
+                field.setValue(amount)
+
     def _shared_policy_values(self):
+        task = self.selected_task_name()
         values = {}
-        for key in self._SHARED_POLICY_FIELDS.get(self.selected_task_name(), set()):
-            widget = self._form_inputs.get(key)
-            if isinstance(widget, ComboBox) and not widget.property("city_picker"):
-                values[key] = ("choice", widget.currentText())
-            elif isinstance(widget, CheckBox):
-                values[key] = ("check", widget.isChecked())
-            elif isinstance(widget, (QSpinBox, QDoubleSpinBox)):
-                values[key] = ("number", widget.value())
-            elif isinstance(widget, LineEdit):
-                values[key] = ("text", widget.text())
+        for key in self._SHARED_POLICY_FIELDS.get(task, set()):
+            snapshot = self._policy_value(self._form_inputs.get(key))
+            if snapshot is not None:
+                values[key] = snapshot
+        compound = self._SHARED_COMPOUND_FIELDS.get(task)
+        if compound is not None:
+            editor_type, fields = compound
+            for key, widget in self._form_inputs.items():
+                if isinstance(widget, editor_type):
+                    values[key] = ("compound", tuple((field, snapshot) for field in fields
+                        if (snapshot := self._policy_value(getattr(widget, field))) is not None))
         return values
 
     def _restore_shared_policy(self, values):
-        for key, (kind, value) in values.items():
+        task = self.selected_task_name()
+        compound = self._SHARED_COMPOUND_FIELDS.get(task)
+        for key, snapshot in values.items():
             widget = self._form_inputs.get(key)
-            if kind == "choice" and isinstance(widget, ComboBox) and not widget.property("city_picker"):
-                index = widget.findText(value)
-                if index >= 0:
-                    widget.setCurrentIndex(index)
-            elif kind == "check" and isinstance(widget, CheckBox):
-                widget.setChecked(value)
-            elif kind == "number" and isinstance(widget, (QSpinBox, QDoubleSpinBox)):
-                widget.setValue(value)
-            elif kind == "text" and isinstance(widget, LineEdit):
-                widget.setText(value)
+            if key in self._SHARED_POLICY_FIELDS.get(task, set()):
+                self._apply_policy_value(widget, snapshot)
+            elif (snapshot[0] == "compound" and compound is not None
+                  and isinstance(widget, compound[0])):
+                for field, value in snapshot[1]:
+                    if field in compound[1]:
+                        self._apply_policy_value(getattr(widget, field), value)
 
     def _queue_review(self):
         ticket = self._current_review_ticket()

@@ -1,5 +1,5 @@
 ## 1. Audit and reproduce
-- [ ] Inventory every manifest entry and every desktop navigation view; reconcile audit.md with actual capability schema.
+- [x] Inventory every manifest entry and every desktop navigation view; reconcile audit.md with actual capability schema (49 manifest, 47 advertised, 2 auxiliary; 158 synthetic captures).
 - [x] Run all existing native/editor/controller tests in a clean offline environment; record results and failures.
 - [ ] Exercise each action individually using Qt controls and synthetic backend, including preview/read, valid and invalid inputs and simulated mutation/receipt; record evidence for every audit row.
 - [ ] Reproduce Invalid worker draft on installed 0.1.1 and current 0.2.0 (or identify actual running build/backend); record sanitized exact draft field types and failing validation stage.
@@ -13,11 +13,11 @@
 - [x] Replace competing generic resource worker UI with shared resource-first editor and dedicated academy/temple forms.
 - [x] Implement exactly two automatic maximum presets, extra-worker constraints and available-only option; retain default donor release, reviewed fallback and shortfall.
 - [ ] Add typed adapter and regression tests for both legacy and priority draft formats, exact API contract and build compatibility.
-- [ ] Verify inventory, preview, readback, protected journal, and reconciliation behavior using synthetic data.
+- [x] Verify inventory, preview, readback, protected journal, and reconciliation behavior using synthetic data (existing workforce and worker API regression suites).
 ## 4. Per-command completion
 - [ ] Implement each operation-specific UX improvement in audit.md; no command deemed complete from generic form rendering alone.
 - [ ] Implement independently reviewed common policy plus account/city overrides for each applicable command; test nonmatching cities and prerequisites.
-- [ ] Explicitly classify protected/local/admin/read-only boundaries and explain unsupported execution scope in UI.
+- [x] Explicitly classify protected/local/admin/read-only boundaries and explain unsupported execution scope in UI.
 ## 5. Batch execution and feedback
 - [ ] Reuse existing preview endpoints and reviewed batch dispatch; add bounded orchestration and exact effective scope.
 - [ ] Preserve expiration, idempotency, account isolation, queue lanes, recovery and uncertainty fences; show individual receipts and parent summary.
@@ -26,6 +26,6 @@
 - [x] Reject incomplete production account/city review and recheck approval after modal confirmation; report individual account failures.
 ## 6. Acceptance
 - [ ] Full synthetic GUI/API acceptance matrix with zero unexplained gaps; run pytest, ruff and strict OpenSpec validation.
-- [ ] Test packaged macOS app and version compatibility against isolated backend; document reproducible evidence.
+- [x] Test packaged macOS app and version compatibility against isolated backend; document reproducible evidence (0.2.0 package at 21e08e2; actual executable smoke and mounted DMG verification).
 - [ ] Run approved live read-only checks and explicitly authorized controlled mutation tests, or track deferred owner acceptance without claiming pass.
 - [ ] Review with owner before merge/release; archive only after verified implementation and canonical spec reconciliation.

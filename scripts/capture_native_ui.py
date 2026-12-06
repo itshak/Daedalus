@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -82,7 +83,10 @@ def capture(output_dir: Path, *, automation_only: bool = False) -> list[Path]:
     # The screenshot command cannot look up a saved backend or other private
     # connection data. It never constructs DaedalusClient or starts an IPC task.
     with (
+        tempfile.TemporaryDirectory(prefix="daedalus-ui-fixtures-") as config,
+        patch.dict("os.environ", {"XDG_CONFIG_HOME": config}),
         patch.object(desktop_app, "load_gui_preferences", return_value=GuiPreferences()),
+        patch.object(desktop_app, "save_gui_preferences", lambda *_: None),
         patch.object(desktop_app.MainWindow, "_auto_reconnect_securely", lambda self: None),
         patch("daedalus.connection_prefs.load_connection_url", return_value=None),
         patch("daedalus.desktop.ssh_tunnel.load_ssh_destination", return_value=None),
@@ -149,10 +153,33 @@ def capture(output_dir: Path, *, automation_only: bool = False) -> list[Path]:
                 "timeline":{"events":[{"observed_at":1795160000,"kind":"shipment_accepted",
                     "data":{"resources":[100,0,0,0,0],"ships":1}}],"next_cursor":None}})
             monitor.tabs.setCurrentIndex(1)
+        production = window.production_page
+        for aid, cid, city in (("synthetic-alpha", 101, "Athena (sample)"),
+                               ("synthetic-beta", 201, "Miletus (sample)")):
+            production.set_cities(aid, [{"id": cid, "name": city}])
+            production.set_result(aid, cid, {
+                "account_id": aid, "city_id": cid, "city_name": city,
+                "island_id": 2, "luxury": "crystal", "free_citizens": 100,
+                "sites": {
+                    "resource": {"available": True, "maximum": 700, "extra": 100, "current": 600},
+                    "tradegood": {"available": True, "maximum": 750, "extra": 150, "current": 400 if aid == "synthetic-alpha" else None},
+                    "academy": {"available": True, "maximum": 80, "extra": 0, "current": 20},
+                    "temple": {"available": False, "reason": "building_absent"} if aid == "synthetic-beta" else
+                              {"available": True, "maximum": 70, "extra": 0, "current": 35},
+                },
+            })
+
+        def setup_production(resource):
+            production.resource_combo.setCurrentIndex(production.resource_combo.findData(resource))
+            production.mode.setCurrentIndex(1)
+            production.inventory_button.setChecked(False)
+
         destinations = [
             ("overview", window.home_page, None),
             ("accounts", window.accounts_page, None),
             ("warehouses", window.warehouses_page, None),
+            *[("production-" + name, production, lambda name=name: setup_production(name))
+              for name in ("crystal", "academy", "temple")],
             *[("military-" + name, window.military_page, lambda i=i: window.military_page._select_mode(i))
               for i, name in enumerate(("troops", "fleet", "movements"))],
             ("automation-chooser", window.tasks_page, lambda: (window.tasks_page._show_section(0), window.tasks_page.show_action_chooser())),
