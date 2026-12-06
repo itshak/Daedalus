@@ -969,7 +969,8 @@ class TasksPage(QWidget):
                 entry.setCheckState(Qt.Unchecked)
                 widget.addItem(entry)
         widget.setToolTip(
-            "Leave every city unchecked to use engine defaults" if cities else
+            ("Choose every intended source; empty selection is not allowed in selected-source mode."
+             if widget.property("explicit_source_scope") else "Leave every city unchecked to use engine defaults") if cities else
             "City list unavailable — connect the account and refresh"
         )
 
@@ -2426,7 +2427,7 @@ class TasksPage(QWidget):
     # All live city IDs, offers, slots, coordinates, observed quantities and
     # selections in inventory tables must be chosen afresh per account.
     _SHARED_POLICY_FIELDS: ClassVar[dict[str, set[str]]] = {
-        "fillCityWarehouse": {"resource", "useFreighters"},
+        "fillCityWarehouse": {"resource", "useFreighters", "selected_sources_only"},
         "sendResources": {"useFreighters"},
         "consolidateResources": {"shipType", "intervalInHours", "limits"},
         "donate": {"project", "amount"},
@@ -2531,7 +2532,7 @@ class TasksPage(QWidget):
         editor.restore_shared_target(pending[2])
 
     _CITY_NAME_FIELDS: ClassVar[dict[str, tuple[str, ...]]] = {
-        "fillCityWarehouse": ("destination_city",),
+        "fillCityWarehouse": ("destination_city", "source_city_ids"),
         "buyResources": ("city",),
         "sellResources": ("mode",),
         "sendResources": ("routes",),
@@ -2551,6 +2552,10 @@ class TasksPage(QWidget):
         names = {}
         task = self.selected_task_name()
         keys = self._CITY_NAME_FIELDS.get(task, ())
+        if task == "fillCityWarehouse":
+            selector = self._form_inputs.get("selected_sources_only")
+            if not isinstance(selector, CheckBox) or not selector.isChecked():
+                keys = ("destination_city",)
         if task == "resourceTransportManager":
             mode = self._form_inputs.get("mode")
             keys = ("origin_cities", "destination_city") if isinstance(mode, ComboBox) and mode.currentIndex() == 0 else ("origin_city", "destination_cities")
@@ -3350,10 +3355,12 @@ class TasksPage(QWidget):
             elif kind == "city_list":
                 widget = QListWidget(self)
                 widget.setProperty("city_scope", True)
+                widget.setProperty("explicit_source_scope", name == "fillCityWarehouse" and key == "source_city_ids")
                 widget.setAccessibleName(f"Choose account cities for {label}")
                 widget.setMinimumHeight(105)
                 widget.setMaximumHeight(135)
                 self._populate_city_list(widget)
+
                 widget.itemChanged.connect(self._mark_form_dirty)
             elif kind == "choices_list":
                 widget = QListWidget(self)
@@ -3482,8 +3489,9 @@ class TasksPage(QWidget):
                 )
                 policy.update_method([1, 2, 3][method.currentIndex()]
                                      if 0 <= method.currentIndex() < 3 else 1)
-        if name in {"autoPirate", "activateShrine", "resourceTransportManager"}:
-            driver = self._form_inputs.get("pirateSchedule" if name == "autoPirate" else "mode")
+        if name in {"autoPirate", "activateShrine", "resourceTransportManager", "fillCityWarehouse"}:
+            driver = self._form_inputs.get("selected_sources_only" if name == "fillCityWarehouse"
+                                           else "pirateSchedule" if name == "autoPirate" else "mode")
             if isinstance(driver, ComboBox):
                 driver.currentIndexChanged.connect(self._update_native_visibility)
             elif isinstance(driver, CheckBox):
@@ -3534,7 +3542,10 @@ class TasksPage(QWidget):
         """Hide irrelevant options in multi-mode upstream planners."""
         name = self.selected_task_name()
         visible: dict[str, bool] = {}
-        if name == "autoPirate":
+        if name == "fillCityWarehouse":
+            selector = self._form_inputs.get("selected_sources_only")
+            visible["source_city_ids"] = isinstance(selector, CheckBox) and selector.isChecked()
+        elif name == "autoPirate":
             schedule = self._form_inputs.get("pirateSchedule")
             active = isinstance(schedule, CheckBox) and schedule.isChecked()
             visible["pirateMissionChoice"] = not active
@@ -3618,6 +3629,11 @@ class TasksPage(QWidget):
                     raise ValueError("This action needs a dedicated native editor before it can start")
                 # An optional opaque game value is intentionally left unset.
                 continue
+            if name == "fillCityWarehouse":
+                if key == "selected_sources_only":
+                    continue
+                if key == "source_city_ids" and not self._form_inputs["selected_sources_only"].isChecked():
+                    continue
             if name == "autoPirate":
                 schedule_widget = self._form_inputs.get("pirateSchedule")
                 scheduled = isinstance(schedule_widget, CheckBox) and schedule_widget.isChecked()
@@ -3772,6 +3788,12 @@ class TasksPage(QWidget):
         if (name == "research" and type(config.get("qty")) is int and config["qty"] > 0
                 and len(config.get("cities_ids", [])) != 1):
             raise ValueError("Choose exactly one academy city for a fixed number of experiments")
+        if (name == "fillCityWarehouse" and self._form_inputs.get("selected_sources_only") is not None
+                and self._form_inputs["selected_sources_only"].isChecked()):
+            if not config.get("source_city_ids"):
+                raise ValueError("Choose at least one source city")
+            if str(config["destination_city"]) in config["source_city_ids"]:
+                raise ValueError("Destination cannot also be a source city")
         if name == "consolidateResources":
             destination = config.get("destinationCityId")
             if destination is not None and str(destination) in config.get("sourceCityIds", []):

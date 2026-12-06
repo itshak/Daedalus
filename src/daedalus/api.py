@@ -703,6 +703,9 @@ def create_app(
                         else ipc_client.native_reward_distribution_preview(account, task, draft))
             config = dict(draft)
             if task == "fillCityWarehouse":
+                # Source selection is preview intent only. Execution and recovery
+                # receive the immutable reviewed cargo, never a dynamic city set.
+                config.pop("source_city_ids", None)
                 config["reviewed_sources"] = [{"city_id": r["city_id"], "amount": r["amount"]}
                                               for r in observed["sources"] if r["amount"]]
             elif task == "loginDaily":

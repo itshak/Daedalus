@@ -1915,3 +1915,27 @@ def test_missing_shared_study_never_reuses_checked_experiments(app):
     finally:
         editor.close()
         editor.deleteLater()
+
+def test_fill_selected_sources_require_explicit_complete_scope(page):
+    set_native(page, "fillCityWarehouse", [
+        field("destination_city", required=True), field("resource", required=True),
+        field("useFreighters", "boolean", default=False), field("reviewed_sources"),
+    ])
+    page._form_inputs["destination_city"].setCurrentIndex(2)
+    page._form_inputs["resource"].setCurrentIndex(2)
+    selected = page._form_inputs["selected_sources_only"]
+    cities = page._form_inputs["source_city_ids"]
+    assert "source_city_ids" not in page._form_config()
+    assert cities.isHidden()
+    selected.setChecked(True)
+    assert not cities.isHidden()
+    with pytest.raises(ValueError, match="Choose at least one source city"):
+        page._form_config()
+    cities.item(0).setCheckState(Qt.Checked)
+    assert page._form_config()["source_city_ids"] == ["101"]
+    cities.item(1).setCheckState(Qt.Checked)
+    with pytest.raises(ValueError, match="Destination cannot"):
+        page._form_config()
+    cities.item(1).setCheckState(Qt.Unchecked)
+    selected.setChecked(False)
+    assert "source_city_ids" not in page._form_config()

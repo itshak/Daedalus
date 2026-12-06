@@ -41,7 +41,7 @@ TASK_DESCRIPTIONS: dict[str, str] = {
     "resourceTransportManager": "Manage validated resource transport routes and intervals.",
     "searchForIslandSpaces": "Monitor island availability using a reviewed search configuration.",
     "sellResources": "Offer resources for sale using validated market criteria.",
-    "fillCityWarehouse": "Fill a chosen owned city with one resource from all other cities, up to available storage.",
+    "fillCityWarehouse": "Fill a chosen owned city with one resource from all other or explicitly selected source cities, up to available storage.",
     "sendResources": "Send resources along prepared, approved routes.",
     "tavernManager": "Balance tavern wine consumption in all cities, or a selected subset.",
     "trainArmy": "Review recruitment rounds and repetitions across selected owned cities.",
@@ -467,6 +467,15 @@ def present_fields(task_name: str, fields: list[dict[str, object]]) -> list[dict
             field.setdefault("label", guidance[0])
             field.setdefault("help", guidance[1])
         rendered.append(field)
+    if task_name == "fillCityWarehouse" and any(f.get("name") == "destination_city" for f in rendered):
+        # These controls are preview-only; they are deliberately not engine
+        # execution parameters. The reviewed ticket freezes exact cargo.
+        rendered.extend([
+            {"name": "selected_sources_only", "type": "boolean", "label": "Use selected source cities only",
+             "required": False, "default": False, "help": "Off: all other owned cities. On: choose every source below."},
+            {"name": "source_city_ids", "type": "city_list", "label": "Source cities", "required": False,
+             "help": "Choose actual owned source cities, excluding the destination."},
+        ])
     return rendered
 
 

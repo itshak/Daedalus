@@ -1274,7 +1274,8 @@ def test_common_warehouse_policy_never_copies_city_selection(page):
     page._form_inputs["resource"].setCurrentIndex(3)
     page._form_inputs["useFreighters"].setChecked(True)
     common = page._shared_policy_values()
-    assert set(common) == {"resource", "useFreighters"}
+    assert set(common) == {"resource", "useFreighters", "selected_sources_only"}
+    assert common["selected_sources_only"] == ("check", False)
     page.select_account("beta")
     page._restore_shared_policy(common)
     assert page._form_inputs["resource"].currentIndex() == 3

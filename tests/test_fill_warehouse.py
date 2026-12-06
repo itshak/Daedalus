@@ -224,6 +224,14 @@ def test_fill_preview_actual_worker_handler_to_controller_api(offline, monkeypat
                 "task_preflight_existing", "list_tasks_existing", "list_sessions", "list_cities_existing", "preview_fill_existing",
             ]
 
+            limited = {**DRAFT, "source_city_ids": [101]}
+            response = client.post(path, headers=headers, json={**payload, "draft": limited})
+            assert response.status_code == 200, response.text
+            result = validate_ticket(response.json(), "alpha", "fillCityWarehouse", limited)
+            assert [r["city_id"] for r in result["observation"]["sources"]] == [101]
+            assert result["observation"]["amount"] == 100
+            assert result["recovery_reason"] == "warehouse_recovery_unavailable"
+
             def bad_source(_s, cid):
                 if cid == 102:
                     raise ValueError("synthetic private detail")
@@ -858,4 +866,31 @@ def test_fill_review_distinguishes_busy_fleet_shortfall_and_incoming_overflow(of
     summary = fill_summary(DRAFT, worker.preview_fill(offline, DRAFT))
     assert "Projected destination stock: 480; remaining free space: 20" in summary
     assert "Unfilled storage: 20" in summary
+    offline.post.assert_not_called()
+
+def test_selected_fill_sources_are_exact_and_never_fall_back(offline, monkeypatch):
+    draft = draft_fill({**DRAFT, "source_city_ids": ["101"]})
+    assert draft["source_city_ids"] == [101]
+    obs = worker.preview_fill(offline, draft)
+    assert [r["city_id"] for r in obs["sources"]] == [101]
+    assert obs["amount"] == 100
+    assert validate_fill(draft, obs) == obs
+    assert "selected owned cities only" in fill_summary(draft, obs)
+    with pytest.raises(ValueError):
+        validate_fill(draft, worker.preview_fill(offline, DRAFT))
+    for selection in ([], [103], [101, 101], [True]):
+        with pytest.raises(ValueError):
+            draft_fill({**DRAFT, "source_city_ids": selection})
+    with pytest.raises(worker.FillPreviewError, match="fill_scope_changed"):
+        worker.preview_fill(offline, {**DRAFT, "source_city_ids": [999]})
+    ipc = ControlledIPCClient()
+    account = Account("alpha", "s1-en", "Mine", "Mine", True)
+    monkeypatch.setattr(ipc, "cities", lambda _a: [{"id": i} for i in NAMES])
+    exchange = Mock(return_value={"world": "s1-en", "username": "Mine", "result": obs})
+    monkeypatch.setattr(ipc, "_exchange", exchange)
+    assert ipc.fill_preview(account, draft) == obs
+    exchange.reset_mock()
+    with pytest.raises(EngineIPCUnavailable):
+        ipc.fill_preview(account, {**DRAFT, "source_city_ids": [999]})
+    exchange.assert_not_called()
     offline.post.assert_not_called()

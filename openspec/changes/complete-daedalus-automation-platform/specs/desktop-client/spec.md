@@ -109,6 +109,12 @@ The desktop SHALL retain last successful reports during refresh and distinguish 
 - **AND** incoming overflow, a busy fleet, and the lower bound on separate-source loads SHALL be explicit when applicable
 - **AND** the projection SHALL NOT imply reserved capacity, an exact completion time or confirmed delivery
 
+#### Scenario: Limit warehouse fill sources
+- **WHEN** the operator enables selected-source mode
+- **THEN** the preview SHALL require a nonempty explicit set of owned sources excluding the destination, and reject incomplete or foreign observations
+- **AND** only the frozen reviewed cargo SHALL reach execution and recovery; unavailable selections SHALL never silently expand to all cities
+- **AND** all-other-owned-city mode SHALL remain the default
+
 #### Scenario: Independent complete command acceptance
 - **WHEN** a supported command is reviewed for multiple accounts
 - **THEN** independent owned targets, overrides, stale and unavailable data, cancellation, launch and receipts SHALL be exercised through actual synthetic controls before release

@@ -18,10 +18,20 @@ FILL_PREVIEW_MESSAGES = {
 
 
 def draft_fill(v):
-    if (not isinstance(v, dict) or set(v) != {"destination_city", "resource", "useFreighters"}
+    required = {"destination_city", "resource", "useFreighters"}
+    if (not isinstance(v, dict) or not required <= set(v) <= required | {"source_city_ids"}
             or v["resource"] not in RESOURCES or type(v["useFreighters"]) is not bool):
         raise ValueError("Choose a destination, resource and fleet")
-    return {**v, "destination_city": _city(v["destination_city"])}
+    clean = {**v, "destination_city": _city(v["destination_city"])}
+    if "source_city_ids" in v:
+        ids = v["source_city_ids"]
+        if not isinstance(ids, list) or not 1 <= len(ids) <= 99:
+            raise ValueError("Choose at least one source city")
+        ids = [_city(cid) for cid in ids]
+        if len(set(ids)) != len(ids) or clean["destination_city"] in ids:
+            raise ValueError("Choose distinct source cities other than the destination")
+        clean["source_city_ids"] = sorted(ids)
+    return clean
 
 
 def amount(v, max_value=10**12):
@@ -52,6 +62,8 @@ def validate_fill(d, o):
             raise ValueError("Invalid source allocation")
         last = row["city_id"]
         remaining -= row["amount"]
+    if "source_city_ids" in d and [r["city_id"] for r in o["sources"]] != d["source_city_ids"]:
+        raise ValueError("Reviewed source scope changed")
     if o["amount"] != o["budget"]-remaining or o["amount"] and not (o["capacity"] and o["total_ships"]):
         raise ValueError("Invalid warehouse budget or fleet")
     return o
@@ -77,6 +89,8 @@ def fill_summary(d, o):
         lines.append("No additional cargo needed within the observed storage budget.")
     else:
         lines.append("Reviewed cargo covers the remaining observed storage budget.")
+    lines.append("Source scope: selected owned cities only." if "source_city_ids" in d
+                 else "Source scope: all other owned cities.")
     lines.append("Source balances (stock → projected remaining after reviewed transfer):")
     lines += [f"{r['city_name']}: {r['stock']:,} → {r['stock'] - r['amount']:,} (send {r['amount']:,})"
               for r in o["sources"]]

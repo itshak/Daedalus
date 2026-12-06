@@ -141,10 +141,18 @@ def preview_fill(session, draft):
         incoming = incoming_amount(session, target, names[target], i)
     except (Exception, SystemExit) as exc:
         raise FillPreviewError("fill_incoming_unavailable") from exc
+    sources = set(names) - {target}
+    if "source_city_ids" in draft:
+        selected = draft["source_city_ids"]
+        if (not isinstance(selected, list) or not 1 <= len(selected) <= 99
+                or any(type(cid) is not int for cid in selected)
+                or len(set(selected)) != len(selected) or not set(selected) <= sources):
+            raise FillPreviewError("fill_scope_changed")
+        sources = set(selected)
     budget = max(0, free-incoming)
     remaining = budget
     rows = []
-    for cid in sorted(set(names)-{target}):
+    for cid in sorted(sources):
         try:
             stock = _amount(_city(session, cid)["availableResources"][i])
         except (Exception, SystemExit) as exc:

@@ -424,7 +424,9 @@ class ExistingIPCClient:
             owned = {r["id"] for r in self.cities(account)}
         except EngineIPCUnavailable:
             raise FillPreviewUnavailable("fill_inventory_unavailable") from None
-        if clean["destination_city"] not in owned or not account.enabled:
+        eligible = owned - {clean["destination_city"]}
+        expected = set(clean["source_city_ids"]) if "source_city_ids" in clean else eligible
+        if clean["destination_city"] not in owned or not account.enabled or not expected <= eligible:
             raise FillPreviewUnavailable("fill_scope_changed")
         try:
             response = self._exchange({"action": "preview_fill_existing", "world": account.world,
@@ -437,7 +439,7 @@ class ExistingIPCClient:
             raise FillPreviewUnavailable("fill_scope_changed")
         try:
             result = validate_fill(clean, response.get("result"))
-            if {r["city_id"] for r in result["sources"]} != owned - {clean["destination_city"]}:
+            if {r["city_id"] for r in result["sources"]} != expected:
                 raise ValueError("Owned city scope changed")
             return result
         except (ValueError, KeyError, TypeError):
