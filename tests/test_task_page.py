@@ -12,7 +12,7 @@ pytest.importorskip("PySide6")
 pytest.importorskip("qfluentwidgets")
 
 from PySide6.QtCore import QCoreApplication, QEvent
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from daedalus.desktop.task_page import TasksPage
 
@@ -1161,3 +1161,100 @@ def test_explicit_review_scope_requires_every_selected_account(page):
     page._bulk_account_ids.append("gamma")
     page._update_review_queue_controls()
     assert not page.review_queue_start.isEnabled()
+
+
+def test_native_command_scopes_are_local_and_status_scope_is_independent(page, monkeypatch):
+    from daedalus.desktop.account_scope import AccountSelectionDialog
+
+    page.shared_production_editor = True
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": aid != "disabled"}
+                       for aid in ("alpha", "beta", "disabled")])
+    page.set_capabilities([{"name": task, "kind": "background_task"} for task in
+                           ("constructionList", "alertAttacks", "vacationMode")], True)
+    page.select_task("constructionList")
+    assert page._explicit_review_scope() == {"alpha", "beta"}
+
+    def select_beta(dialog):
+        assert set(dialog.checkboxes) == {"alpha", "beta"}
+        dialog.checkboxes["alpha"].setChecked(False)
+        dialog.checkboxes["beta"].setChecked(True)
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(AccountSelectionDialog, "exec", select_beta)
+    page._choose_bulk_accounts()
+    assert page._explicit_review_scope() == {"beta"}
+    assert page.selected_account_id() == "beta"
+    page.select_task("alertAttacks")
+    assert page._bulk_account_ids == ["alpha", "beta"]
+    page.select_task("constructionList")
+    assert page._explicit_review_scope() == {"beta"}
+
+    def select_status(dialog):
+        assert "disabled" in dialog.checkboxes
+        for aid, checkbox in dialog.checkboxes.items():
+            checkbox.setChecked(aid == "disabled")
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(AccountSelectionDialog, "exec", select_status)
+    page._choose_status_accounts()
+    assert page._status_selection() == ["disabled"]
+    assert page._explicit_review_scope() == {"beta"}
+    page.select_task("vacationMode")
+    assert page._explicit_review_scope() is None
+    assert page.choose_bulk_button.isHidden()
+
+
+def test_all_account_dialog_button_restores_every_account(page, monkeypatch):
+    from daedalus.desktop.account_scope import AccountSelectionDialog
+
+    page.shared_production_editor = True
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    page.set_capabilities([{"name": "constructionList", "kind": "background_task"}], True)
+    page._bulk_account_ids = ["alpha"]
+    page._bulk_explicit = True
+
+    def accept_all(dialog):
+        assert dialog.selected_ids() == ["alpha"]
+        dialog._accept_all()
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(AccountSelectionDialog, "exec", accept_all)
+    page._choose_bulk_accounts()
+    assert page._bulk_account_ids == ["alpha", "beta"]
+    assert not page._bulk_explicit
+    assert page._explicit_review_scope() == {"alpha", "beta"}
+
+
+def test_review_batch_cannot_launch_after_expiry_inside_confirmation(page, monkeypatch):
+    import time
+
+    page.set_capabilities([{"name": "constructionList", "kind": "background_task"}], True)
+    page._review_queue["alpha"] = {"account_id": "alpha", "task": "constructionList",
+                                  "preview_id": "a" * 43, "summary": "Synthetic review",
+                                  "expires": time.monotonic() + 120}
+    page._render_review_queue()
+    emitted = []
+    page.reviewed_batch_requested.connect(emitted.append)
+
+    def expire(*args):
+        page._review_queue["alpha"]["expires"] = time.monotonic() - 1
+        return QMessageBox.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", expire)
+    page._start_reviewed_batch()
+    assert not emitted
+
+
+def test_batch_receipts_distinguish_queued_uncertain_and_unattempted(page):
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta", "gamma")])
+    page.set_batch_launch_result({"account_ids": ["alpha", "beta", "gamma"],
+        "submitted": [{"account_id": "alpha", "status": "queued"}], "blocked": [],
+        "halted": {"account_id": "beta", "status": "unconfirmed"}})
+    assert [page.batch_receipt_table.item(i, 1).text() for i in range(3)] == [
+        "Queued", "Unconfirmed", "Not attempted"]
+    page.set_batch_status([])
+    assert page.batch_receipt_table.rowCount() == 3
+    page.reset_backend_context()
+    assert page.batch_receipt_table.rowCount() == 0

@@ -1032,9 +1032,8 @@ def test_production_default_fallback_and_scoped_native_review(app):
                    for rows in requests[1].values())
         page.set_review_unavailable()
         page.resource_combo.setCurrentIndex(6)
-        calls = []
-        page.configure_workers.connect(calls.append)
-        page.configure_button.click()
-        assert calls == ["modifyAcademyWorkers"]
+        assert not page.workforce_percentage.isHidden()
+        assert page.mode.isHidden()
+        assert not page.preview_button.isEnabled()  # No verified academies.
     finally:
         _dispose(page, app)

@@ -4,6 +4,7 @@ import time
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QDialog,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -12,18 +13,36 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from qfluentwidgets import CaptionLabel, CheckBox, ComboBox, PrimaryPushButton, PushButton
+from qfluentwidgets import CaptionLabel, CheckBox, ComboBox, PrimaryPushButton, PushButton, SpinBox
 
 from daedalus.account_display import account_player_names
 from daedalus.desktop.design_system import PageHeading
 from daedalus.desktop.pages import _populate, _table
 from daedalus.production_inventory import validate_production_inventory
+from daedalus.reviewed_operations import validated_worker_draft
+
+BUILDING_WORKFORCE = {"academy": "modifyAcademyWorkers", "temple": "modifyTempleWorkers"}
+
+
+def building_worker_request(task, rows):
+    """Map a shared percentage to this account's verified city identifiers."""
+    if task not in BUILDING_WORKFORCE.values() or not 1 <= len(rows) <= 32:
+        raise ValueError("Choose 1 to 32 cities with the required building per account")
+    ids = [row["city_id"] for row in rows]
+    if any(type(cid) is not int or not 0 < cid < 10**12 for cid in ids) or len(set(ids)) != len(ids):
+        raise ValueError("Invalid worker city selection")
+    draft = dict(rows[0]["draft"])
+    if set(draft) != {"percentage"} or any(row["draft"] != draft for row in rows):
+        raise ValueError("Choose a common workforce percentage")
+    if len(ids) > 1:
+        draft["additional_city_ids"] = ids[1:]
+    return ids[0], validated_worker_draft(task, draft)
 
 
 class ProductionPage(QWidget):
-    configure_workers = Signal(str)
     refresh_requested = Signal(list)
     preview_requested = Signal(dict)
+    workforce_preview_requested = Signal(str, dict)
     start_requested = Signal(list)
     history_requested = Signal(list)
     reconciliation_requested = Signal(dict)
@@ -40,6 +59,8 @@ class ProductionPage(QWidget):
         self._busy = False
         self._reviews = []
         self._pending_review_scope = None
+        self._review_task = "modifyProduction"
+        self._blocked_review = False
         self._excluded = set()
         self._command_account_ids = None
         self._target_keys = []
@@ -101,6 +122,13 @@ class ProductionPage(QWidget):
         self.available_only.toggled.connect(self._available_policy_changed)
         self.mode.currentIndexChanged.connect(self._discard_review)
         self.available_only.toggled.connect(self._discard_review)
+        self.workforce_percentage = SpinBox()
+        self.workforce_percentage.setRange(0, 100)
+        self.workforce_percentage.setValue(100)
+        self.workforce_percentage.setSuffix("% of capacity")
+        self.workforce_percentage.setAccessibleName("Scientists or priests as a percentage of building capacity")
+        self.workforce_percentage.valueChanged.connect(self._discard_review)
+        policy.addWidget(self.workforce_percentage)
         for widget in (self.mode, self.available_only):
             policy.addWidget(widget)
         layout.addLayout(policy)
@@ -118,10 +146,6 @@ class ProductionPage(QWidget):
         self.targets.itemChanged.connect(self._target_changed)
         layout.addWidget(self.targets, 1)
         controls = QHBoxLayout()
-        self.configure_button = PushButton("Configure workers")
-        self.configure_button.clicked.connect(lambda: self.configure_workers.emit(
-            "modifyAcademyWorkers" if self.resource_combo.currentData() == "academy" else "modifyTempleWorkers"))
-        controls.addWidget(self.configure_button)
         self.preview_button = PrimaryPushButton("Preview selected cities")
         self.preview_button.clicked.connect(self._preview)
         self.confirm_button = PrimaryPushButton("Confirm and start")
@@ -150,16 +174,16 @@ class ProductionPage(QWidget):
         from daedalus.desktop.account_scope import AccountSelectionDialog
 
         dialog = AccountSelectionDialog(
-            list(self._accounts.values()), self.command_account_ids(), self,
+            [self._accounts[aid] for aid in self.eligible_ids()], self.command_account_ids(), self,
             title="Accounts for this production command", allow_all=True,
             explanation="Choose one or more accounts from the working scope. Disabled or unavailable "
                         "accounts cannot be applied without a valid review.",
         )
-        if dialog.exec() == dialog.Accepted:
+        if dialog.exec() == QDialog.DialogCode.Accepted:
             self.set_command_accounts(None if dialog.all_mode else dialog.selected_ids())
 
     def command_account_ids(self):
-        return list(self._accounts) if self._command_account_ids is None else [
+        return self.eligible_ids() if self._command_account_ids is None else [
             aid for aid in self._accounts if aid in self._command_account_ids
         ]
 
@@ -188,45 +212,47 @@ class ProductionPage(QWidget):
     def _discard_review(self):
         self._pending_review_scope = None
         self._reviews = []
+        self._blocked_review = False
         self.review_table.setRowCount(0)
         self._update_controls()
 
     def _update_controls(self, *_):
         resource = self.resource_combo.currentData()
         both = resource == "all"
-        self.configure_button.setVisible(resource in {"academy", "temple"})
-        self.configure_button.setEnabled(not self._busy and not self._loading and bool(self.eligible_ids()))
+        building = resource in BUILDING_WORKFORCE
+        self.workforce_percentage.setVisible(building)
+        self.workforce_percentage.setEnabled(not self._loading and not self._busy and not self._reviews)
         self.both_priority.setVisible(both)
         self.both_priority.setEnabled(not self._busy and not self._reviews and not self._loading)
         editing = not self._loading and not self._busy and not self._reviews and (
-            resource in {"wood", "wine", "marble", "crystal", "sulfur"} or both and bool(self.both_priority.currentData()))
+            resource in {"wood", "wine", "marble", "crystal", "sulfur"} or building or both and bool(self.both_priority.currentData()))
         self.mode.setVisible(resource not in {"academy", "temple"})
         self.available_only.setVisible(resource not in {"academy", "temple"})
-        self.policy_note.setVisible(resource not in {"academy", "temple"})
-        self.mode.setEnabled(editing)
-        self.available_only.setEnabled(editing)
-        self.fallback.setEnabled(editing and not both and not self.available_only.isChecked())
+        self.policy_note.show()
+        self.mode.setEnabled(editing and not building)
+        self.available_only.setEnabled(editing and not building)
+        self.fallback.setEnabled(editing and not building and not both and not self.available_only.isChecked())
         self.scope_button.setEnabled(not self._busy and not self._loading and bool(self._accounts))
         count = len(self.command_account_ids())
         self.scope_button.setText(f"All accounts ({count})" if self._command_account_ids is None else f"Selected accounts ({count})")
         self.policy_note.setText(
+            "Choose the percentage once. Each selected city gets an independent capacity check; no resource workers are moved by this command." if building else
             "Use free citizens only; other resource production stays unchanged."
             if self.available_only.isChecked() else
             "Use free citizens first, then move workers from other production if needed. "
             "Unused donor workers are restored after a reviewed fallback."
         )
-        self.targets.setVisible(resource in {"wood", "wine", "marble", "crystal", "sulfur"} or both and bool(self.both_priority.currentData()))
         self.targets.setEnabled(editing)
         self.targets.setVisible(not self._reviews and (
-            resource in {"wood", "wine", "marble", "crystal", "sulfur"}
+            resource in {"wood", "wine", "marble", "crystal", "sulfur"} or building
             or both and bool(self.both_priority.currentData())))
-        self.preview_button.setVisible(not self._reviews and resource not in {"academy", "temple"})
+        self.preview_button.setVisible(not self._reviews)
         self.confirm_button.setVisible(bool(self._reviews))
         self.cancel_button.setVisible(bool(self._reviews))
         self.preview_button.setEnabled(editing and bool(self._target_keys))
         self.confirm_button.setEnabled(not self._busy and bool(self._reviews))
         self.cancel_button.setEnabled(not self._busy and bool(self._reviews))
-        self.review_table.setVisible(bool(self._reviews))
+        self.review_table.setVisible(bool(self._reviews) or self._blocked_review)
         self.resource_combo.setEnabled(not self._busy)
         self.refresh_button.setEnabled(not self._busy and not self._loading)
         self.history_button.setEnabled(not self._busy and not self._loading and bool(self._accounts))
@@ -240,13 +266,16 @@ class ProductionPage(QWidget):
                 self._excluded.discard(key)
             else:
                 self._excluded.add(key)
+            if self._blocked_review:
+                self._discard_review()
 
     def _render_targets(self, names):
         resource = self.resource_combo.currentData()
         chosen = set(self.command_account_ids())
         self._target_keys = [key for key, result in self._results.items()
                              if key[0] in chosen and
-                             (resource in ("all", "wood") or resource == result["luxury"])]
+                             (result["sites"][resource]["available"] if resource in BUILDING_WORKFORCE
+                              else resource in ("all", "wood") or resource == result["luxury"])]
         self.targets.blockSignals(True)
         try:
             self.targets.setRowCount(len(self._target_keys))
@@ -272,10 +301,14 @@ class ProductionPage(QWidget):
         grouped = {}
         resource = self.resource_combo.currentData()
         include_extra = self.mode.currentData() == "maximum_extra"
+        task = BUILDING_WORKFORCE.get(resource, "modifyProduction")
         for key in self._target_keys:
             if key in self._excluded:
                 continue
             aid, cid = key
+            if task != "modifyProduction":
+                grouped.setdefault(aid, []).append({"city_id": cid, "draft": {"percentage": self.workforce_percentage.value()}})
+                continue
             draft = {"resource": resource, "mode": "maximum", "amount": None,
                      "overcharge": include_extra,
                      "available_only": self.available_only.isChecked(),
@@ -295,15 +328,23 @@ class ProductionPage(QWidget):
             if not grouped or len(grouped) > 32:
                 raise ValueError("Choose 1 to 32 accounts")
             for rows in grouped.values():
-                validate_priority_draft(rows[0]["city_id"], rows)
+                if task == "modifyProduction":
+                    validate_priority_draft(rows[0]["city_id"], rows)
+                else:
+                    building_worker_request(task, rows)
         except ValueError as exc:
             self.status.setText(str(exc))
             return
+        self._discard_review()
+        self._review_task = task
         self._pending_review_scope = {aid: {row["city_id"] for row in rows} for aid, rows in grouped.items()}
         self._busy = True
         self.status.setText("Preparing fresh account-scoped review…")
         self._update_controls()
-        self.preview_requested.emit(grouped)
+        if task == "modifyProduction":
+            self.preview_requested.emit(grouped)
+        else:
+            self.workforce_preview_requested.emit(task, grouped)
 
     def set_reviews(self, reviews):
         expected, self._pending_review_scope = self._pending_review_scope, None
@@ -320,6 +361,9 @@ class ProductionPage(QWidget):
         failures = []
         rows = []
         for review in reviews:
+            if not isinstance(review, dict):
+                self.set_review_unavailable("Invalid review. Prepare a fresh preview.")
+                return
             aid = review.get("account_id")
             if aid in observed or aid not in expected or aid not in self.eligible_ids():
                 self.set_review_unavailable("Review account scope changed. Prepare a fresh preview.")
@@ -328,8 +372,12 @@ class ProductionPage(QWidget):
             if review.get("error"):
                 failures.append(f'{names[aid]}: {review["error"]}')
                 continue
+            if self._review_task != "modifyProduction" and review.get("task") != self._review_task:
+                self.set_review_unavailable("Review operation changed. Prepare a fresh preview.")
+                return
             plans = review.get("plans")
-            if (not isinstance(plans, list) or len(plans) != len(expected[aid])
+            if (not isinstance(plans, list) or any(not isinstance(plan, dict) or type(plan.get("city_id")) is not int for plan in plans)
+                    or len(plans) != len(expected[aid])
                     or {plan["city_id"] for plan in plans} != expected[aid]):
                 self.set_review_unavailable("Review city scope changed. Prepare a fresh preview.")
                 return
@@ -338,14 +386,22 @@ class ProductionPage(QWidget):
                 if key not in self._results:
                     self.set_review_unavailable()
                     return
+                if self._review_task != "modifyProduction":
+                    rows.append([names[aid], self._cities[key],
+                                 f'{plan["current"] if plan["current"] is not None else "unknown"} → {plan["target"]}',
+                                 f'Capacity: {plan["maximum"]}', None, None])
+                    continue
                 target = "unknown" if plan["target_after"] is None else str(plan["target_after"])
                 donor = "unknown" if plan["donor_after"] is None else str(plan["donor_after"])
                 rows.append([names[aid], self._cities[key],
                              f'{plan["resource"]}: {plan["target_before"]} → {target}',
                              f'{plan["donor_before"]} → {donor}', plan["donor_release"], plan["shortfall"]])
         if failures:
-            self.set_review_unavailable("No assignments started. Review blocked: " + "; ".join(failures)
-                                        + ". Retry or explicitly change account selection.")
+            self._blocked_review = True
+            _populate(self.review_table, rows)
+            self.status.setText("No assignments started. Review blocked: " + "; ".join(failures)
+                                + ". Retry or explicitly change account selection.")
+            self._update_controls()
             return
         self._reviews = reviews
         _populate(self.review_table, rows)
@@ -366,11 +422,13 @@ class ProductionPage(QWidget):
             return
         reviews = self._reviews
         count = sum(len(r["plans"]) for r in reviews)
+        task = self._review_task
         self._busy = True
         self._update_controls()
         accepted = QMessageBox.question(self, "Confirm production allocation",
                 f"Apply the reviewed allocation to {count} cities in {len(self._reviews)} accounts? "
-                "Other production may be reduced as shown. Check Activity for results.",
+                + ("Other production may be reduced as shown. " if task == "modifyProduction" else "")
+                + "Check Activity for results.",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
         if self._reviews is not reviews:
             return
@@ -380,7 +438,7 @@ class ProductionPage(QWidget):
                 self.set_review_unavailable("Review expired; prepare a new preview.")
             self._update_controls()
             return
-        entries = [{"account_id": r["account_id"], "task": "modifyProduction",
+        entries = [{"account_id": r["account_id"], "task": task,
                     "preview_id": r["preview_id"]} for r in reviews]
         self._busy = True
         self._update_controls()
@@ -578,6 +636,9 @@ class ProductionPage(QWidget):
                 rows.append([names[aid], "Unavailable", None, None, None, None, None])
         _populate(self.table, rows)
         self._render_targets(names)
+        self.review_table.horizontalHeaderItem(3).setText("Capacity" if selected in BUILDING_WORKFORCE else "Donor before → after")
+        self.review_table.setColumnHidden(4, selected in BUILDING_WORKFORCE)
+        self.review_table.setColumnHidden(5, selected in BUILDING_WORKFORCE)
         self.status.setText(f"{len(self._results)} city observations · "
                             f"{len(self._target_keys)} matching cities in selected accounts. "
                             "Unknown values are not zero.")

@@ -135,6 +135,7 @@ class AccountSelectionDialog(QDialog):
             box.setVisible(query.casefold() in box.text().casefold())
 
     def _accept_all(self) -> None:
+        self._select_all(Qt.Checked.value)
         self.all_mode = True
         self.accept()
 

@@ -170,3 +170,74 @@ def test_production_worker_reports_all_accounts_after_preview_error(status, deta
     worker.run()
     assert results[0] == {"account_id": "alpha", "error": expected}
     assert results[1]["account_id"] == "beta"
+
+
+@pytest.mark.parametrize("resource,task", [("academy", "modifyAcademyWorkers"), ("temple", "modifyTempleWorkers")])
+def test_shared_building_workforce_reviews_distinct_city_ids(page, resource, task, monkeypatch):
+    from daedalus.desktop.app import APIWorker
+
+    for aid, cid in (("alpha", 101), ("beta", 202)):
+        inventory = page._results[aid, cid]
+        inventory["sites"][resource] = {"available": True, "current": 20, "maximum": 80, "extra": 0}
+    # Alpha has a second city with the required building, on a different ID.
+    page.set_cities("alpha", [{"id": 303, "name": "Another city"}])
+    page.set_result("alpha", 303, {**page._results["alpha", 101], "city_id": 303,
+                                  "city_name": "Another city", "account_id": "alpha"})
+    page.resource_combo.setCurrentIndex(page.resource_combo.findData(resource))
+    page.workforce_percentage.setValue(75)
+    assert page.mode.isHidden() and page.available_only.isHidden()
+    assert page.targets.rowCount() == 3
+    requests = []
+    page.workforce_preview_requested.connect(lambda *args: requests.append(args))
+    page.preview_button.click()
+    assert requests[0][0] == task
+    calls = []
+
+    class Backend:
+        def worker_preview(self, aid, city, task_name, draft):
+            calls.append((aid, city, task_name, draft))
+            assignments = [{"city_id": cid, "city_name": "Synthetic", "project": None,
+                            "maximum": 80, "current": 20, "extra": 0, "target": 60}
+                           for cid in [city, *draft.get("additional_city_ids", [])]]
+            return {**assignments[0], "account_id": aid, "task": task_name, "ready": True,
+                    "assignments": assignments, "preview_id": aid[0] * 43, "expires_in": 120}
+
+    worker = APIWorker(Backend(), "production_preview", task_payload={"task": task, "grouped": requests[0][1]})
+    worker.completed.connect(lambda action, result: page.set_reviews(result))
+    worker.run()
+    assert calls == [("alpha", 101, task, {"percentage": 75, "additional_city_ids": [303]}),
+                     ("beta", 202, task, {"percentage": 75})]
+    assert page.review_table.rowCount() == 3
+    assert page.review_table.item(0, 2).text() == "20 → 60"
+    assert page.review_table.isColumnHidden(4)
+    starts = []
+    page.start_requested.connect(starts.append)
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Yes)
+    page.confirm_button.click()
+    assert starts == [[{"account_id": aid, "task": task, "preview_id": aid[0] * 43}
+                       for aid in ("alpha", "beta")]]
+
+
+def test_building_workforce_requires_explicit_exclusion_of_missing_account(page):
+    page._results["alpha", 101]["sites"]["academy"] = {
+        "available": True, "current": 20, "maximum": 80, "extra": 0}
+    page.resource_combo.setCurrentIndex(page.resource_combo.findData("academy"))
+    calls = []
+    page.workforce_preview_requested.connect(lambda *args: calls.append(args))
+    page.preview_button.click()
+    assert not calls and "Beta" in page.status.text()
+    page.set_command_accounts(["alpha"])
+    page.preview_button.click()
+    assert calls == [("modifyAcademyWorkers", {"alpha": [{"city_id": 101, "draft": {"percentage": 100}}]})]
+
+
+def test_partial_production_review_keeps_completed_rows_without_consent(page):
+    reviews = _preview_rows(page)
+    reviews[1] = {"account_id": "beta", "error": "HTTP 503"}
+    page.set_reviews(reviews)
+    assert page.review_table.rowCount() == 1
+    assert not page.review_table.isHidden()
+    assert not page.confirm_button.isEnabled()
+    assert "Beta" in page.status.text()
+    page.set_command_accounts(["alpha"])
+    assert page.review_table.rowCount() == 0

@@ -411,11 +411,17 @@ class APIWorker(QThread):
             elif self.action == "production_preview" and self.task_payload:
                 import time
                 grouped = self.task_payload["grouped"]
+                task = self.task_payload.get("task", "modifyProduction")
                 result = []
                 for aid, priority in grouped.items():
                     try:
-                        review = self.client.worker_preview(aid, priority[0]["city_id"],
-                                                            "modifyProduction", {"priority": priority})
+                        if task == "modifyProduction":
+                            review = self.client.worker_preview(aid, priority[0]["city_id"], task, {"priority": priority})
+                        else:
+                            from daedalus.desktop.production_page import building_worker_request
+                            city_id, draft = building_worker_request(task, priority)
+                            review = self.client.worker_preview(aid, city_id, task, draft)
+                            review = {**review, "plans": review.get("assignments", [review])}
                         result.append({**review, "deadline": time.monotonic() + review["expires_in"]})
                     except APIConnectionError as exc:
                         status = exc.status_code
@@ -942,11 +948,12 @@ class MainWindow(FluentWindow):
             lambda: self._request("capabilities")
         )
         self.military_page.refresh_requested.connect(self._queue_military_reads)
-        self.production_page.configure_workers.connect(self._configure_catalog_task)
         self.tasks_page.production_editor_requested.connect(self._open_production_editor)
         self.production_page.refresh_requested.connect(self._queue_production_reads)
         self.production_page.preview_requested.connect(
             lambda grouped: self._request_production_action("production_preview", {"grouped": grouped}))
+        self.production_page.workforce_preview_requested.connect(
+            lambda task, grouped: self._request_production_action("production_preview", {"task": task, "grouped": grouped}))
         self.production_page.start_requested.connect(
             lambda entries: self._request_production_action("production_start", {"entries": entries}))
         self.production_page.history_requested.connect(
@@ -1185,6 +1192,11 @@ class MainWindow(FluentWindow):
         self._request_task_refresh(account_id)
 
     def _open_production_editor(self) -> None:
+        name = self.tasks_page.selected_task_name()
+        resource = {"modifyAcademyWorkers": "academy", "modifyTempleWorkers": "temple"}.get(name)
+        if resource is not None or self.production_page.resource_combo.currentData() in {"academy", "temple"}:
+            self.production_page.resource_combo.setCurrentIndex(
+                self.production_page.resource_combo.findData(resource or "all"))
         self.production_page.set_command_accounts(
             list(self.tasks_page._bulk_account_ids) if self.tasks_page._bulk_explicit else None
         )
@@ -1193,7 +1205,8 @@ class MainWindow(FluentWindow):
             self.production_page.refresh()
 
     def _configure_catalog_task(self, name: str) -> None:
-        if name == "modifyProduction":
+        if name in {"modifyProduction", "modifyAcademyWorkers", "modifyTempleWorkers"}:
+            self.tasks_page.select_task(name)
             self._open_production_editor()
             return
         self.tasks_page.select_task(name)

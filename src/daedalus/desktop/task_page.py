@@ -13,6 +13,7 @@ import uuid
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
+    QDialog,
     QDoubleSpinBox,
     QFormLayout,
     QGridLayout,
@@ -185,6 +186,8 @@ class TasksPage(QWidget):
         self._dispatch_enabled = False
         self._prereq_ready: bool | None = None
         self._selection_generation = 0
+        self._approval_revision = 0
+        self._confirming_launch = False
         self._unresolved = False
         self._config_fields_by_task: dict[str, list[dict[str, object]]] = {}
         self._catalog_operations: list[dict[str, object]] = []
@@ -196,10 +199,13 @@ class TasksPage(QWidget):
         self._construction_ticket = None
         self._bulk_account_ids: list[str] = []
         self._bulk_explicit = False
+        self._command_scopes: dict[str, list[str] | None] = {}
+        self._scope_task: str | None = None
         self._account_metadata: list[dict[str, object]] = []
         self._all_account_metadata: list[dict[str, object]] = []
         self._account_names: dict[str, str] = {}
         self._status_account_ids: list[str] = []
+        self._status_selected_ids: list[str] | None = None
         # Authenticated, account-bound read-only city options; never invent IDs.
         self._cities_by_account: dict[str, list[dict[str, object]]] = {}
         self._buildings_scope: tuple[str, int] | None = None
@@ -247,7 +253,7 @@ class TasksPage(QWidget):
             "Automations"
         )
         layout.addWidget(PageHeading(
-            title, "Choose an account and action, then review and start."
+            title, "Choose an action, select its accounts, then review and start."
         ))
         self.status_label = CaptionLabel(
             "Connect to your backend to configure an automation."
@@ -306,7 +312,7 @@ class TasksPage(QWidget):
         self.choose_bulk_button.setAccessibleName("Choose accounts for automation actions")
         self.choose_bulk_button.clicked.connect(self._choose_bulk_accounts)
         account_row.addWidget(self.choose_bulk_button)
-        layout.addLayout(account_row)
+        self.command_scope_row = account_row
         self.view_all_button = PushButton("View all task statuses")
         self.view_all_button.setToolTip("Read-only task status for every configured account, including disabled accounts")
         self.view_all_button.clicked.connect(self._refresh_all)
@@ -315,7 +321,7 @@ class TasksPage(QWidget):
         self.view_selected_button.clicked.connect(self._refresh_selected)
         scope_row.addWidget(self.view_selected_button)
         self.overview_choose_button = PushButton("Choose accounts…")
-        self.overview_choose_button.clicked.connect(self._choose_bulk_accounts)
+        self.overview_choose_button.clicked.connect(self._choose_status_accounts)
         scope_row.addWidget(self.overview_choose_button)
         scope_row.addStretch(1)
 
@@ -370,6 +376,7 @@ class TasksPage(QWidget):
         self.task_combo = ComboBox()
         task_row.addWidget(self.task_combo, 1)
         layout.addLayout(task_row)
+        layout.addLayout(self.command_scope_row)
         self.task_description = CaptionLabel(
             "Choose an automation. The game engine checks all parameters before launch."
         )
@@ -611,6 +618,13 @@ class TasksPage(QWidget):
             self.multi_table.setColumnWidth(column, 120)
         self.multi_table.setColumnWidth(3, 160)
         layout.addWidget(self.multi_table, 1)
+        self.batch_receipt_heading = SubtitleLabel("Last batch receipts")
+        self.batch_receipt_heading.hide()
+        layout.addWidget(self.batch_receipt_heading)
+        self.batch_receipt_table = _table(["Account", "Dispatch status", "Detail"])
+        self.batch_receipt_table.setAccessibleName("Independent account launch receipts")
+        self.batch_receipt_table.hide()
+        layout.addWidget(self.batch_receipt_table, 1)
         layout.addWidget(SubtitleLabel("Independently reviewed account batch"))
         self.review_queue_note = CaptionLabel("Configure and approve each account separately, then add its review. Tickets expire after two minutes.")
         self.review_queue_note.setWordWrap(True)
@@ -673,10 +687,16 @@ class TasksPage(QWidget):
         self._unresolved = False
         self._bulk_account_ids.clear()
         self._bulk_explicit = False
+        self._command_scopes.clear()
+        self._scope_task = None
+        self._status_selected_ids = None
         self._template_filter = None
         self.set_accounts([])
         self.set_capabilities([], False)
         self.multi_table.setRowCount(0)
+        self.batch_receipt_table.setRowCount(0)
+        self.batch_receipt_table.hide()
+        self.batch_receipt_heading.hide()
         self.multi_summary.setText(
             "Connect to view authoritative task status for configured accounts."
         )
@@ -692,6 +712,8 @@ class TasksPage(QWidget):
             if isinstance(a.get("id"), str) and a["id"]
         ]
         self._status_account_ids = [str(a["id"]) for a in self._all_account_metadata]
+        if self._status_selected_ids is not None:
+            self._status_selected_ids = [aid for aid in self._status_selected_ids if aid in self._status_account_ids]
         self._account_names = account_player_names(self._all_account_metadata)
         # A metadata refresh may represent a changed session, so discard city caches.
         self._cities_by_account.clear()
@@ -709,6 +731,9 @@ class TasksPage(QWidget):
         self._bulk_account_ids = [
             aid for aid in self._bulk_account_ids if aid in self._status_account_ids
         ]
+        if self.shared_production_editor:
+            self._command_scopes = {task: None if ids is None else [aid for aid in ids if aid in self._status_account_ids]
+                                    for task, ids in self._command_scopes.items()}
         self.account_combo.blockSignals(True)
         try:
             self.account_combo.clear()
@@ -1838,27 +1863,45 @@ class TasksPage(QWidget):
                     input_widget.set_cities(self._cities_by_account.get(account_id, []))
                     self._invalidate_review()
 
+    def _choose_status_accounts(self) -> None:
+        from daedalus.desktop.account_scope import AccountSelectionDialog
+
+        dialog = AccountSelectionDialog(
+            self._all_account_metadata, self._status_selection(), self,
+            title="Accounts for task status", allow_all=True,
+            display_names=self._account_names,
+            explanation="Read-only status selection. This does not change the accounts for any automation command.",
+        )
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._status_selected_ids = None if dialog.all_mode else dialog.selected_ids()
+            self._update_bulk_buttons()
+
+    def _status_selection(self):
+        return list(self._status_account_ids if self._status_selected_ids is None else self._status_selected_ids)
+
     def _choose_bulk_accounts(self) -> None:
         from daedalus.desktop.account_scope import AccountSelectionDialog
 
         dialog = AccountSelectionDialog(
-            self._all_account_metadata, self._bulk_account_ids, self,
+            self._account_metadata, self._bulk_account_ids, self,
             title="Accounts for this command",
             allow_all=True,
             display_names=self._account_names,
             explanation=(
-                "View task status for any chosen accounts, including disabled accounts. "
-                "Starting an automation is separate and requires explicit approval, "
-                "at most 32 enabled accounts, and individual backend preflights."
+                "Choose enabled accounts within the working scope. "
+                "Every account needs independent readiness checks. City-specific settings "
+                "must be reviewed separately; no job starts from this selection."
             ),
         )
-        if dialog.exec() == dialog.Accepted:
+        if dialog.exec() == QDialog.DialogCode.Accepted:
             new_ids = dialog.selected_ids()
             if new_ids != self._bulk_account_ids or not self._bulk_explicit:
                 self._clear_review_queue()
             self._bulk_account_ids = new_ids
-            self._bulk_explicit = True
-            if (self.selected_task_name() in BATCH_REVIEW_TASKS
+            self._bulk_explicit = not dialog.all_mode
+            if self.shared_production_editor and self.selected_task_name():
+                self._command_scopes[self.selected_task_name()] = list(new_ids) if self._bulk_explicit else None
+            if (self.selected_task_name() in BATCH_REVIEW_TASKS | BATCH_TASKS
                     and self.selected_account_id() not in new_ids):
                 for aid in new_ids:
                     if aid in self._account_ids:
@@ -1870,15 +1913,16 @@ class TasksPage(QWidget):
     def _update_bulk_buttons(self) -> None:
         count = len(self._bulk_account_ids)
         self.view_all_button.setEnabled(bool(self._status_account_ids))
-        self.view_selected_button.setEnabled(bool(count))
-        self.choose_bulk_button.setEnabled(bool(self._status_account_ids))
+        status_count = len(self._status_selection())
+        self.view_selected_button.setEnabled(bool(status_count))
+        self.choose_bulk_button.setEnabled(bool(self._account_ids) and not self._pending_launch and not self._confirming_launch)
         self.overview_choose_button.setEnabled(bool(self._status_account_ids))
-        all_selected = count == len(self._status_account_ids)
+        all_selected = not self._bulk_explicit and set(self._bulk_account_ids) == set(self._account_ids)
         self.choose_bulk_button.setText(
             f"All command accounts ({count})…" if all_selected else f"Selected command accounts ({count})…"
         )
-        self.overview_choose_button.setText(f"Choose accounts ({count})…")
-        self.view_selected_button.setText(f"Refresh selected ({count})")
+        self.overview_choose_button.setText(f"Choose status accounts ({status_count})…")
+        self.view_selected_button.setText(f"Refresh selected ({status_count})")
         self.start_selected_button.setText(f"Start for selected ({count})…")
         ineligible = [aid for aid in self._bulk_account_ids
                       if aid not in self._account_ids]
@@ -1889,12 +1933,26 @@ class TasksPage(QWidget):
         if expert_configuration_needed(
                 self._config_fields_by_task.get(self.selected_task_name() or "", [])):
             can_start = False
-        self.start_selected_button.setVisible(self.selected_task_name() in BATCH_TASKS)
+        task = self.selected_task_name()
+        if self.shared_production_editor:
+            self.choose_bulk_button.setVisible(task in BATCH_TASKS | BATCH_REVIEW_TASKS and task != "vacationMode")
+            if task in BATCH_TASKS:
+                self.start_button.setText(f"Review & start ({count})…")
+            else:
+                self.start_button.setText("Review and start…")
+        if self.shared_production_editor and task in BATCH_TASKS and not can_start:
+            self.start_button.setEnabled(False)
+        self.start_selected_button.setVisible(task in BATCH_TASKS and not self.shared_production_editor)
         self.start_selected_button.setEnabled(
             self._dispatch_enabled and can_start
             and not self._pending_launch and bool(self._task_names)
         )
-        if self.selected_task_name() not in BATCH_TASKS:
+        if self.shared_production_editor and (task not in BATCH_TASKS | BATCH_REVIEW_TASKS or task == "vacationMode"):
+            self.bulk_note.setText("This command applies only to the account shown above.")
+        elif self.shared_production_editor and task in BATCH_REVIEW_TASKS:
+            self.bulk_note.setText(f"{len(self._review_queue)} of {count} accounts reviewed. Select each account’s own targets and approve its preview. "
+                                   "All selected accounts must be reviewed before launch." if count > 1 else "Review the selected account’s own targets before launch.")
+        elif self.selected_task_name() not in BATCH_TASKS:
             self.bulk_note.setText(
                 "Choose accounts for this command. City-specific plans need independent previews."
             )
@@ -1922,12 +1980,11 @@ class TasksPage(QWidget):
             self.batch_status_requested.emit(list(self._status_account_ids))
 
     def _refresh_selected(self) -> None:
-        if self._bulk_account_ids:
+        ids = self._status_selection()
+        if ids:
             self._show_section(3)
-            self.multi_summary.setText(
-                f"Checking tasks for {len(self._bulk_account_ids)} selected accounts…"
-            )
-            self.batch_status_requested.emit(list(self._bulk_account_ids))
+            self.multi_summary.setText(f"Checking tasks for {len(ids)} selected accounts…")
+            self.batch_status_requested.emit(ids)
 
     def set_batch_status(self, rows: list[dict[str, object]]) -> None:
         # Read-only, from each backend account's independently authorized status.
@@ -1982,7 +2039,9 @@ class TasksPage(QWidget):
         return None
 
     def _explicit_review_scope(self):
-        if self._bulk_explicit and (self.selected_task_name() in BATCH_REVIEW_TASKS or self._review_queue):
+        if self.shared_production_editor and self.selected_task_name() == "vacationMode":
+            return None
+        if (self._bulk_explicit or self.shared_production_editor) and (self.selected_task_name() in BATCH_REVIEW_TASKS or self._review_queue):
             return set(self._bulk_account_ids)
         return None
 
@@ -1999,7 +2058,11 @@ class TasksPage(QWidget):
         task = self.selected_task_name()
         account = self.selected_account_id()
         scope = self._explicit_review_scope()
-        self.queue_review_button.setVisible(task in BATCH_REVIEW_TASKS)
+        multi_review = scope is not None and len(scope) != 1
+        self.queue_review_button.setVisible(task in BATCH_REVIEW_TASKS and (not self.shared_production_editor or multi_review))
+        if self.shared_production_editor:
+            self.start_button.setVisible(not multi_review)
+            self.queue_review_button.setVisible(task in BATCH_REVIEW_TASKS and task != "vacationMode" and multi_review)
         self.queue_review_button.setText("Approve account & continue" if scope is not None else "Add to batch")
         self.queue_review_button.setEnabled(bool(
             ticket and ticket[0] and ticket[1] > time.monotonic() and account
@@ -2072,7 +2135,7 @@ class TasksPage(QWidget):
         self._show_section(3)
 
     def _start_reviewed_batch(self):
-        if not self.review_queue_start.isEnabled():
+        if self._confirming_launch or not self.review_queue_start.isEnabled():
             return
         if any(aid not in self._account_ids or row["expires"] <= time.monotonic()
                for aid,row in self._review_queue.items()):
@@ -2085,10 +2148,17 @@ class TasksPage(QWidget):
         summaries = "\n\n".join(self._account_description(aid) + " · " + _friendly_task(row["task"]) +
                                  "\n" + row["summary"] for aid,row in self._review_queue.items())
         generation = self._selection_generation
-        answer = QMessageBox.question(self, "Review independent account batch",
+        frozen = {aid: dict(row) for aid, row in self._review_queue.items()}
+        self._confirming_launch = True
+        try:
+            answer = QMessageBox.question(self, "Review independent account batch",
             summaries + "\n\nStart these exact independently approved operations? All tickets and prerequisites are checked first. Dispatch stops on uncertainty.",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        finally:
+            self._confirming_launch = False
         if (answer == QMessageBox.Yes and generation == self._selection_generation
+                and self._batch_scope_complete() and frozen == self._review_queue
+                and all(row["expires"] > time.monotonic() for row in frozen.values())
                 and all(row["account_id"] in self._account_ids for row in entries)):
             self._pending_launch = True
             self._clear_review_queue()
@@ -2098,7 +2168,7 @@ class TasksPage(QWidget):
     def _start_selected(self) -> None:
         # Preserve current form's explicit approval; all accounts get independent
         # server preflight and separate UUIDs inside the off-thread API worker.
-        if (not self._dispatch_enabled or self._pending_launch
+        if (not self._dispatch_enabled or self._pending_launch or self._confirming_launch
                 or self.selected_task_name() not in BATCH_TASKS
                 or not self._bulk_account_ids or len(self._bulk_account_ids) > 32
                 or any(aid not in self._account_ids for aid in self._bulk_account_ids)
@@ -2124,19 +2194,25 @@ class TasksPage(QWidget):
         # 20 accounts behind "and more" before an irreversible group action.
         targets = list(self._bulk_account_ids)
         generation = self._selection_generation
+        revision = self._approval_revision
         names = [self._account_description(aid) for aid in targets]
         summary = "\n".join(f"• {name}" for name in names)
-        answer = QMessageBox.question(
-            self, "Review multi-account automation",
-            f"Start {_friendly_task(task)} for {len(names)} selected accounts?\n\n"
+        self._confirming_launch = True
+        try:
+            answer = QMessageBox.question(
+                self, "Review multi-account automation",
+                f"Start {_friendly_task(task)} for {len(names)} selected accounts?\n\n"
             f"Accounts (review all):\n{summary}\n\n"
             f"Settings: {configuration_summary(config)}\n\n"
             "Daedalus checks every account's readiness before starting any. "
             "Each account gets its own validated request; on an uncertain result "
             "dispatch stops without retrying. Game state can change.",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-        )
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            )
+        finally:
+            self._confirming_launch = False
         if (answer == QMessageBox.Yes and generation == self._selection_generation
+                and revision == self._approval_revision and not self._pending_launch
                 and targets == self._bulk_account_ids and all(aid in self._account_ids for aid in targets)):
             self._pending_launch = True
             self.batch_launch_requested.emit(targets, task, config)
@@ -2148,6 +2224,27 @@ class TasksPage(QWidget):
         submitted = data.get("submitted", [])
         blocked = data.get("blocked", [])
         halted = data.get("halted")
+        receipts = {row["account_id"]: row for row in submitted if isinstance(row, dict) and "account_id" in row}
+        blockers = {row["account_id"]: row for row in blocked if isinstance(row, dict) and "account_id" in row}
+        rows = []
+        for aid in data.get("account_ids", []):
+            if aid not in self._status_account_ids:
+                continue
+            if aid in receipts:
+                status = {"started": "Accepted", "queued": "Queued"}.get(receipts[aid].get("status"), "Receipt received")
+                detail = "Check task history for current state"
+            elif aid in blockers:
+                status = "Blocked"
+                detail = {"prerequisites": "Prerequisites not met", "review_unavailable": "Review unavailable",
+                          "unavailable": "Backend unavailable"}.get(blockers[aid].get("reason"), "Account not ready")
+            elif isinstance(halted, dict) and halted.get("account_id") == aid:
+                status, detail = "Unconfirmed", "Check request history before retrying"
+            else:
+                status, detail = "Not attempted", "Batch blocked" if blocked else "Dispatch stopped"
+            rows.append([self._account_names.get(aid, aid), status, detail])
+        _populate(self.batch_receipt_table, rows)
+        self.batch_receipt_heading.setVisible(bool(rows))
+        self.batch_receipt_table.setVisible(bool(rows))
         if blocked:
             details = ", ".join(
                 str(x.get("account_id") or "") for x in blocked[:8]
@@ -2319,10 +2416,12 @@ class TasksPage(QWidget):
 
     def _approval_changed(self, *_args: object) -> None:
         # Consent is scoped to the current account, task and configuration.
+        self._approval_revision += 1
         self._reviewed = self.confirm_box.isChecked()
         self._set_controls()
 
     def _invalidate_review(self) -> None:
+        self._approval_revision += 1
         self._reviewed = False
         self.confirm_box.blockSignals(True)
         try:
@@ -2349,6 +2448,7 @@ class TasksPage(QWidget):
         # A response from a prior visit to the same account/task must not
         # unlock the new draft merely because its identifiers match again.
         self._selection_generation += 1
+        self._approval_revision += 1
         self._city_review_plan = None
         self._city_review_nonce = None
         while self.parameter_layout.rowCount():
@@ -2362,6 +2462,18 @@ class TasksPage(QWidget):
         self._pending_preview_key = None
         self.building_table.setRowCount(0)
         name = self.selected_task_name()
+        if self.shared_production_editor and self._scope_task != name:
+            self._scope_task = name
+            saved_scope = self._command_scopes.get(name)
+            self._bulk_explicit = saved_scope is not None
+            self._bulk_account_ids = list(self._account_ids) if saved_scope is None else [aid for aid in saved_scope if aid in self._account_ids]
+            self._clear_review_queue()
+            if (name in BATCH_TASKS | BATCH_REVIEW_TASKS and name != "vacationMode"
+                    and self._bulk_account_ids and self.selected_account_id() not in self._bulk_account_ids):
+                candidates = [aid for aid in self._bulk_account_ids if aid in self._account_ids]
+                if candidates:
+                    self.select_account(candidates[0])
+                    return
         show_buildings = name == "constructionList"
         self.building_header.setVisible(show_buildings)
         self.building_table.setVisible(show_buildings)
@@ -2412,7 +2524,7 @@ class TasksPage(QWidget):
                 "Not yet available in the desktop app: this action needs a dedicated "
                 "game-data editor. Starting is disabled until that editor is supported."
             )
-        shared_production = self.shared_production_editor and name == "modifyProduction"
+        shared_production = self.shared_production_editor and name in WORKER_TASKS
         self.production_editor_button.setVisible(shared_production)
         self.browse_button.setVisible(not self.shared_production_editor)
         if shared_production:
@@ -2428,8 +2540,11 @@ class TasksPage(QWidget):
         self.parameter_heading.setVisible(not shared_production and bool(fields))
         self.configure_footer.setVisible(not shared_production)
         if shared_production:
-            self.task_description.setText("Set normal or maximum including extra workers automatically for one or more accounts. "
-                                          "The Production editor reviews city capacity and any donor workforce changes.")
+            self.production_editor_button.setText(f"Configure {_friendly_task(name).lower()}…")
+            self.task_description.setText(
+                "Set normal or maximum including extra workers automatically for one or more accounts. "
+                "The Production editor reviews city capacity and any donor workforce changes." if name == "modifyProduction" else
+                "Set one percentage across selected cities with this building. The Production editor reviews each city’s actual capacity.")
             self.building_note.hide()
             self.construction_preview_button.hide()
             self.prerequisite_label.hide()
@@ -3025,7 +3140,7 @@ class TasksPage(QWidget):
         enabled = self._dispatch_enabled and bool(self._account_ids)
         self.start_button.setEnabled(
             enabled and bool(self._task_names)
-            and not (self.shared_production_editor and self.selected_task_name() == "modifyProduction")
+            and not (self.shared_production_editor and self.selected_task_name() in WORKER_TASKS)
             and self._prereq_ready is True and not self._unresolved
             and not self._pending_launch
             and self.selected_task_name() != "webServer"
@@ -3080,7 +3195,10 @@ class TasksPage(QWidget):
         account_id = self.selected_account_id()
         task = self.selected_task_name()
         if (not self._dispatch_enabled or account_id is None or task is None
-                or self._pending_launch or not self.start_button.isEnabled()):
+                or self._pending_launch or self._confirming_launch or not self.start_button.isEnabled()):
+            return
+        if self.shared_production_editor and task in BATCH_TASKS and self._bulk_account_ids != [account_id]:
+            self._start_selected()
             return
         scope = self._explicit_review_scope()
         if task in BATCH_REVIEW_TASKS and scope is not None and scope != {account_id}:
@@ -3145,17 +3263,28 @@ class TasksPage(QWidget):
                 f"wine/hour {r['current_wine']} → {r['target_wine']}" for r in draft["rows"])
         if task in {"testTelegramBot", "testDiscordBot"}:
             params = "Send one fixed test message to the existing configured provider. Check task Activity for acceptance."
-        answer = QMessageBox.question(
-            self, "Review automation",
-            f"Start {_friendly_task(task)} for "
+        generation = self._selection_generation
+        revision = self._approval_revision
+        ticket = self._current_review_ticket()
+        self._confirming_launch = True
+        try:
+            answer = QMessageBox.question(
+                self, "Review automation",
+                f"Start {_friendly_task(task)} for "
             f"{self._account_description(account_id)}?\n\n"
             f"Settings: {params if task in {'sendResources', 'stationArmy', 'trainArmy', 'constructionList', 'tavernManager', 'searchForIslandSpaces', 'distributeResources', 'loginDaily', 'buyResources', 'sellResources'} | WORKER_TASKS | POLICY_TASKS else params[:600]}\n\n"
             "This automation can change game state. "
             "You can stop a running task on this page.",
             QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No,
-        )
-        if answer != QMessageBox.Yes:
+                QMessageBox.No,
+            )
+        finally:
+            self._confirming_launch = False
+        if (answer != QMessageBox.Yes or generation != self._selection_generation
+                or revision != self._approval_revision or self._pending_launch
+                or not self._reviewed or self.selected_account_id() != account_id
+                or (ticket is not None and (ticket != self._current_review_ticket()
+                                           or ticket[1] <= time.monotonic()))):
             return
         self._pending_launch = True
         self._set_controls()
