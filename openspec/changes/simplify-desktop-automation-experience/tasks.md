@@ -2,7 +2,7 @@
 - [x] Inventory every manifest entry and every desktop navigation view; reconcile audit.md with actual capability schema (49 manifest, 47 advertised, 2 auxiliary; 158 synthetic captures).
 - [x] Run all existing native/editor/controller tests in a clean offline environment; record results and failures.
 - [ ] Exercise each action individually using Qt controls and synthetic backend, including preview/read, valid and invalid inputs and simulated mutation/receipt; record evidence for every audit row.
-- [ ] Reproduce Invalid worker draft on installed 0.1.1 and current 0.2.0 (or identify actual running build/backend); record sanitized exact draft field types and failing validation stage.
+- [x] Identify installed 0.1.1 and running 0.2.0 backend; record typed draft reproduction and actual failure stage (legacy draft valid; priority preview failed with missing observed current counts; deployed fix passed live). Original malformed 0.1.1 draft not reproduced.
 - [ ] Capture synthetic macOS before/after screenshots at 900x650 and wide; review keyboard and dark/light.
 - [x] Reproduce combined Cocoa stylesheet crash; correct native window lifecycle and add theme/shutdown regression tests.
 ## 2. Shared shell

@@ -1976,6 +1976,8 @@ class TasksPage(QWidget):
     def _choose_bulk_accounts(self) -> None:
         from daedalus.desktop.account_scope import AccountSelectionDialog
 
+        generation = self._selection_generation
+        task = self.selected_task_name()
         dialog = AccountSelectionDialog(
             self._account_metadata, self._bulk_account_ids, self,
             title="Accounts for this command",
@@ -1988,11 +1990,15 @@ class TasksPage(QWidget):
             ),
         )
         if dialog.exec() == QDialog.DialogCode.Accepted:
+            if generation != self._selection_generation or task != self.selected_task_name() or self._pending_launch:
+                self.bulk_note.setText("Account context changed. Choose the command accounts again.")
+                return
             new_ids = dialog.selected_ids()
-            if new_ids != self._bulk_account_ids or not self._bulk_explicit:
+            explicit = not dialog.all_mode
+            if new_ids != self._bulk_account_ids or explicit != self._bulk_explicit:
                 self._clear_review_queue()
             self._bulk_account_ids = new_ids
-            self._bulk_explicit = not dialog.all_mode
+            self._bulk_explicit = explicit
             if self.shared_production_editor and self.selected_task_name():
                 self._command_scopes[self.selected_task_name()] = list(new_ids) if self._bulk_explicit else None
             if (self.selected_task_name() in BATCH_REVIEW_TASKS | BATCH_TASKS
@@ -2045,6 +2051,8 @@ class TasksPage(QWidget):
         )
         if self.shared_production_editor and (task not in BATCH_TASKS | BATCH_REVIEW_TASKS or task == "vacationMode"):
             self.bulk_note.setText("This command applies only to the account shown above.")
+        elif self.shared_production_editor and task in BATCH_TASKS | BATCH_REVIEW_TASKS and ineligible:
+            self.bulk_note.setText(f"{len(ineligible)} selected accounts are disabled. Re-enable them or explicitly change the command selection.")
         elif self.shared_production_editor and task in BATCH_REVIEW_TASKS and count > 32:
             self.bulk_note.setText("This command supports at most 32 accounts per reviewed batch. Choose a smaller scope; no account is silently omitted.")
         elif self.shared_production_editor and task in BATCH_REVIEW_TASKS:
@@ -2165,12 +2173,13 @@ class TasksPage(QWidget):
         self.queue_review_button.setEnabled(bool(
             ticket and ticket[0] and ticket[1] > time.monotonic() and account
             and self.start_button.isEnabled() and self._reviewed and self.confirm_box.isChecked()
-            and (scope is None or (account in scope and len(scope) <= 32))
+            and (scope is None or (account in scope and len(scope) <= 32 and scope <= set(self._account_ids)))
             and (account in self._review_queue or len(self._review_queue) < 32)))
         self.review_queue_remove.setEnabled(bool(self._review_queue) and not self._pending_launch)
         self.review_queue_clear.setEnabled(bool(self._review_queue) and not self._pending_launch)
         self.review_queue_start.setEnabled(bool(self._review_queue) and self._batch_scope_complete()
-                                           and self._dispatch_enabled and not self._pending_launch)
+                                           and self._dispatch_enabled and not self._pending_launch
+                                           and all(row["expires"] > time.monotonic() for row in self._review_queue.values()))
 
     def _render_review_queue(self):
         _populate(self.review_queue_table, [
@@ -2390,6 +2399,7 @@ class TasksPage(QWidget):
         finally:
             self._confirming_launch = False
         if (answer == QMessageBox.Yes and generation == self._selection_generation
+                and self._dispatch_enabled and not self._pending_launch
                 and self._batch_scope_complete() and frozen == self._review_queue
                 and all(row["expires"] > time.monotonic() for row in frozen.values())
                 and all(row["account_id"] in self._account_ids for row in entries)):
@@ -2397,6 +2407,9 @@ class TasksPage(QWidget):
             self._clear_review_queue()
             self.reviewed_batch_requested.emit(entries)
             self._invalidate_review()
+        elif answer == QMessageBox.Yes:
+            self.review_queue_note.setText("The scope or review changed, or a ticket expired. Prepare fresh reviews before starting.")
+            self._update_review_queue_controls()
 
     def _start_selected(self) -> None:
         # Preserve current form's explicit approval; all accounts get independent
@@ -2752,7 +2765,7 @@ class TasksPage(QWidget):
             self._scope_task = name
             saved_scope = self._command_scopes.get(name)
             self._bulk_explicit = saved_scope is not None
-            self._bulk_account_ids = list(self._account_ids) if saved_scope is None else [aid for aid in saved_scope if aid in self._account_ids]
+            self._bulk_account_ids = list(self._account_ids) if saved_scope is None else [aid for aid in saved_scope if aid in self._status_account_ids]
             self._clear_review_queue()
             if (name in BATCH_TASKS | BATCH_REVIEW_TASKS and name != "vacationMode"
                     and self._bulk_account_ids and self.selected_account_id() not in self._bulk_account_ids):

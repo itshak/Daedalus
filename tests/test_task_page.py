@@ -1431,3 +1431,46 @@ def test_three_account_review_keeps_first_shared_policy_after_override(page):
     assert not page.confirm_box.isChecked()
     assert set(page._review_queue) == {"alpha", "beta"}
     assert not page.review_queue_start.isEnabled()
+
+
+def test_explicit_disabled_account_is_not_silently_dropped_when_switching_commands(page):
+    page.shared_production_editor = True
+    rows = [{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+            for aid in ("alpha", "beta")]
+    page.set_accounts(rows)
+    page.set_capabilities([{"name": task, "kind": "background_task"} for task in
+                           ("constructionList", "alertAttacks")], True)
+    page.select_task("constructionList")
+    page._command_scopes["constructionList"] = ["alpha", "beta"]
+    page._bulk_account_ids = ["alpha", "beta"]
+    page._bulk_explicit = True
+    page.set_accounts([rows[0], {**rows[1], "enabled": False}])
+    page.select_task("alertAttacks")
+    page.select_task("constructionList")
+    assert page._bulk_account_ids == ["alpha", "beta"]
+    assert page._explicit_review_scope() == {"alpha", "beta"}
+    assert "disabled" in page.bulk_note.text()
+    assert not page.queue_review_button.isEnabled()
+    assert not page.review_queue_start.isEnabled()
+
+
+def test_command_scope_dialog_ignores_selection_after_context_change(page, monkeypatch):
+    from daedalus.desktop.account_scope import AccountSelectionDialog
+
+    page.shared_production_editor = True
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    page.set_capabilities([{"name": task, "kind": "background_task"} for task in
+                           ("constructionList", "alertAttacks")], True)
+    page.select_task("constructionList")
+
+    def accept_stale(dialog):
+        dialog.checkboxes["alpha"].setChecked(False)
+        page.select_task("alertAttacks")
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(AccountSelectionDialog, "exec", accept_stale)
+    page._choose_bulk_accounts()
+    assert page.selected_task_name() == "alertAttacks"
+    assert page._bulk_account_ids == ["alpha", "beta"]
+    assert "context changed" in page.bulk_note.text()
