@@ -91,6 +91,12 @@ The desktop SHALL retain last successful reports during refresh and distinguish 
 - **AND** projections SHALL exclude future production, consumption and unrelated cargo; older controllers without these observations SHALL explicitly indicate the unavailable balances
 - **AND** changing the draft SHALL invalidate its preview and approval
 
+#### Scenario: Review recurring transport capacity
+- **WHEN** a consolidation or transport policy has a verified current stock, destination and fleet observation
+- **THEN** the review SHALL illustrate one pass in draft order, respecting reserves and shared observed stock and storage, and show projected owned-city balances
+- **AND** unknown external storage, busy fleet, and the exclusion of future production, consumption and incoming cargo SHALL be explicit
+- **AND** the illustration SHALL NOT authorize fixed cargo, reserve fleet capacity, or replace upstream execution checks
+
 #### Scenario: Independent complete command acceptance
 - **WHEN** a supported command is reviewed for multiple accounts
 - **THEN** independent owned targets, overrides, stale and unavailable data, cancellation, launch and receipts SHALL be exercised through actual synthetic controls before release

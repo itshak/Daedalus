@@ -1826,3 +1826,41 @@ def test_tavern_stock_duration_distinguishes_zero_unknown_and_constant_serving(a
     finally:
         editor.close()
         editor.deleteLater()
+
+def test_consolidation_review_displays_capacity_aware_snapshot(page):
+    from daedalus.native_policy_review import policy_draft
+
+    task = "consolidateResources"
+    set_native(page, task, [
+        field("limits", required=True), field("sourceCityIds", required=True),
+        field("destinationCityId", required=True), field("intervalInHours", "integer", default=1),
+        field("shipType", "integer", default=1),
+    ])
+    page.set_preflight({"account_id": "alpha", "task": task, "ready": True, "reason": "none"})
+    page._form_inputs["limits"].values[0].setValue(200)
+    page._form_inputs["intervalInHours"].setValue(1)
+    page._form_inputs["sourceCityIds"].item(0).setCheckState(Qt.Checked)
+    page._form_inputs["destinationCityId"].setCurrentIndex(2)
+    calls = []
+    page.reward_distribution_preview_requested.connect(lambda *args: calls.append(args))
+    page._request_native_preview()
+    account, _, draft, nonce = calls[-1]
+    ticket = {"account_id": account, "task": task, "draft": policy_draft(task, draft),
+              "preview_id": "a"*43, "expires_in": 120, "observation": {
+                  "cities": [{"id": 101, "name": "Athens", "coords": "12:13",
+                              "stock": [1000]*5, "space": [2000]*5},
+                             {"id": 102, "name": "Sparta", "coords": "12:13",
+                              "stock": [500]*5, "space": [300]*5}],
+                  "fleets": {"trade": {"capacity": 100, "free": 0, "total": 3}}, "external": None}}
+    page.set_reward_distribution_preview(ticket, nonce)
+    assert "Athens → Sparta: 300 / 0 / 0 / 0 / 0" in page.building_note.text()
+    assert "Projected owned stock" in page.building_note.text()
+    assert "fleet busy" in page.building_note.text()
+    assert page.start_button.isEnabled()
+    page.confirm_box.setChecked(True)
+    page._form_inputs["limits"].values[0].setValue(300)
+    assert not page.start_button.isEnabled()
+    assert not page.confirm_box.isChecked()
+    assert "Projected owned stock" not in page.building_note.text()
+    page.set_reward_distribution_preview(ticket, nonce)
+    assert not page.start_button.isEnabled()

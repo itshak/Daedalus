@@ -6,7 +6,7 @@ import pytest
 from daedalus.accounts import Account
 from daedalus.engine_ipc import ControlledIPCClient, EngineIPCUnavailable
 from daedalus.native_policy_review import observe_policy, policy_draft, policy_summary
-from daedalus.recurring_review import validate_recurring
+from daedalus.recurring_review import transport_snapshot, validate_recurring
 from daedalus.reviewed_batch import BATCH_REVIEW_TASKS
 
 ACCOUNT = Account("alpha", "s1-en", "Mine", "Mine", True)
@@ -92,3 +92,46 @@ def test_piracy_review_requires_existing_human_stop():
     assert observe_policy(ipc, ACCOUNT, "autoPirate", d) == {"fortress": r, "human_challenge": "stop"}
     with pytest.raises(ValueError):
         policy_draft("autoPirate", {**d, "manual_challenge": False})
+
+def test_transport_snapshot_consolidation_reserves_and_shared_storage():
+    draft = {**DRAFT, "sourceCityIds": [101, 103], "limits": [200, -1, 100, -1, -1]}
+    obs = {**OBS, "cities": [
+        {**ROWS[0], "stock": [1000, 1000, 150, 1000, 1000]},
+        {**ROWS[1], "space": [900, 2000, 60, 2000, 2000]},
+        {**ROWS[0], "id": 103, "name": "Thebes"},
+    ], "fleets": {"trade": {"capacity": 100, "free": 0, "total": 3}}}
+    result = transport_snapshot("consolidateResources", draft, obs)
+    assert [r["cargo"] for r in result["routes"]] == [[800, 0, 50, 0, 0], [100, 0, 10, 0, 0]]
+    assert [r["after"] for r in result["balances"]] == [
+        [200, 1000, 100, 1000, 1000], [1900, 1000, 1060, 1000, 1000],
+        [900, 1000, 990, 1000, 1000]]
+    assert result["free_capacity"] == 0
+    assert obs["cities"][1]["space"][0] == 900
+    summary = policy_summary("consolidateResources", draft, obs)
+    assert "Athens → Sparta: 800 / 0 / 50 / 0 / 0" in summary
+    assert "fleet busy" in summary and "not fixed cargo" in summary
+
+
+def test_transport_snapshot_distribution_shared_stock_and_external_unknown():
+    draft = policy_draft("resourceTransportManager", {"mode": "distribute", "origin_city": 101,
+        "destination_cities": [102, 103], "interval_hours": 0, "resource_config": [700, 0, 0, 0, 0],
+        "useFreighters": False, "notify": "none"})
+    obs = {**OBS, "cities": [ROWS[0], ROWS[1], {**ROWS[1], "id": 103, "name": "Thebes"}]}
+    result = transport_snapshot("resourceTransportManager", draft, obs)
+    assert [r["cargo"][0] for r in result["routes"]] == [700, 300]
+    assert [r["after"][0] for r in result["balances"]] == [0, 1700, 1300]
+    assert result["free_capacity"] == 200
+    external = policy_draft("resourceTransportManager", {"mode": "consolidate", "origin_cities": [101],
+        "destination_city": 999, "island": 20, "recipient": 30, "interval_hours": 0,
+        "resource_config": [500, None, 0, None, None], "useFreighters": False,
+        "notify": "none", "send_mode": "send"})
+    external_obs = {**OBS, "cities": [ROWS[0]], "external": {
+        "id": 999, "island": 20, "recipient": 30, "name": "Town", "owner": "Other"}}
+    result = transport_snapshot("resourceTransportManager", external, external_obs)
+    assert result["routes"][0]["cargo"] == [500, 0, 0, 0, 0]
+    assert result["routes"][0]["storage_known"] is False
+    assert len(result["balances"]) == 1
+    assert "before unknown external storage limits" in policy_summary(
+        "resourceTransportManager", external, external_obs)
+    with pytest.raises(ValueError):
+        transport_snapshot("resourceTransportManager", draft, {**obs, "cities": ROWS})
