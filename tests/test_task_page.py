@@ -1458,7 +1458,7 @@ def test_shared_shipment_route_reviews_use_independent_account_ids_and_stable_am
         row = editor.table.rowCount() - 1
         editor.table.cellWidget(row, 0).setCurrentIndex(origin)
         editor.table.cellWidget(row, 1).setCurrentIndex(destination)
-        editor.table.cellWidget(row, 2).setValue(amount)
+        editor.resource_field(row, 0).setValue(amount)
     calls, launched = [], []
     page.shipment_preview_requested.connect(lambda *args: calls.append(args))
     page.reviewed_batch_requested.connect(launched.append)
@@ -1501,7 +1501,7 @@ def test_shared_shipment_route_reviews_use_independent_account_ids_and_stable_am
     assert page._form_inputs["routes"].to_config()[0]["from"] == 201
     editor = page._form_inputs["routes"]
     editor.table.cellWidget(0, 1).setCurrentIndex(3)
-    editor.table.cellWidget(0, 2).setValue(75)
+    editor.resource_field(0, 0).setValue(75)
     page._form_inputs["useFreighters"].setChecked(False)
     approve("beta", 200, (75, 100), destination=3, freighters=False)
     assert page.selected_account_id() == "gamma"
@@ -1564,7 +1564,7 @@ def test_shared_shipment_unresolved_route_retains_all_amounts_without_partial_se
         row = editor.table.rowCount() - 1
         editor.table.cellWidget(row, 0).setCurrentIndex(origin)
         editor.table.cellWidget(row, 1).setCurrentIndex(destination)
-        editor.table.cellWidget(row, 2).setValue(amount)
+        editor.resource_field(row, 0).setValue(amount)
     names = page._capture_city_names()
     assert names == {"routes": (("Port", "Mine", (50, 0, 0, 0, 0)),
                                  ("Mine", "Warehouse", (100, 0, 0, 0, 0)))}
@@ -1576,7 +1576,7 @@ def test_shared_shipment_unresolved_route_retains_all_amounts_without_partial_se
     for row, amount in enumerate((50, 100)):
         assert editor.table.cellWidget(row, 0).currentIndex() == 0
         assert editor.table.cellWidget(row, 1).currentIndex() == 0
-        assert editor.table.cellWidget(row, 2).value() == amount
+        assert editor.resource_field(row, 0).value() == amount
     with pytest.raises(ValueError, match="verified source city"):
         page._form_config()
     assert "No partial plan" in page.building_note.text()

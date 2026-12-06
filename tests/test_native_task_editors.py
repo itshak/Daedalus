@@ -79,7 +79,7 @@ def test_shipments_are_a_verifiable_route_matrix_not_json(app):
         editor.add_route()
         from_city = editor.table.cellWidget(0, 0)
         to_city = editor.table.cellWidget(0, 1)
-        amounts = editor.table.cellWidget(0, 2)
+        amounts = editor.resource_field(0, 0)
         from_city.setCurrentIndex(1)
         to_city.setCurrentIndex(2)
         with pytest.raises(ValueError, match="nonzero"):
@@ -174,7 +174,7 @@ def test_send_resources_native_editor_serializes_only_verified_city_ids(page):
     routes.add_route()
     routes.table.cellWidget(0, 0).setCurrentIndex(1)
     routes.table.cellWidget(0, 1).setCurrentIndex(2)
-    routes.table.cellWidget(0, 2).setValue(300)
+    routes.resource_field(0, 0).setValue(300)
     config = page._form_config()
     assert config["routes"] == [{
         "from": 101, "to": 102, "resources": [300, 0, 0, 0, 0]
@@ -883,7 +883,7 @@ def test_external_city_selection_rejects_stale_lookup_and_preserves_own_origins(
     assert source.count() == 2 and target.count() == 3
     source.setCurrentIndex(1)
     target.setCurrentIndex(2)
-    editor.table.cellWidget(0, 2).setValue(50)
+    editor.resource_field(0, 0).setValue(50)
     assert editor.to_config() == [{"from": 101, "to": 999, "recipient": 888, "island": 44,
                                    "resources": [50, 0, 0, 0, 0]}]
     assert "Town — Other" in editor.summary()
@@ -899,7 +899,7 @@ def test_external_city_selection_rejects_stale_lookup_and_preserves_own_origins(
     editor.add_route()
     editor.table.cellWidget(1, 0).setCurrentIndex(1)
     editor.table.cellWidget(1, 1).setCurrentIndex(3)
-    editor.table.cellWidget(1, 2).setValue(20)
+    editor.resource_field(1, 0).setValue(20)
     assert [r["island"] for r in editor.to_config()] == [44,45]
     assert "51:60" in editor.table.cellWidget(1, 1).currentText()
     editor._lookup()
@@ -930,14 +930,14 @@ def test_shared_shipment_external_recipient_requires_fresh_lookup(app):
         source.add_button.click()
         source.table.cellWidget(0, 0).setCurrentIndex(1)
         source.table.cellWidget(0, 1).setCurrentIndex(2)
-        source.table.cellWidget(0, 2).setValue(50)
+        source.resource_field(0, 0).setValue(50)
         policy = source.shared_owned_policy()
         assert policy == (("Home", None, (50, 0, 0, 0, 0)),)
         target.set_cities([{"id": 201, "name": "Home"}, {"id": 202, "name": "Town"}])
         assert not target.apply_shared_owned_policy(policy)
         assert target.table.cellWidget(0, 0).currentIndex() == 0
         assert target.table.cellWidget(0, 1).currentIndex() == 0
-        assert target.table.cellWidget(0, 2).value() == 50
+        assert target.resource_field(0, 0).value() == 50
         assert target.table.cellWidget(0, 1).findData(999) == -1
         with pytest.raises(ValueError, match="verified source city"):
             target.to_config()
@@ -957,7 +957,7 @@ def test_shipment_requires_current_capacity_ticket(page, monkeypatch):
     editor.add_route()
     editor.table.cellWidget(0,0).setCurrentIndex(1)
     editor.table.cellWidget(0,1).setCurrentIndex(2)
-    editor.table.cellWidget(0,2).setValue(50)
+    editor.resource_field(0, 0).setValue(50)
     calls = []
     page.shipment_preview_requested.connect(lambda *args: calls.append(args))
     page._request_native_preview()
@@ -977,7 +977,7 @@ def test_shipment_requires_current_capacity_ticket(page, monkeypatch):
     page.launch_requested.connect(lambda *args: launches.append(args))
     monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.Yes)
     page.confirm_box.setChecked(True)
-    editor.table.cellWidget(0, 2).setValue(60)
+    editor.resource_field(0, 0).setValue(60)
     assert not page.confirm_box.isChecked()
     assert page._city_review_plan is None
     assert not page.start_button.isEnabled()
@@ -1307,11 +1307,11 @@ def test_owned_shipment_policy_maps_every_route_or_none(app, missing):
         editor.add_route()
         editor.table.cellWidget(0, 0).setCurrentIndex(1)
         editor.table.cellWidget(0, 1).setCurrentIndex(2)
-        editor.table.cellWidget(0, 2).setValue(500)
+        editor.resource_field(0, 0).setValue(500)
         editor.add_route()
         editor.table.cellWidget(1, 0).setCurrentIndex(2)
         editor.table.cellWidget(1, 1).setCurrentIndex(3)
-        editor.table.cellWidget(1, 3).setValue(200)
+        editor.resource_field(1, 1).setValue(200)
         intent = editor.shared_owned_policy()
         rows = [{**row, "id": row["id"] + 900} for row in CITIES]
         if missing is True:
@@ -1324,8 +1324,8 @@ def test_owned_shipment_policy_maps_every_route_or_none(app, missing):
             assert editor.table.rowCount() == 2
             assert editor.table.cellWidget(0, 0).currentIndex() == 0
             assert editor.table.cellWidget(1, 1).currentIndex() == 0
-            assert editor.table.cellWidget(0, 2).value() == 500
-            assert editor.table.cellWidget(1, 3).value() == 200
+            assert editor.resource_field(0, 0).value() == 500
+            assert editor.resource_field(1, 1).value() == 200
             with pytest.raises(ValueError, match="verified source city"):
                 editor.to_config()
         else:
@@ -1344,7 +1344,7 @@ def test_external_route_intent_requires_manual_configuration(app):
         assert not editor.apply_shared_owned_policy((("Athens", None, (50, 0, 0, 0, 0)),))
         assert editor.table.cellWidget(0, 0).currentIndex() == 0
         assert editor.table.cellWidget(0, 1).currentIndex() == 0
-        assert editor.table.cellWidget(0, 2).value() == 50
+        assert editor.resource_field(0, 0).value() == 50
         with pytest.raises(ValueError, match="verified source city"):
             editor.to_config()
     finally:
@@ -1391,7 +1391,7 @@ def test_shared_shipment_form_resolves_late_inventory_without_foreign_ids(page):
     editor.add_route()
     editor.table.cellWidget(0, 0).setCurrentIndex(1)
     editor.table.cellWidget(0, 1).setCurrentIndex(2)
-    editor.table.cellWidget(0, 2).setValue(500)
+    editor.resource_field(0, 0).setValue(500)
     page.match_city_names.setChecked(True)
     common = page._shared_policy_values()
     names = page._capture_city_names()
@@ -1499,3 +1499,228 @@ def test_shared_market_city_needs_independent_quotes(page, task, key, side, matc
         assert editor.city_picker.currentIndex() == 0
         assert "missing or ambiguous" in editor.description.text()
         assert not requests
+
+
+@pytest.mark.parametrize("condition", ["matched", "missing-city", "ambiguous-city", "missing-unit", "ambiguous-unit", "target-reached"])
+def test_shared_workshop_uses_fresh_city_unit_ids_and_exact_levels(page, condition):
+    from daedalus.engine_registry import inspect_engine
+
+    page.shared_production_editor = True
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == "UpgradeUnits")
+    page.set_capabilities([cap.to_dict()], True)
+    page.set_cities("alpha", CITIES)
+    page.select_account("alpha")
+    editor = page._form_inputs["jobs"]
+    editor.city_picker.setCurrentIndex(1)
+    units = [
+        {"unit_id": "12", "name": "Unit A", "upgrade_type": "offensive",
+         "description": "Attack", "current_level": 3, "max_level": 15},
+        {"unit_id": "13", "name": "Unit B", "upgrade_type": "defensive",
+         "description": "Defense", "current_level": 6, "max_level": 15},
+    ]
+    page.set_workshop_upgrades({"account_id": "alpha", "city_id": 101, "upgrades": units, "workshop_level": 15})
+    for i, level in enumerate((7, 9)):
+        editor.table.cellWidget(i, 4).setValue(level)
+        editor.table.item(i, 0).setCheckState(Qt.Checked)
+    page.match_city_names.setChecked(True)
+    common = page._shared_policy_values()
+    assert common["jobs"][2] == ("Athens", (("Unit A", "offensive", 7), ("Unit B", "defensive", 9)))
+    page.select_account("beta")
+    page._restore_shared_policy(common)
+    cities = [{**c, "id": c["id"] + 900} for c in CITIES]
+    if condition == "missing-city":
+        cities.pop(0)
+    elif condition == "ambiguous-city":
+        cities.append({**cities[0], "id": 9999})
+    requests = []
+    page.workshop_requested.connect(lambda *args: requests.append(args))
+    page.set_cities("beta", cities)
+    editor = page._form_inputs["jobs"]
+    if condition.endswith("-city"):
+        assert editor.city_picker.currentIndex() == 0
+        assert not requests
+    else:
+        assert requests == [("beta", 1001)]
+        fresh = [{**row, "unit_id": str(int(row["unit_id"]) + 100)} for row in units]
+        if condition == "missing-unit":
+            fresh.pop()
+        elif condition == "ambiguous-unit":
+            fresh.append({**fresh[0], "unit_id": "999"})
+        elif condition == "target-reached":
+            fresh[0]["current_level"] = 7
+        page.set_workshop_upgrades({"account_id": "alpha", "city_id": 1001,
+                                    "upgrades": fresh, "workshop_level": 15})
+        assert editor.table.rowCount() == 0
+        page.set_workshop_upgrades({"account_id": "beta", "city_id": 1001,
+                                    "upgrades": fresh, "workshop_level": 15})
+        if condition == "matched":
+            assert page._form_config() == {"jobs": [{"city_id": 1001, "upgrades": [
+                {"unitId": "112", "upgradeType": "offensive", "target": 7},
+                {"unitId": "113", "upgradeType": "defensive", "target": 9},
+            ]}]}
+        else:
+            assert all(editor.table.item(i, 0).checkState() == Qt.Unchecked
+                       for i in range(editor.table.rowCount()))
+    if condition != "matched":
+        with pytest.raises(ValueError):
+            page._form_config()
+    assert not page.confirm_box.isChecked()
+
+
+@pytest.mark.parametrize("condition", ["matched", "missing-city", "ambiguous-city", "missing-unit", "ambiguous-unit"])
+def test_shared_training_requires_all_named_cities_and_round_units(page, condition):
+    from daedalus.engine_registry import inspect_engine
+
+    page.shared_production_editor = True
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == "trainArmy")
+    page.set_capabilities([cap.to_dict()], True)
+    page.set_cities("alpha", CITIES)
+    page.select_account("alpha")
+    editor = page._form_inputs["city"]
+    editor.city_picker.setCurrentIndex(1)
+    page.set_trainable_units(TRAINABLE)
+    editor.additional.item(0).setCheckState(Qt.Checked)
+    editor.cycles.setValue(2)
+    editor.table.cellWidget(0, 2).setValue(3)
+    editor.add_round.click()
+    editor.table.cellWidget(1, 2).setValue(4)
+    page.match_city_names.setChecked(True)
+    common = page._shared_policy_values()
+    assert common["city"][2] == (("Athens", "Sparta"), ((("Swordsman", 3),), (("Hoplite", 4),)))
+    page.select_account("beta")
+    page._restore_shared_policy(common)
+    cities = [{**c, "id": c["id"] + 900} for c in CITIES]
+    if condition == "missing-city":
+        cities.pop(1)
+    elif condition == "ambiguous-city":
+        cities.append({**cities[1], "id": 9999})
+    requests = []
+    page.trainable_units_requested.connect(lambda *args: requests.append(args))
+    page.set_cities("beta", cities)
+    editor = page._form_inputs["city"]
+    assert editor.cycles.value() == 2
+    if condition.endswith("-city"):
+        assert editor.city_picker.currentIndex() == 0
+        assert not requests
+    else:
+        assert requests == [("beta", 1001, True)]
+        fresh = [{**row, "unit_type_id": row["unit_type_id"] + 900} for row in TRAINABLE["units"]]
+        if condition == "missing-unit":
+            fresh.pop()
+        elif condition == "ambiguous-unit":
+            fresh.append({**fresh[0], "unit_type_id": 999})
+        snapshot = {**TRAINABLE, "city_id": 1001, "units": fresh,
+                    "city": {**TRAINABLE["city"], "id": "1001"}}
+        page.set_trainable_units(snapshot)
+        assert editor.table.rowCount() == 0
+        page.set_trainable_units({**snapshot, "account_id": "beta"})
+        if condition == "matched":
+            assert editor.reviewed_draft() == {"city_ids": [1001, 1002], "train_troops": True,
+                "rounds": [[{"unit_type_id": 1201, "cantidad": 3}],
+                           [{"unit_type_id": 1202, "cantidad": 4}]], "cycles": 2}
+        else:
+            assert all(editor.table.cellWidget(i, 2).value() == 0
+                       for i in range(editor.table.rowCount()))
+    if condition != "matched":
+        with pytest.raises(ValueError):
+            editor.reviewed_draft()
+    assert not page.confirm_box.isChecked()
+
+
+@pytest.mark.parametrize("condition", ["matched", "missing", "ambiguous", "split"])
+def test_shared_selected_islands_require_complete_independent_city_mapping(page, condition):
+    from daedalus.engine_registry import inspect_engine
+
+    page.shared_production_editor = True
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == "searchForIslandSpaces")
+    page.set_capabilities([cap.to_dict()], True)
+    page.set_cities("alpha", CITIES)
+    page.select_account("alpha")
+    editor = page._form_inputs["islandList"]
+    editor.item(0).setCheckState(Qt.Checked)
+    editor.item(1).setCheckState(Qt.Checked)
+    page.match_city_names.setChecked(True)
+    common = page._shared_policy_values()
+    assert common["islandList"][2] == ("selected", (("Athens", "Olympia"), ("Sparta",)))
+    page.select_account("beta")
+    page._restore_shared_policy(common)
+    cities = [
+        {"id": 201, "name": "Athens", "coords": "22:23"},
+        {"id": 202, "name": "Sparta", "coords": "24:25"},
+        {"id": 203, "name": "Olympia", "coords": "22:23"},
+    ]
+    if condition == "missing":
+        cities.pop()
+    elif condition == "ambiguous":
+        cities.append({"id": 204, "name": "Athens", "coords": "26:27"})
+    elif condition == "split":
+        cities[2]["coords"] = "28:29"
+    page.set_cities("beta", cities)
+    editor = page._form_inputs["islandList"]
+    assert not editor.all_owned.isChecked()
+    if condition == "matched":
+        assert editor.to_config() == ["22:23", "24:25"]
+        page.set_cities("beta", cities[:-1])
+        assert editor.to_config() == ["22:23", "24:25"]
+        page.set_cities("beta", cities[:1])
+    with pytest.raises(ValueError, match="Select at least one"):
+        editor.to_config()
+    assert not editor.all_owned.isChecked()
+    assert not page.confirm_box.isChecked()
+
+
+def test_island_refresh_never_promotes_external_selection_to_all_owned(page):
+    set_native(page, "searchForIslandSpaces", [
+        field("time", "integer", required=True), field("islandList"), field("fights", "text", default="n"),
+    ])
+    editor = page._form_inputs["islandList"]
+    calls = []
+    page.island_destinations_requested.connect(lambda *args: calls.append(args))
+    editor.x.setValue(60)
+    editor.y.setValue(70)
+    editor.lookup.click()
+    page.set_island_destinations({"account_id": "alpha", "x": 60, "y": 70, "cities": []}, calls[-1][3])
+    assert editor.to_config() == ["60:70"]
+    assert editor.shared_target() == ("manual", ())
+    page.set_cities("alpha", CITIES)
+    assert not editor.all_owned.isChecked()
+    with pytest.raises(ValueError, match="Select at least one"):
+        editor.to_config()
+
+
+def test_shared_bounded_map_preserves_scope_but_requires_world_specific_confirmation(page):
+    from daedalus.engine_registry import inspect_engine
+
+    page.shared_production_editor = True
+    page.set_accounts([{"id": aid, "world": world, "player": aid, "enabled": True}
+                       for aid, world in (("alpha", "s1-en"), ("beta", "s2-en"))])
+    cap = next(c for c in inspect_engine() if c.name == "dumpWorld")
+    page.set_capabilities([cap.to_dict()], True)
+    page.select_account("alpha")
+    editor = page._form_inputs["coords"]
+    editor.enabled.setChecked(True)
+    editor.x.setValue(50)
+    editor.y.setValue(70)
+    editor.radius.setValue(20)
+    common = page._shared_policy_values()
+    page.select_account("beta")
+    page._restore_shared_policy(common)
+    editor = page._form_inputs["coords"]
+    assert editor.enabled.isChecked()
+    assert editor.radius.value() == 20
+    assert [editor.x.value(), editor.y.value()] == [0, 0]
+    with pytest.raises(ValueError, match="Confirm the map area"):
+        page._form_config()
+    editor.x.setValue(60)
+    editor.y.setValue(80)
+    editor.confirm_area.setChecked(True)
+    assert page._form_config()["coords"] == [60, 80]
+    editor.radius.setValue(10)
+    with pytest.raises(ValueError, match="Confirm the map area"):
+        page._form_config()

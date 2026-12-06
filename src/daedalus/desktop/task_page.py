@@ -1038,7 +1038,7 @@ class TasksPage(QWidget):
                 )):
                     # Account-scoped read data are never portable between cities/worlds.
                     input_widget.set_cities(self._cities_by_account.get(account_id, []))
-                    if isinstance(input_widget, DonationPoliciesEditor):
+                    if isinstance(input_widget, (DonationPoliciesEditor, WorkshopUpgradesEditor, TrainableUnitsEditor, IslandMonitorEditor)):
                         self._restore_pending_compound_target(input_widget)
                     self._invalidate_review()
             self._apply_city_name_suggestions()
@@ -2102,7 +2102,7 @@ class TasksPage(QWidget):
                 self._config_fields_by_task.get(self.selected_task_name() or "", [])):
             can_start = False
         task = self.selected_task_name()
-        compound_targets = {"research", "tavernManager", "activateMiracle", "activateShrine", "donationBot"}
+        compound_targets = {"research", "tavernManager", "activateMiracle", "activateShrine", "donationBot", "UpgradeUnits", "trainArmy", "searchForIslandSpaces"}
         caption = ("Suggest matching cities and building target levels" if task == "constructionList"
                    else "Suggest matching owned shipment routes and amounts" if task == "sendResources"
                    else "Suggest matching named targets" if task in compound_targets
@@ -2305,7 +2305,7 @@ class TasksPage(QWidget):
         "distributeResources": {"resource", "mode", "useFreighters"},
         "resourceTransportManager": {"mode", "send_mode", "interval_hours", "useFreighters", "notify", "resource_config"},
         "searchForIslandSpaces": {"time", "fights"},
-        "dumpWorld": {"waiting_time", "shallow"},
+        "dumpWorld": {"waiting_time", "shallow", "non_empty_islands"},
         "loginDaily": {"favour_tasks", "collect_ambrosia"},
         "stationArmy": {"ground", "all_origins", "both"},
     }
@@ -2318,6 +2318,9 @@ class TasksPage(QWidget):
         "buyResources": (MarketOffersEditor, ("resource", "mode", "amount")),
         "sellResources": (MarketOffersEditor, ("resource", "mode", "amount")),
         "trainArmy": (TrainableUnitsEditor, ("mode", "cycles")),
+        "UpgradeUnits": (WorkshopUpgradesEditor, ()),
+        "searchForIslandSpaces": (IslandMonitorEditor, ("all_owned",)),
+        "dumpWorld": (MapAreaEditor, ()),
     }
 
     @staticmethod
@@ -2370,7 +2373,7 @@ class TasksPage(QWidget):
                 if isinstance(widget, editor_type):
                     values[key] = ("compound", tuple((field, snapshot) for field in fields
                         if (snapshot := self._policy_value(getattr(widget, field))) is not None))
-                    if self.match_city_names.isChecked() and hasattr(widget, "shared_target"):
+                    if (self.match_city_names.isChecked() or isinstance(widget, MapAreaEditor)) and hasattr(widget, "shared_target"):
                         values[key] = ("compound", values[key][1], widget.shared_target())
         return values
 
@@ -2388,7 +2391,7 @@ class TasksPage(QWidget):
                         self._apply_policy_value(getattr(widget, field), value)
                 if len(snapshot) == 3 and snapshot[2] is not None:
                     self._pending_compound_target = (self.selected_account_id(), task, snapshot[2])
-                    if isinstance(widget, DonationPoliciesEditor) and widget._cities:
+                    if isinstance(widget, MapAreaEditor) or (isinstance(widget, (DonationPoliciesEditor, WorkshopUpgradesEditor, TrainableUnitsEditor, IslandMonitorEditor)) and widget._cities):
                         self._restore_pending_compound_target(widget)
 
     def _restore_pending_compound_target(self, editor):
