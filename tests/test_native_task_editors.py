@@ -700,6 +700,11 @@ def test_tavern_editor_displays_actual_wine_and_manages_all_or_selected(app):
         editor.set_taverns(TAVERNS)
         assert editor.table.rowCount() == 3
         assert editor.table.item(0, 2).text() == "20,000"
+        assert editor.table.item(0, 3).text() == "Level 5 · 24/h"
+        assert editor.table.item(1, 3).text() == "Unavailable"
+        assert editor.table.isEnabled()
+        assert not editor.table.item(0, 0).flags() & Qt.ItemIsUserCheckable
+        assert "every 2 hour" in editor.schedule_note.text()
         assert editor.table.item(2, 5).text() == "-10"
         config = editor.to_config()
         assert config == {
@@ -708,6 +713,9 @@ def test_tavern_editor_displays_actual_wine_and_manages_all_or_selected(app):
         editor.all_cities.setChecked(False)
         editor.table.item(0, 0).setCheckState(Qt.Checked)
         editor.interval.setValue(0)
+        assert "no recurring schedule" in editor.schedule_note.text()
+        assert editor.table.item(0, 0).flags() & Qt.ItemIsUserCheckable
+        assert not editor.table.item(1, 0).flags() & Qt.ItemIsUserCheckable
         editor.notifications.setCurrentIndex(2)
         assert editor.to_config() == {
             "cities_ids": ["101"], "run_hours": 0, "notification_mode": 3,
@@ -823,6 +831,10 @@ def test_olympus_shrine_editor_shows_favor_needed_and_repeat_policy(app):
         editor.mode.setCurrentIndex(1)
         assert editor.to_config() == {"godids": [1, 2], "mode": 2, "times": 0}
         assert not editor.count.isEnabled()
+        assert editor.count.isHidden()
+        editor.mode.setCurrentIndex(0)
+        assert not editor.count.isHidden()
+        assert editor.count.value() == 3
         editor.set_shrine({"city_id": 101, "city_name": "Athens",
                            "position": 4, "favor": None})
         assert "Current favour: Unknown" in editor.summary.text()
@@ -1080,6 +1092,8 @@ def test_fixed_tavern_editor_requires_observed_serving_choices(app):
         editor.set_taverns([row])
         editor.mode.setCurrentIndex(1)
         editor.percentage.setValue(75)
+        assert "One-time serving adjustment" in editor.schedule_note.text()
+        assert not editor.interval.isEnabled()
         config = editor.to_config()
         assert config["run_hours"] == 0
         assert config["fixed_servings"]["rows"][0]["target_wine"] == 20

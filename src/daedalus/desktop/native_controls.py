@@ -1820,7 +1820,7 @@ class TavernCitiesEditor(QWidget):
         self.all_cities.stateChanged.connect(self._scope_changed)
         layout.addWidget(self.all_cities)
         self.table = _table((
-            "Manage", "City", "Current wine", "Wine / hour",
+            "Manage", "City", "Current wine", "Serving / wine per hour",
             "Population", "Satisfaction",
         ))
         self.table.setMinimumHeight(200)
@@ -1833,7 +1833,7 @@ class TavernCitiesEditor(QWidget):
         self.interval.setRange(0, 24)
         self.interval.setValue(2)
         self.interval.setSpecialValueText("Once now")
-        self.interval.valueChanged.connect(self.changed)
+        self.interval.valueChanged.connect(self._mode_changed)
         policy.addWidget(self.interval)
         policy.addWidget(QLabel("Notifications"))
         self.notifications = ComboBox()
@@ -1844,6 +1844,10 @@ class TavernCitiesEditor(QWidget):
         policy.addWidget(self.notifications)
         policy.addStretch(1)
         layout.addLayout(policy)
+        self.schedule_note = QLabel()
+        self.schedule_note.setWordWrap(True)
+        self.schedule_note.setAccessibleName("Tavern schedule summary")
+        layout.addWidget(self.schedule_note)
         self.description = QLabel(
             "Loading wine, population and tavern servings from the account."
         )
@@ -1858,10 +1862,24 @@ class TavernCitiesEditor(QWidget):
         self.percentage.setVisible(fixed)
         self.interval.setEnabled(not fixed)
         self.notifications.setEnabled(not fixed)
+        if fixed:
+            summary = "One-time serving adjustment; target and wine consumption are verified during review."
+        elif self.interval.value() == 0:
+            summary = "One-time equilibrium check; no recurring schedule."
+        else:
+            summary = f"Recurring equilibrium check every {self.interval.value()} hour(s); future conditions may change."
+        self.schedule_note.setText(summary)
         self.changed.emit()
 
     def _scope_changed(self, *_args: object) -> None:
-        self.table.setEnabled(not self.all_cities.isChecked())
+        # Keep the read-only observations readable even when all eligible cities
+        # are selected. Disable only the individual selection checkboxes.
+        with QSignalBlocker(self.table):
+            for i, row in enumerate(self._taverns or []):
+                item = self.table.item(i, 0)
+                item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable
+                              if row["has_tavern"] and not self.all_cities.isChecked()
+                              else Qt.ItemIsEnabled)
         self.changed.emit()
 
     def set_taverns(self, rows: list[dict[str, object]]) -> None:
@@ -1885,7 +1903,8 @@ class TavernCitiesEditor(QWidget):
                 for col, value in (
                     (1, city["city_name"]),
                     (2, f'{city["wine"]:,}'),
-                    (3, city["wine_per_hour"] if city["wine_per_hour"] is not None
+                    (3, f"Level {city['serving_level']} · {city['wine_per_hour']:,}/h"
+                     if city["serving_level"] is not None and city["wine_per_hour"] is not None
                      else "Unavailable"),
                     (4, population),
                     (5, city["satisfaction"] if city["satisfaction"] is not None
@@ -2118,6 +2137,7 @@ class OlympusShrineEditor(QWidget):
                if cost else "Choose gods to activate.")
         )
         self.count.setEnabled(self.mode.currentIndex() != 1)
+        self.count.setVisible(self.mode.currentIndex() != 1)
         self.changed.emit()
 
     def shared_target(self):

@@ -42,3 +42,38 @@ atomic reordering, independent inventory mappings and stale refresh.
 The server-created revision was pushed through the existing authenticated
 development connection; no credentials were copied to aiserver. Exact
 hosted CI, full operation acceptance, live checks and rollout stay open.
+
+### Exact baseline verification on aiserver
+
+T04 verified against clean source `3d71cdf51b83d956e7b56ed9ea29ea93c06fcb88`.
+Fresh isolated Python 3.13 environment, PySide6 6.12.1, Linux offscreen:
+1251 passed, 8 skipped, one dependency deprecation warning, no failures
+(233.17 seconds). Ruff passed. Initial combined installation/test job
+exceeded its 120-second timeout; the clean rerun with installed dependencies
+completed. Node 24: 112 web unit tests passed, typecheck, lint and production
+build passed. Pinned OpenSpec 1.13.0 strict validation: 11/11 passed.
+The synthetic in-process doctor smoke with the vendored source on PYTHONPATH
+passed authenticated routes and warehouse reporting with zero game requests.
+The bare doctor command did not import the vendored engine in the editable
+environment; the explicit source-path smoke did. No production restart.
+
+Exact-head hosted runs: [CI](https://github.com/itshak/Daedalus/actions/runs/47607645748),
+[native](https://github.com/itshak/Daedalus/actions/runs/47607645781),
+[engine](https://github.com/itshak/Daedalus/actions/runs/47607645735),
+[web](https://github.com/itshak/Daedalus/actions/runs/47607645705),
+[package](https://github.com/itshak/Daedalus/actions/runs/47607645669),
+[security](https://github.com/itshak/Daedalus/actions/runs/47607645771),
+[macOS preview](https://github.com/itshak/Daedalus/actions/runs/47607645718).
+All seven concluded success; publication was skipped. This is historical
+baseline evidence, not approval of any later revision or published DMG.
+
+### Native observation and repeat-state refinement
+
+Tavern rows show observed serving and hourly wine consumption together,
+keep the inventory enabled in all-city mode while disabling individual
+selection, and explain one-time/fixed versus recurring policy. Shrine
+indefinite-repeat mode hides the unused initial activation count without
+losing its finite-mode draft. Twelve focused native editor tests, Ruff
+and whitespace checks passed on this change. No API, game engine,
+scheduler, credential or production state changes. Remaining integration,
+physical visual and actual-effect acceptance is not certified.

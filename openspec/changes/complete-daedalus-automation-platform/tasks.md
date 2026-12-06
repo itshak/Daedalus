@@ -12,7 +12,7 @@ Historical checked tasks remain in the archived sources; the 13 transferred task
 - [x] Implement queue reordering with atomic priority updates and native queue management.
 
 ## T04 — persistent-task-scheduling
-- [ ] Run full offline suite, strict OpenSpec validation and GitHub CI.
+- [x] Run full offline suite, strict OpenSpec validation and GitHub CI.
 
 ## T05 — persistent-task-scheduling
 - [ ] Verify safe live queue acceptance and execution without interrupting existing jobs.
