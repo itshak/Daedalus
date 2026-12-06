@@ -91,3 +91,29 @@ The implementation uses only existing account activity GET routes.
 Synthetic client, worker and Qt tests exercise these conditions and
 preserve the existing single-account pagination and stale-page behavior.
 Physical Mac visual and live receipt acceptance remain open.
+
+### Sequential verification: T05–T07
+
+- T05: synthetic queue/restart/cancellation and no-replay coverage is verified;
+  real queue execution remains unperformed. Existing owner-assigned issues
+  [#60](https://github.com/itshak/Daedalus/issues/60) and
+  [#124](https://github.com/itshak/Daedalus/issues/124) are open. This does not
+  establish owner acceptance or authorize a production transition.
+- T06: the full isolated Linux regression on exact revision
+  `ba2d9c11c242e27b86b9496b9c3bb0272b6b0023` returned 1253 passed,
+  8 skipped, one dependency warning, zero failures (280.69 seconds).
+  Ruff and the in-process synthetic doctor smoke passed, with zero game
+  requests. At successor revision `cbe2bb3468b1d22f7d58bb6a96ccaadc3d7701d4`,
+  70 focused controller, telemetry, desktop-monitor, activity-history and
+  archival-hygiene tests passed (10.32 seconds). The final candidate still
+  requires its own full suite and hosted CI.
+- T07: new regression
+  `test_disabled_telemetry_stage_preserves_existing_journal_and_receipt_reads`
+  verifies that a synthetic controller started without the telemetry flag
+  advertises no telemetry version, rejects individual logical-task reads,
+  returns explicitly unavailable group results, retains authenticated
+  technical receipt reads, and leaves the prior telemetry journal byte-for-byte
+  unchanged. All three activity-history tests passed. Production service
+  status was active; no production restart, credential read, journal migration,
+  real task execution or rollout was performed. Physical staging/live
+  acceptance remains open.
