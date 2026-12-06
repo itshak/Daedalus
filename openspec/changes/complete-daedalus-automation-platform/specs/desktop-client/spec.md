@@ -97,6 +97,12 @@ The desktop SHALL retain last successful reports during refresh and distinguish 
 - **AND** unknown external storage, busy fleet, and the exclusion of future production, consumption and incoming cargo SHALL be explicit
 - **AND** the illustration SHALL NOT authorize fixed cargo, reserve fleet capacity, or replace upstream execution checks
 
+#### Scenario: Review academy research budget
+- **WHEN** independently verified academy stock and eligibility are available
+- **THEN** the editor and confirmation SHALL show current-stock affordability using the upstream experiment threshold, fixed-count planning budget and shortfall, and cooldown or readiness state
+- **AND** automatic mode SHALL not imply a fixed spend, study cost and completion time SHALL remain unknown if not observed, and the budget SHALL not be represented as a verified game debit
+- **AND** changed selections SHALL invalidate approval and a missing shared study SHALL not fall back to an earlier experiment selection
+
 #### Scenario: Independent complete command acceptance
 - **WHEN** a supported command is reviewed for multiple accounts
 - **THEN** independent owned targets, overrides, stale and unavailable data, cancellation, launch and receipts SHALL be exercised through actual synthetic controls before release

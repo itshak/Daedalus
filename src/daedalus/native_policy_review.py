@@ -10,7 +10,7 @@ from daedalus.recurring_review import (
     recurring_summary,
     validate_recurring,
 )
-from daedalus.research_choices import validate_study_choice
+from daedalus.research_choices import experiment_budget, validate_study_choice
 from daedalus.tavern_choices import fixed_tavern_review, validate_fixed_tavern
 
 POLICY_TASKS = RECURRING_TASKS | {FILL_TASK, "research", "tavernManager", "activateMiracle", "activateShrine", "UpgradeUnits"}
@@ -211,8 +211,10 @@ def policy_summary(task, draft, value):
     validate_policy_observation(task, draft, value)
     if task == "research":
         if "study" in value:
-            return "Verified study: " + value["study"]["name"]
-        return "\n".join(f"{r['city_name']}: {r['crystal']:,} crystal; cooldown: {r['cooldown']}; ready: {r['can_experiment_now']}" for r in value["academies"])
+            study = value["study"]
+            return (f"Verified study: {study['name']} ({study['research_type']}). One-time study. "
+                    "Research cost and completion time are not reported by this advisor.")
+        return experiment_budget(value["academies"], draft["qty"])
     if task == "tavernManager":
         if "fixed_servings" in value:
             return "\n".join(f"{r['city_name']}: {r['current_level']} → {r['target_level']}; wine/hour {r['current_wine']} → {r['target_wine']}" for r in value["fixed_servings"]["rows"])

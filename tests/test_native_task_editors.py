@@ -1864,3 +1864,51 @@ def test_consolidation_review_displays_capacity_aware_snapshot(page):
     assert "Projected owned stock" not in page.building_note.text()
     page.set_reward_distribution_preview(ticket, nonce)
     assert not page.start_button.isEnabled()
+
+def test_research_preview_updates_budget_and_revokes_approval(page):
+    from daedalus.native_policy_review import policy_draft
+
+    task = "research"
+    set_native(page, task, [field("cities_ids"), field("qty"), field("mode"),
+                             field("experiments"), field("automatic"), field("cities"), field("info")])
+    page.set_preflight({"account_id": "alpha", "task": task, "ready": True, "reason": "none"})
+    page.set_academies({"account_id": "alpha", "academies": ACADEMIES})
+    editor = page._form_inputs["cities_ids"]
+    editor.table.item(0, 0).setCheckState(Qt.Checked)
+    assert editor.table.item(0, 5).text() == "2"
+    editor.count.setValue(3)
+    assert "900,000 crystal" in editor.budget.text()
+    assert "Current-stock shortfall: 300,000" in editor.budget.text()
+    calls = []
+    page.reward_distribution_preview_requested.connect(lambda *args: calls.append(args))
+    page._request_native_preview()
+    account, _, draft, nonce = calls[-1]
+    ticket = {"account_id": account, "task": task, "draft": policy_draft(task, draft),
+              "preview_id": "a"*43, "expires_in": 120, "observation": {
+                  "academies": [{k: ACADEMIES[0][k] for k in
+                                 ("city_id", "city_name", "crystal", "cooldown", "can_experiment_now")}]}}
+    page.set_reward_distribution_preview(ticket, nonce)
+    assert "Current-stock shortfall: 300,000" in page.building_note.text()
+    assert page.start_button.isEnabled()
+    page.confirm_box.setChecked(True)
+    editor.count.setValue(1)
+    assert "Current-stock shortfall: 0" in editor.budget.text()
+    assert not page.start_button.isEnabled()
+    assert not page.confirm_box.isChecked()
+    page.set_reward_distribution_preview(ticket, nonce)
+    assert not page.start_button.isEnabled()
+
+
+def test_missing_shared_study_never_reuses_checked_experiments(app):
+    editor = AcademyResearchEditor()
+    try:
+        editor.set_academies(ACADEMIES)
+        editor.table.item(0, 0).setCheckState(Qt.Checked)
+        editor.count.setValue(2)
+        editor.restore_shared_target(("study", "science", "Missing"))
+        with pytest.raises(ValueError, match="Choose at least"):
+            editor.to_config()
+        assert "Shared study unavailable" in editor.description.text()
+    finally:
+        editor.close()
+        editor.deleteLater()

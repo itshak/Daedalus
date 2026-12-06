@@ -1671,7 +1671,7 @@ class AcademyResearchEditor(QWidget):
         self.study_picker.currentIndexChanged.connect(self._study_changed)
         layout.addWidget(self.study_picker)
         self.table = _table((
-            "Use", "Academy city", "Crystal on hand", "Cooldown", "Ready now",
+            "Use", "Academy city", "Crystal on hand", "Cooldown", "Ready now", "Current-stock experiments",
         ))
         self.table.setMinimumHeight(195)
         self.table.setAccessibleName("Actual academy research eligibility table")
@@ -1693,8 +1693,34 @@ class AcademyResearchEditor(QWidget):
         )
         self.description.setWordWrap(True)
         layout.addWidget(self.description)
+        self.budget = QLabel()
+        self.budget.setAccessibleName("Research crystal budget")
+        self.budget.setWordWrap(True)
+        layout.addWidget(self.budget)
         self._academies: list[dict[str, object]] | None = None
+        self.changed.connect(self._update_budget)
         self._study_changed()
+
+    def _update_budget(self):
+        from daedalus.research_choices import experiment_budget
+
+        if self._academies is None:
+            self.budget.clear()
+            return
+        choice = self.study_picker.currentData()
+        if isinstance(choice, dict):
+            self.budget.setText("One-time study. Research cost is not reported by the advisor.")
+            return
+        selected = [row for i, row in enumerate(self._academies)
+                    if self.table.item(i, 0) is not None and self.table.item(i, 0).checkState() == Qt.Checked]
+        if not selected:
+            self.budget.setText("Select academies to estimate the crystal budget.")
+            return
+        qty = self.count.value() or None
+        if qty is not None and len(selected) != 1:
+            self.budget.setText("Fixed experiment counts require exactly one academy.")
+            return
+        self.budget.setText(experiment_budget(selected, qty))
 
     def _study_changed(self, *_args):
         experiments = self.study_picker.currentIndex() == 0
@@ -1713,14 +1739,18 @@ class AcademyResearchEditor(QWidget):
         if self._academies is None:
             return
         if target[0] == "study":
+            # Never fall through to a previously checked experiment draft.
+            _restore_named_cities(self.table, self._academies, [])
             matches = [i for i in range(1, self.study_picker.count())
                        if (row := self.study_picker.itemData(i))["research_type"] == target[1]
                        and row["name"] == target[2]]
             self.study_picker.setCurrentIndex(matches[0] if len(matches) == 1 else 0)
             if len(matches) != 1:
                 self.description.setText("Shared study unavailable; choose a current study or academies manually.")
-        elif not _restore_named_cities(self.table, self._academies, target[1]):
-            self.description.setText("Shared academy cities missing or ambiguous; select the complete target manually.")
+        else:
+            self.study_picker.setCurrentIndex(0)
+            if not _restore_named_cities(self.table, self._academies, target[1]):
+                self.description.setText("Shared academy cities missing or ambiguous; select the complete target manually.")
         self._study_changed()
 
     def set_academies(self, academies: list[dict[str, object]], studies=None) -> None:
@@ -1746,6 +1776,7 @@ class AcademyResearchEditor(QWidget):
                     (2, f'{academy["crystal"]:,}'),
                     (3, "Cooling down" if academy["cooldown"] else "None"),
                     (4, "Yes" if academy["can_experiment_now"] else "Not yet"),
+                    (5, f'{academy["crystal"] // 300000:,}'),
                 ):
                     cell = QTableWidgetItem(str(value))
                     cell.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)

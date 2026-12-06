@@ -61,3 +61,25 @@ def test_fixed_tavern_revalidated():
     ipc.taverns.return_value={"taverns":[{**TAVERN,"serving_level":1,"wine_per_hour":5}]}
     with pytest.raises(ValueError):
         observe_policy(ipc,ACCOUNT,"tavernManager",draft)
+
+def test_research_preview_fixed_and_automatic_budget_is_observation_only():
+    fixed = policy_draft("research", {"cities_ids": [101], "qty": 3})
+    summary = policy_summary("research", fixed, {"academies": [ACADEMY]})
+    assert "900,000 crystal" in summary
+    assert "Current-stock shortfall: 600,000" in summary
+    assert "Fixed run stops if crystal runs out" in summary
+    assert "Ready now" in summary
+    assert "no exact completion time or verified debit" in summary
+    rows = [ACADEMY, {**ACADEMY, "city_id": 102, "city_name": "Sparta", "crystal": 200000,
+                     "cooldown": True, "can_experiment_now": False},
+            {**ACADEMY, "city_id": 103, "city_name": "Olympia", "cooldown": True, "can_experiment_now": False},
+            {**ACADEMY, "city_id": 104, "city_name": "Thebes", "can_experiment_now": False}]
+    automatic = policy_draft("research", {"cities_ids": [101, 102, 103, 104]})
+    summary = policy_summary("research", automatic, {"academies": rows})
+    assert "no fixed total spend" in summary
+    assert "Insufficient crystal" in summary
+    assert "Cooling down" in summary
+    assert "eligibility unconfirmed" in summary
+    choice = {"index": 1, "name": "Study", "research_type": "science"}
+    assert "Research cost and completion time are not reported" in policy_summary(
+        "research", {"study_choice": choice}, {"study": choice})
