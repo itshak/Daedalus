@@ -1222,3 +1222,66 @@ def test_server_receipt_search_is_local_scoped_and_exports_only_visible_rows(app
         assert rows[0]["request_id"] not in page.server_timeline.toPlainText()
     finally:
         _dispose(page, app)
+
+
+def test_combined_receipt_scope_is_bounded_and_never_exports_partial_or_foreign_data(app):
+    from daedalus.desktop.log_page import LogPage
+
+    page = LogPage()
+    try:
+        page.set_accounts(accounts(2))
+        requests = []
+        page.server_activity_scope_requested.connect(requests.append)
+        page.server_account.setCurrentIndex(page.server_account.findData(":all"))
+        request = requests[-1]
+        assert request["account_ids"] == ["account-0", "account-1"]
+        assert not page.server_refresh.isEnabled()
+        assert not page.server_older.isEnabled()
+        event = {"request_id": "12345678-1234-4234-8234-123456789abc",
+                 "task": "getStatus", "status": "started", "created_at": None, "updated_at": None}
+        first = {"account_id": "account-0", "events": [event], "next_before": 2}
+        second = {"account_id": "account-1", "events": [], "next_before": None}
+        page.set_server_activity_scope({"pages": [first], "unavailable": ["account-1"]}, request)
+        assert event["request_id"] in page.server_timeline.toPlainText()
+        assert "1/2 accounts available" in page.server_note.text()
+        assert not page.server_copy.isEnabled()
+        page.server_refresh.click()
+        request = requests[-1]
+        page.set_server_activity_scope({"pages": [first, second], "unavailable": []}, request)
+        assert page.server_copy.isEnabled()
+        page.server_copy.click()
+        assert app.clipboard().text().startswith("account_id,request_id,")
+        assert "account-0," + event["request_id"] in app.clipboard().text()
+        assert not page.server_older.isEnabled()
+        page.server_refresh.click()
+        stale_request = requests[-1]
+        page.server_status.setCurrentIndex(1)
+        request = requests[-1]
+        page.set_server_activity_scope({"pages": [first, second], "unavailable": []}, stale_request)
+        assert not page.server_copy.isEnabled()
+        assert event["request_id"] not in page.server_timeline.toPlainText()
+        page.set_server_activity_scope({"pages": [first, dict(second, account_id="foreign")],
+                                        "unavailable": []}, request)
+        assert "unavailable" in page.server_note.text()
+        assert not page.server_copy.isEnabled()
+        page.server_refresh.click()
+        stale_request = requests[-1]
+        page.set_accounts(accounts(1))
+        page.set_server_activity_scope({"pages": [first, second], "unavailable": []}, stale_request)
+        assert event["request_id"] not in page.server_timeline.toPlainText()
+        assert not page.server_copy.isEnabled()
+    finally:
+        _dispose(page, app)
+
+
+def test_combined_receipt_worker_uses_read_only_scope_method(app):
+    class ReadOnlyBackend:
+        def activity_scope(self, ids, *, status):
+            assert ids == ["account-0", "account-1"]
+            assert status == "queued"
+            return {"pages": [], "unavailable": ids}
+
+    result = _run_batch(APIWorker(ReadOnlyBackend(), "server_activity_scope", task_payload={
+        "account_ids": ["account-0", "account-1"], "status": "queued", "nonce": "fixture",
+    }))
+    assert result == {"pages": [], "unavailable": ["account-0", "account-1"]}

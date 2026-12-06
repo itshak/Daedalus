@@ -77,3 +77,17 @@ losing its finite-mode draft. Twelve focused native editor tests, Ruff
 and whitespace checks passed on this change. No API, game engine,
 scheduler, credential or production state changes. Remaining integration,
 physical visual and actual-effect acceptance is not certified.
+
+### Combined technical receipt history
+
+Native technical history now supports the latest ten receipts for each of
+2–32 working-scope accounts, with account labels and a bounded filtered
+CSV containing account IDs. Older pages remain individually scoped.
+Incomplete groups cannot export; malformed/foreign pages are rejected,
+authorization revocation clears the group, and connection-wide transport
+failure stops further requests. Scope/filter/backend changes invalidate
+pending results; no new API endpoint, scheduler, or game operation.
+The implementation uses only existing account activity GET routes.
+Synthetic client, worker and Qt tests exercise these conditions and
+preserve the existing single-account pagination and stale-page behavior.
+Physical Mac visual and live receipt acceptance remain open.

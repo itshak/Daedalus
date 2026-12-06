@@ -34,3 +34,11 @@ not evidence of authorized temporary unavailability; old rows for that group
 are discarded. Scope changes invalidate old requests and results. Native
 pagination releases the polling guard on both completion and failure; queued
 controls continue to use the authoritative scheduler rather than telemetry.
+
+The separate native technical receipt view also offers recent receipts
+for all selected accounts (2–32 accounts, up to ten receipts per account).
+It is independent of the telemetry flag and uses existing authenticated
+receipt reads. A partial response identifies unavailable accounts and
+disables CSV export. An authorization rejection clears all group results.
+Select an individual account for older pages; the combined snapshot is
+not a complete audit or proof of actual execution.

@@ -337,6 +337,8 @@ class APIWorker(QThread):
                 result = self.client.logical_task_page(self.task_payload["account_id"], status=self.task_payload["status"], cursor=self.task_payload["cursor"], since=self.task_payload.get("since"), until=self.task_payload.get("until"))
             elif self.action == "logical_task_detail" and self.task_payload:
                 result = self.client.logical_task_detail(self.task_payload["account_id"], self.task_payload["logical_id"], cursor=self.task_payload.get("cursor"))
+            elif self.action == "server_activity_scope" and self.task_payload:
+                result = self.client.activity_scope(self.task_payload["account_ids"], status=self.task_payload["status"])
             elif self.action == "server_activity" and self.account_id and self.task_payload:
                 result = self.client.activity(self.account_id, before=self.task_payload["before"],
                                               status=self.task_payload["status"])
@@ -814,6 +816,7 @@ class MainWindow(FluentWindow):
         self.log_page.server_activity_requested.connect(
             lambda aid, before, status: self._request_server_activity(aid, before, status)
         )
+        self.log_page.server_activity_scope_requested.connect(self._request_server_activity_scope)
         self.connection_page = ConnectionPage(self)
         self.appearance_page = AppearancePage(self)
         self.appearance_page.set_preferences(self._gui_preferences)
@@ -2081,6 +2084,12 @@ class MainWindow(FluentWindow):
             return
         self._request(action, task_payload=request)
 
+    def _request_server_activity_scope(self, request):
+        if self.client is None or self._worker is not None:
+            self.log_page.set_server_activity_scope_unavailable(request)
+            return
+        self._request("server_activity_scope", task_payload=request)
+
     def _request_server_activity(self, account_id, before, status):
         if self.client is None or self._worker is not None:
             self.log_page.set_server_activity_unavailable(account_id, before, status)
@@ -2826,6 +2835,10 @@ class MainWindow(FluentWindow):
             request = getattr(self._worker, "task_payload", None)
             if isinstance(request, dict) and isinstance(payload, dict):
                 self.log_page.monitor.accept(action, request, payload)
+        elif action == "server_activity_scope":
+            request = getattr(self._worker, "task_payload", None)
+            if isinstance(payload, dict) and isinstance(request, dict):
+                self.log_page.set_server_activity_scope(payload, request)
         elif action == "server_activity":
             request = getattr(self._worker, "task_payload", None)
             if isinstance(payload, dict) and isinstance(request, dict):
@@ -3123,6 +3136,10 @@ class MainWindow(FluentWindow):
             request = getattr(self._worker, "task_payload", None)
             if isinstance(request, dict):
                 self.log_page.monitor.unavailable(request)
+        if action == "server_activity_scope":
+            request = getattr(self._worker, "task_payload", None)
+            if isinstance(request, dict):
+                self.log_page.set_server_activity_scope_unavailable(request)
         if action == "server_activity":
             request = getattr(self._worker, "task_payload", None)
             if isinstance(request, dict):

@@ -593,3 +593,57 @@ def test_logical_scope_retains_only_authorized_group_unavailability(status, body
     with mock_client(lambda _: httpx.Response(status, json=body)) as client:
         result = client.logical_tasks_scope(["alpha"])
     assert result == {"pages": [], "unavailable": ["alpha"], "retainable": retainable}
+
+
+def test_combined_receipt_scope_reads_only_requested_accounts_and_rejects_foreign_pages():
+    seen = []
+
+    def handler(request):
+        seen.append((request.method, request.url.path, dict(request.url.params)))
+        aid = request.url.path.split("/")[-2]
+        if aid == "gamma":
+            return httpx.Response(503)
+        return httpx.Response(200, json={"account_id": aid if aid == "alpha" else "foreign",
+                                         "events": [], "next_before": None})
+
+    with mock_client(handler) as client:
+        result = client.activity_scope(["alpha", "beta", "gamma"], status="started")
+        assert result == {"pages": [{"account_id": "alpha", "events": [], "next_before": None}],
+                          "unavailable": ["beta", "gamma"]}
+        with pytest.raises(ValueError):
+            client.activity_scope(["alpha", "alpha"])
+        with pytest.raises(ValueError):
+            client.activity_scope(["../foreign"])
+    assert seen == [("GET", f"/api/v1/accounts/{aid}/activity", {"limit": "10", "status": "started"})
+                    for aid in ("alpha", "beta", "gamma")]
+
+
+@pytest.mark.parametrize("failure", ["transport", "authorization"])
+def test_combined_receipt_scope_stops_on_connection_wide_failure(failure):
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.path)
+        if failure == "transport":
+            raise httpx.ConnectError("synthetic unavailable", request=request)
+        return httpx.Response(401)
+
+    with mock_client(handler) as client:
+        assert client.activity_scope(["alpha", "beta"]) == {
+            "pages": [], "unavailable": ["alpha", "beta"],
+        }
+    assert seen == ["/api/v1/accounts/alpha/activity"]
+
+
+def test_combined_receipt_scope_discards_prior_pages_on_revocation():
+    def handler(request):
+        if request.url.path.endswith("/alpha/activity"):
+            return httpx.Response(200, json={"account_id": "alpha", "events": [], "next_before": None})
+        return httpx.Response(401)
+
+    with mock_client(handler) as client:
+        assert client.activity_scope(["alpha", "beta", "gamma"]) == {
+            "pages": [], "unavailable": ["alpha", "beta", "gamma"],
+        }
+        with pytest.raises(ValueError):
+            client.activity_scope([f"account-{i}" for i in range(33)])

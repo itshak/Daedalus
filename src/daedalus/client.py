@@ -286,6 +286,30 @@ class DaedalusClient:
         except ValueError as exc:
             raise APIConnectionError("Invalid server activity") from exc
 
+    def activity_scope(self, accounts, *, status="all"):
+        """Bounded latest receipt pages, using only authorized account reads."""
+        from daedalus.activity_history import validate_activity_query
+
+        if (not isinstance(accounts, list) or not 1 <= len(accounts) <= 32
+                or not all(isinstance(a, str) and _ACCOUNT_ID.fullmatch(a) for a in accounts)
+                or len(accounts) != len(set(accounts))):
+            raise ValueError("Select 1 to 32 distinct accounts")
+        validate_activity_query(None, 10, status)
+        pages, unavailable = [], []
+        for index, aid in enumerate(accounts):
+            try:
+                pages.append(self.activity(aid, limit=10, status=status))
+            except APIConnectionError as exc:
+                unavailable.append(aid)
+                # A transport failure or revoked authorization may affect the
+                # whole connection. Do not multiply timeouts or denied reads.
+                if exc.status_code == 401:
+                    return {"pages": [], "unavailable": list(accounts)}
+                if isinstance(exc.__cause__, httpx.RequestError):
+                    unavailable.extend(accounts[index + 1:])
+                    break
+        return {"pages": pages, "unavailable": unavailable}
+
     def logical_tasks_scope(self, accounts, *, status="all", since=None, until=None):
         from urllib.parse import urlencode
 

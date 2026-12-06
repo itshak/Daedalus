@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import io
+import uuid
 from datetime import datetime
 
 from PySide6.QtCore import QSignalBlocker, Signal
@@ -146,6 +147,7 @@ def _login_stage_severity(stage: str) -> str:
 
 class LogPage(QWidget):
     server_activity_requested = Signal(str, object, str)
+    server_activity_scope_requested = Signal(object)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -225,10 +227,13 @@ class LogPage(QWidget):
         root.addWidget(self.server_note)
         self.server_timeline = QPlainTextEdit()
         self.server_timeline.setReadOnly(True)
-        self.server_timeline.setMaximumBlockCount(160)
+        self.server_timeline.setMaximumBlockCount(700)
         self.server_timeline.setAccessibleName("Server task receipt history")
         self.server_timeline.setMinimumHeight(85)
         root.addWidget(self.server_timeline, 2)
+        self._server_names = {}
+        self._server_group_request = None
+        self._server_group_partial = False
         self._server_ids = []
         self._server_identity = frozenset()
         self._server_loaded = False
@@ -269,7 +274,13 @@ class LogPage(QWidget):
             self.server_account.clear()
             for row in rows:
                 self.server_account.addItem(names[row["id"]], userData=row["id"])
-            self.server_account.setCurrentIndex(next((i for i,r in enumerate(rows) if r["id"] == previous), 0 if rows else -1))
+            if 1 < len(rows) <= 32:
+                self.server_account.addItem("All selected accounts", userData=":all")
+            self.server_account.setCurrentIndex(next(
+                (i for i in range(self.server_account.count()) if self.server_account.itemData(i) == previous),
+                0 if rows else -1))
+        self.server_account.setToolTip("Combined history supports up to 32 selected accounts. Narrow the working scope for a combined view." if len(rows) > 32 else "Choose one account for full paginated history, or all selected accounts for recent receipts.")
+        self._server_names = names
         self._server_ids = [row["id"] for row in rows]
         identity = frozenset((row["id"], row.get("world"), row.get("player")) for row in rows)
         if identity != self._server_identity or self.server_account.currentData() != previous:
@@ -281,6 +292,8 @@ class LogPage(QWidget):
         """Release a pending read when its application scope generation changes."""
         if self._server_requested is not None:
             self.set_server_activity_unavailable(*self._server_requested)
+        if self._server_group_request is not None:
+            self.set_server_activity_scope_unavailable(self._server_group_request)
 
     def reset_backend_context(self):
         """Discard receipts even if a replacement connection uses identical account IDs."""
@@ -292,9 +305,10 @@ class LogPage(QWidget):
                 "operator_reconciled", "queued", "canceled")[max(0, self.server_status.currentIndex())]
 
     def _server_controls(self):
-        self.server_refresh.setEnabled(bool(self._server_ids) and self._server_requested is None)
-        self.server_older.setEnabled(self._server_before is not None and self._server_requested is None)
-        self.server_copy.setEnabled(bool(self._matching_server_rows()) and self._server_requested is None)
+        idle = self._server_requested is None and self._server_group_request is None
+        self.server_refresh.setEnabled(bool(self._server_ids) and idle)
+        self.server_older.setEnabled(self._server_before is not None and idle)
+        self.server_copy.setEnabled(bool(self._matching_server_rows()) and idle and not self._server_group_partial)
         self.server_search.setEnabled(self._server_loaded)
 
     def _server_clear(self):
@@ -303,6 +317,8 @@ class LogPage(QWidget):
         self._server_rows = []
         self._server_before = None
         self._server_requested = None
+        self._server_group_request = None
+        self._server_group_partial = False
         with QSignalBlocker(self.server_search):
             self.server_search.clear()
         self.server_timeline.setPlainText("Select an account and refresh its server receipts.")
@@ -321,13 +337,23 @@ class LogPage(QWidget):
             self._server_load(self._server_before)
 
     def _server_load(self, before):
-        if self._server_requested is not None:
+        if self._server_requested is not None or self._server_group_request is not None:
             return
         account = self.server_account.currentData()
         if not account:
             self._server_controls()
             return
         status = self._server_filter()
+        if account == ":all":
+            request = {"account_ids": list(self._server_ids), "status": status, "nonce": str(uuid.uuid4())}
+            self._server_group_request = request
+            self.server_note.setText("Loading latest receipts from each selected account…")
+            self._server_loaded = False
+            self._server_rows = []
+            self.server_timeline.setPlainText("Waiting for current account receipts…")
+            self._server_controls()
+            self.server_activity_scope_requested.emit(request)
+            return
         self._server_requested = (account, before, status)
         self.server_note.setText("Loading server receipts… Showing the last successful page."
                                  if self._server_loaded else "Loading server receipts…")
@@ -355,17 +381,60 @@ class LogPage(QWidget):
         self._render_server_page()
         self.server_note.setText("Showing a page of server receipts. Started is a dispatch receipt, not proof of completion.")
 
+    def set_server_activity_scope(self, result, request):
+        if self._server_group_request != request or self.server_account.currentData() != ":all":
+            return
+        from daedalus.activity_history import validate_activity_page
+
+        try:
+            ids = request["account_ids"]
+            pages, missing = result["pages"], result["unavailable"]
+            if not isinstance(pages, list) or not isinstance(missing, list):
+                raise TypeError("Invalid receipt scope")
+            returned = [page["account_id"] for page in pages]
+            if (len(returned + missing) != len(ids) or set(returned + missing) != set(ids)):
+                raise ValueError("Invalid receipt scope")
+            rows = []
+            for page in pages:
+                aid = page["account_id"]
+                validated = validate_activity_page(page, aid, None, 10, request["status"])
+                rows.extend(dict(row, account_id=aid) for row in validated["events"])
+        except (KeyError, TypeError, ValueError):
+            self.set_server_activity_scope_unavailable(request)
+            return
+        self._server_group_request = None
+        self._server_loaded = True
+        self._server_stale = False
+        self._server_group_partial = bool(missing)
+        self._server_rows = rows
+        self._server_before = None
+        self._render_server_page()
+        note = (f"Latest 10 receipts per account · {len(pages)}/{len(ids)} accounts available. "
+                "Select an individual account for older pages. Started does not prove completion.")
+        if missing:
+            note += " Unavailable: " + ", ".join(self._server_names.get(a, a) for a in missing)
+            note += ". Partial results cannot be exported."
+        self.server_note.setText(note)
+
+    def set_server_activity_scope_unavailable(self, request):
+        if self._server_group_request != request:
+            return
+        self._server_clear()
+        self.server_note.setText("Combined receipt history unavailable. Refresh to retry.")
+        self._server_controls()
+
     def _matching_server_rows(self):
         query = self.server_search.text().strip().casefold().replace("_", " ")
         return [row for row in self._server_rows if not query or any(
-            query in str(row[key]).casefold().replace("_", " ") for key in ("request_id", "task", "status"))]
+            query in str(row.get(key, "")).casefold().replace("_", " ") for key in ("request_id", "task", "status", "account_id"))]
 
     def _render_server_page(self, *_args):
         if not self._server_loaded:
             return
         rows = self._matching_server_rows()
         entries = [
-            f"{self._server_time(row['updated_at'])}  ·  {row['task']}  ·  {row['status'].replace('_', ' ')}\n{row['request_id']}"
+            (f"{self._server_names.get(row['account_id'], row['account_id'])}  ·  " if "account_id" in row else "")
+            + f"{self._server_time(row['updated_at'])}  ·  {row['task']}  ·  {row['status'].replace('_', ' ')}\n{row['request_id']}"
             for row in rows
         ]
         if self.server_search.text().strip():
@@ -386,13 +455,17 @@ class LogPage(QWidget):
             return
         output = io.StringIO()
         writer = csv.writer(output)
-        writer.writerow(["request_id", "task", "status", "created_at", "updated_at"])
+        grouped = self.server_account.currentData() == ":all"
+        writer.writerow((["account_id"] if grouped else []) + ["request_id", "task", "status", "created_at", "updated_at"])
         for row in self._matching_server_rows():
-            writer.writerow([row["request_id"], row["task"], row["status"],
+            writer.writerow(([row["account_id"]] if grouped else []) + [row["request_id"], row["task"], row["status"],
                              row["created_at"], row["updated_at"]])
         QApplication.clipboard().setText(output.getvalue())
-        self.server_note.setText("Last successful page (stale) copied as CSV." if self._server_stale
-                                 else "Displayed page copied as CSV.")
+        if grouped:
+            self.server_note.setText("Latest 10 receipts per selected account, filtered as displayed, copied as CSV. Select an individual account for older pages.")
+        else:
+            self.server_note.setText("Last successful page (stale) copied as CSV." if self._server_stale
+                                     else "Displayed page copied as CSV.")
 
     def _toggle_diagnostics(self) -> None:
         show = not self.log_view.isVisible()
