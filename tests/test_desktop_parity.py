@@ -551,3 +551,52 @@ def test_military_disconnected_refresh_releases_pending_controls(qt_app):
         assert page.tables[0].rowCount() == 0
     finally:
         _dispose(window, qt_app)
+
+
+def test_completed_report_export_requires_current_selection_and_complete_snapshot(qt_app, monkeypatch, tmp_path):
+    from daedalus.desktop import appearance_page as module
+
+    page = module.AppearancePage()
+    calls, dialogs = [], []
+    target = tmp_path / "report.csv"
+    monkeypatch.setattr(module.QFileDialog, "getSaveFileName",
+                        lambda *args: (dialogs.append(True) or str(target), "CSV"))
+    page.world_reports_requested.connect(lambda *args: calls.append(args))
+    meta = {"report_id": "a" * 24, "completed_at": 1700000000, "shallow": True,
+            "partial": True, "island_count": 1}
+    inventory = {"account_id": "alpha", "reports": [meta]}
+    report = {"account_id": "alpha", **meta, "rows": [[1, 2, 11, 1, 2, 9, None, 12]]}
+    try:
+        page.set_admin_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                                 for aid in ("alpha", "beta")])
+        page.admin_account.setCurrentIndex(1)
+        page.world_refresh.click()
+        page.world_refresh.click()
+        assert calls == [("alpha", None)]
+        assert not page.world_refresh.isEnabled()
+        page.set_world_reports(inventory)
+        assert "bounded area" in page.world_picker.currentText()
+        assert page.world_export.isEnabled()
+        page.world_export.click()
+        assert calls[-1] == ("alpha", meta["report_id"])
+        assert not page.world_picker.isEnabled()
+        assert not page.world_export.isEnabled()
+        page.set_world_export(dict(report, rows=[]))
+        assert dialogs == []
+        assert not target.exists()
+        page.world_refresh.click()
+        page.set_world_reports(inventory)
+        page.world_export.click()
+        page.admin_account.setCurrentIndex(2)
+        page.admin_account.setCurrentIndex(1)
+        page.set_world_export(report)
+        assert dialogs == []
+        page.world_refresh.click()
+        page.set_world_reports(inventory)
+        page.world_export.click()
+        page.set_world_export(report)
+        assert dialogs == [True]
+        assert target.read_text().splitlines()[-1] == "1,2,11,1,2,9,,12"
+        assert "Exported 1 island rows" in page.world_note.text()
+    finally:
+        _dispose(page, qt_app)

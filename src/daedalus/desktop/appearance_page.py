@@ -275,6 +275,7 @@ class AppearancePage(QWidget):
         self.world_note.setWordWrap(True)
         layout.addWidget(self.world_note)
         self._world_metadata = []
+        self._world_pending = None
         layout.addStretch(1)
         layout = section("network", "Network")
         layout.addWidget(SubtitleLabel("Approved proxy profiles"))
@@ -549,26 +550,34 @@ class AppearancePage(QWidget):
             self.proxy_note.setText("Network profile unavailable or outcome uncertain. Refresh before retrying.")
 
     def _reset_world_reports(self):
+        self._world_pending = None
         self._world_metadata = []
         self.world_picker.clear()
         self.world_export.setEnabled(False)
         self.world_refresh.setEnabled(isinstance(self.admin_account.currentData(), str))
         self.world_note.clear()
+        self._world_controls()
 
     def _world_controls(self, *_args):
-        self.world_export.setEnabled(isinstance(self.world_picker.currentData(), str))
+        idle = self._world_pending is None
+        self.world_picker.setEnabled(idle)
+        self.world_refresh.setEnabled(idle and isinstance(self.admin_account.currentData(), str))
+        self.world_export.setEnabled(idle and isinstance(self.world_picker.currentData(), str))
 
     def _request_world_reports(self):
         account = self.admin_account.currentData()
-        if isinstance(account, str):
+        if isinstance(account, str) and self._world_pending is None:
             self._reset_world_reports()
+            self._world_pending = (account, None)
+            self._world_controls()
             self.world_note.setText("Reading completed aggregate reports…")
             self.world_reports_requested.emit(account, None)
 
     def _request_world_export(self):
         account, report_id = self.admin_account.currentData(), self.world_picker.currentData()
-        if isinstance(account, str) and isinstance(report_id, str):
-            self.world_export.setEnabled(False)
+        if isinstance(account, str) and isinstance(report_id, str) and self._world_pending is None:
+            self._world_pending = (account, report_id)
+            self._world_controls()
             self.world_note.setText("Validating every report page…")
             self.world_reports_requested.emit(account, report_id)
 
@@ -578,7 +587,7 @@ class AppearancePage(QWidget):
         from daedalus.world_reports import validate_world_reports
 
         account = self.admin_account.currentData()
-        if not isinstance(value, dict) or value.get("account_id") != account:
+        if self._world_pending != (account, None):
             return
         self._reset_world_reports()
         try:
@@ -591,22 +600,42 @@ class AppearancePage(QWidget):
             for row in self._world_metadata:
                 date = datetime.fromtimestamp(row["completed_at"], UTC).strftime("%Y-%m-%d %H:%M UTC")
                 kind = "Shallow" if row["shallow"] else "Detailed aggregate"
-                extent = "partial" if row["partial"] else "whole map"
+                extent = "bounded area" if row["partial"] else "whole map"
                 self.world_picker.addItem(f"{date} · {kind} · {extent} · {row['island_count']} islands",
                                           userData=row["report_id"])
         self._world_controls()
-        self.world_note.setText(f"{len(self._world_metadata)} completed reports. Only complete validated reports can be exported.")
+        self.world_note.setText(f"{len(self._world_metadata)} completed reports. Bounded-area reports cover only their selected area. Export validates every stored row.")
 
     def set_world_export(self, value):
         from pathlib import Path
 
-        from daedalus.world_reports import report_csv
+        from daedalus.world_reports import collect_report, report_csv
 
         account = self.admin_account.currentData()
-        if (not isinstance(value, dict) or value.get("account_id") != account
-                or value.get("report_id") != self.world_picker.currentData()):
+        report_id = self.world_picker.currentData()
+        if self._world_pending != (account, report_id) or report_id is None:
             return
+        self._world_pending = None
         self._world_controls()
+        # Revalidate the assembled document against the selected inventory.
+        # Never present a save dialog for a changed or incomplete snapshot.
+        try:
+            meta = next(row for row in self._world_metadata if row["report_id"] == report_id)
+            if (not isinstance(value, dict) or set(value) != set(meta) | {"account_id", "rows"}
+                    or value["account_id"] != account
+                    or any(value[k] != v for k, v in meta.items())
+                    or not isinstance(value["rows"], list)
+                    or len(value["rows"]) != meta["island_count"]):
+                raise ValueError("Report changed")
+            def page(offset):
+                end = min(offset + 1000, len(value["rows"]))
+                return {"account_id": account, **meta, "offset": offset,
+                        "rows": value["rows"][offset:end],
+                        "next_offset": end if end < len(value["rows"]) else None}
+            value = collect_report(page, account, report_id)
+        except (ValueError, StopIteration):
+            self.set_world_report_unavailable(account)
+            return
         filename, _ = QFileDialog.getSaveFileName(self, "Export aggregate map report",
                                                    "Daedalus-world-map.csv", "CSV files (*.csv)")
         if not filename:

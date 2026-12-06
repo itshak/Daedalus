@@ -150,3 +150,15 @@ Four parametrized native cases and three release-catalog tests passed on
 aiserver. Native URL opening was intercepted, and catalog calls were
 synthetic or explicitly offline. Physical installed-app/owner acceptance
 and final candidate verification remain outstanding.
+
+### T09/T10 — Existing aggregate report export
+
+The existing report reader distinguishes bounded-area reports from whole-map
+reports. Pending list/export requests disable duplicate requests and selection
+changes invalidate pending results. The native export validates the assembled
+document against the currently selected metadata and existing aggregate-row
+contract before offering a local save dialog. Incomplete or stale selections
+cannot save. Six focused native Settings and world-report tests passed on
+aiserver. Tests used synthetic report data and a temporary local CSV.
+No new game reads, scan methods, or execution capabilities were introduced.
+Physical visual and remaining report workflow acceptance remain open.
