@@ -1316,7 +1316,7 @@ def test_warehouse_report_survives_status_poll_and_same_client_handshake(app, mo
         ])
         assert page.table.rowCount() == 2
         assert page.print_button.isEnabled()
-        report_note = window.home_page._warehouse_report_note
+        assert window.home_page._warehouse_report_note == "2 account reports"
 
         changed = [dict(row, session_status="needs_assistance") for row in rows]
         window._on_completed("assistance_pending", {
@@ -1329,7 +1329,7 @@ def test_warehouse_report_survives_status_poll_and_same_client_handshake(app, mo
         window._on_completed("connect", handshake)
         assert page.table.rowCount() == 2
         assert page.print_button.isEnabled()
-        assert window.home_page._warehouse_report_note == report_note
+        assert window.home_page._warehouse_report_note == "Last report stale · refresh required"
 
         window._set_working_scope(["account-0"])
         assert page.table.rowCount() == 0
