@@ -1141,8 +1141,14 @@ class IPCServer:
 
         session = self._existing_session(request)
         if request.get("task") == "modifyProduction" and "priority" in request:
-            from ikabot.function.productionWorkforce import preview_priority_production
-            plans = preview_priority_production(session, request.get("city_id"), request["priority"])
+            from ikabot.function.productionWorkforce import (
+                ProductionAllocationsUnavailable, preview_priority_production,
+            )
+            try:
+                plans = preview_priority_production(session, request.get("city_id"), request["priority"])
+            except ProductionAllocationsUnavailable:
+                return {"status": "error", "error": "Production preview unavailable",
+                        "reason": "production_current_unknown"}
             return {"status": "ok", "world": f"s{session.mundo}-{session.servidor}",
                     "username": session.username, "plans": plans}
         plan = preview_native_workers(session, request.get("task"), request.get("city_id"),

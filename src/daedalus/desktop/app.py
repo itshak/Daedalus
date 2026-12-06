@@ -432,7 +432,7 @@ class APIWorker(QThread):
                         safe_reasons = {
                             422: {"Invalid worker draft", "Worker preview rejected"},
                             503: {"Real worker planner unavailable", "Worker preview unavailable",
-                                  "Protected production journal unavailable"},
+                                  "Protected production journal unavailable", "Current worker allocations unavailable"},
                         }
                         if str(exc) in safe_reasons.get(status, set()):
                             reason += f" — {exc}"
@@ -758,6 +758,7 @@ class MainWindow(FluentWindow):
         self._working_ids: list[str] | None = None
         self._scope_generation = 0
         self._warehouse_scope_identity = None
+        self._working_scope_identity = None
         self._pending_scope_refresh = False
         self._manage_all = False
         self._applying_scope = False
@@ -1768,10 +1769,11 @@ class MainWindow(FluentWindow):
         visible = self._authorized_accounts if self._manage_all else scoped
         self._applying_scope = True
         try:
-            self.accounts_page.set_accounts(visible)
-            self.accounts_page.set_report_exclusions(
-                {str(row["id"]) for row in visible} - {str(row["id"]) for row in scoped}
-            )
+            if visible != self.accounts_page._accounts:
+                self.accounts_page.set_accounts(visible)
+            excluded = {str(row["id"]) for row in visible} - {str(row["id"]) for row in scoped}
+            if excluded != self.accounts_page.report_exclusions():
+                self.accounts_page.set_report_exclusions(excluded)
             self.accounts_page.manage_all_button.setText(
                 "Show working scope" if self._manage_all else "Manage all accounts"
             )
@@ -1825,6 +1827,27 @@ class MainWindow(FluentWindow):
         self._save_gui_preferences()
 
     def _apply_working_scope(self) -> None:
+        rows = self._scope_rows()
+        ids = [str(row["id"]) for row in rows]
+        names = account_player_names([{k: row[k] for k in ("id", "player", "world") if k in row} for row in self._authorized_accounts])
+        self.scope_button.setText(
+            f"All accounts ({len(ids)})" if self._working_ids is None
+            else names[ids[0]] if len(ids) == 1 else f"{len(ids)} accounts selected"
+        )
+        self._render_scope_accounts()
+        self.appearance_page.set_report_scope(len(self._authorized_accounts), len(ids))
+        # Identical authorization/session observations (including reordered
+        # account rows) are not a new editing context. In particular a periodic
+        # assistance poll must not destroy in-progress drafts or valid tickets.
+        attached = self.accounts_page._connected_ids
+        identity = (self._active_backend_url, frozenset(
+            (str(row["id"]), str(row.get("world", "")), str(row.get("player", "")),
+             str(row.get("label", "")), row.get("enabled") is True,
+             str(row.get("session_status", "unknown"))) for row in rows
+        ), None if attached is None else frozenset(attached.intersection(ids)))
+        if identity == self._working_scope_identity:
+            return
+        self._working_scope_identity = identity
         self._scope_generation += 1
         self._preflight_queue.clear()
         self._pending_task_refresh = None
@@ -1842,14 +1865,6 @@ class MainWindow(FluentWindow):
         self._pending_shrine = None
         self._pending_piracy = None
         self._pending_construction_preview = None
-        rows = self._scope_rows()
-        ids = [str(row["id"]) for row in rows]
-        names = account_player_names([{k: row[k] for k in ("id", "player", "world") if k in row} for row in self._authorized_accounts])
-        self.scope_button.setText(
-            f"All accounts ({len(ids)})" if self._working_ids is None
-            else names[ids[0]] if len(ids) == 1 else f"{len(ids)} accounts selected"
-        )
-        self._render_scope_accounts()
         warehouse_identity = (self._active_backend_url, frozenset(
             (str(row["id"]), str(row.get("world", "")), str(row.get("player", "")))
             for row in rows
@@ -1869,7 +1884,6 @@ class MainWindow(FluentWindow):
             self.home_page._warehouse_report_note = "Not loaded"
         self.home_page._task_report_note = "Not checked"
         self.home_page.set_accounts(rows)
-        self.appearance_page.set_report_scope(len(self._authorized_accounts), len(ids))
         for view in self._task_views:
             view.set_accounts(rows)
             view.multi_table.setRowCount(0)
@@ -2443,6 +2457,7 @@ class MainWindow(FluentWindow):
             try:
                 # SSH forwarding uses a different random local port on every
                 # launch; scope private report choices by the trusted host.
+                self._working_scope_identity = None
                 prior_backend_url = self._active_backend_url
                 self._active_backend_url = (
                     "ssh://" + self._active_ssh_destination
@@ -2591,8 +2606,7 @@ class MainWindow(FluentWindow):
             rows = payload.get("accounts")
             if isinstance(rows, list):
                 self.accounts_page.set_connected_ids(payload.get("connected_accounts"))
-                if rows != self.accounts_page._accounts:
-                    self._show_accounts(rows)
+                self._show_accounts(rows)
                 self._recovery_followup = ("recovery_index", "")
             for ticket in payload.get("tickets", []):
                 ticket_id = ticket.get("ticket_id")
@@ -2715,6 +2729,7 @@ class MainWindow(FluentWindow):
         elif action == "connected_accounts":
             assert payload is None or isinstance(payload, list)
             self.accounts_page.set_connected_ids(payload)
+            self._apply_working_scope()
             logger.info("IkaBot existing-session status refreshed")
             self._recovery_followup = ("recovery_index", "")
         elif action == "capabilities":
@@ -2954,10 +2969,10 @@ class MainWindow(FluentWindow):
         for row in visible:
             if row.get("id") == account_id:
                 row["session_status"] = "authenticated"
-        self._show_accounts(visible)
         attached = set(self.accounts_page._connected_ids or ())
         attached.add(account_id)
         self.accounts_page.set_connected_ids(sorted(attached))
+        self._show_accounts(visible)
 
     def _show_accounts(self, data: object) -> None:
         assert isinstance(data, list)
@@ -2981,6 +2996,8 @@ class MainWindow(FluentWindow):
 
     def _stale_scope_read(self, action: str) -> bool:
         generation = getattr(self._worker, "scope_generation", self._scope_generation)
+        if action in {"production_start", "production_reconcile"}:
+            return getattr(self._worker, "client", self.client) is not self.client
         return generation != self._scope_generation and (
             action.startswith("task_") and action not in {
                 "task_start", "task_stop", "task_start_batch", "task_reconcile", "task_queue_change",
@@ -3004,8 +3021,7 @@ class MainWindow(FluentWindow):
         if action in {"accounts", "assistance_pending"}:
             self.accounts_page.set_connected_ids(None)
             rows = [dict(row, session_status="unknown") for row in self._authorized_accounts]
-            if rows != self._authorized_accounts:
-                self._show_accounts(rows)
+            self._show_accounts(rows)
         if action == "proxy_profiles":
             self.appearance_page.set_proxy_unavailable(getattr(self._worker, "account_id", None))
         if action == "world_reports":

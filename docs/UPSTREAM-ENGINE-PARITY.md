@@ -345,3 +345,7 @@ when a conflict appears after review) rather than suggesting an uncertain
 launch. Do not interrupt, replay or automatically stop existing transport
 jobs. Zero currently free vessels remains compatible with a reviewed
 warehouse transfer when the account otherwise meets the prerequisites.
+
+### Production preview observation diagnostics (2026-12-06)
+
+Live capacity observations can be valid while both current allocations are unknown. The priority planner already refuses to calculate a donor release from that state. The existing refusal now has a typed exception and one fixed IPC error code, without raw exception strings or game responses. The API/client preserve that specific reason. This changes only the failure projection, not upstream request forms, production calculations, waiting, assignments, or reconciliation. No alternative slider key or current count is guessed. Actual extraction of current counts from the live game remains an acceptance blocker; a source-backed field observation is required before changing the parser.

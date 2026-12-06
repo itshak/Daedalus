@@ -34,7 +34,12 @@ from daedalus.account_sessions import (
 from daedalus.accounts import Account, AccountConfigError, load_accounts
 from daedalus.auth_assistance import AssistanceBroker, AssistanceConflict
 from daedalus.demo import demo_accounts, demo_cities, demo_warehouses
-from daedalus.engine_ipc import EngineIPCUnavailable, ExistingIPCClient, FillPreviewUnavailable
+from daedalus.engine_ipc import (
+    EngineIPCUnavailable,
+    ExistingIPCClient,
+    FillPreviewUnavailable,
+    ProductionAllocationsUnavailable,
+)
 from daedalus.engine_registry import inspect_engine
 from daedalus.login_vault import (
     LoginVaultUnavailable,
@@ -1063,6 +1068,8 @@ def create_app(
             plan = ipc_client.worker_preview(account, city_id, task, clean)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail="Worker preview rejected") from exc
+        except ProductionAllocationsUnavailable as exc:
+            raise HTTPException(status_code=503, detail="Current worker allocations unavailable") from exc
         except EngineIPCUnavailable as exc:
             raise HTTPException(status_code=503, detail="Worker preview unavailable") from exc
         config = plan.pop("config")

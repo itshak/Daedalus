@@ -765,3 +765,18 @@ def test_task_telemetry_real_loopback_to_native_client_and_api(tmp_path):
                 ipc.task_telemetry(other,engine_id,0)
         finally:
             ctl.close()
+
+
+@pytest.mark.parametrize("reason,expected", [("production_current_unknown", "Current worker allocations unavailable"),
+                                            ("private-unreviewed-content", "IkaBot IPC request failed")])
+def test_priority_preview_ipc_exposes_only_fixed_observation_error(tmp_path, reason, expected):
+    from daedalus.engine_ipc import ProductionAllocationsUnavailable
+
+    with fake_worker(tmp_path, lambda _: {"status": "error", "reason": reason}) as (ipc, requests, _):
+        draft = {"priority": [{"city_id": 42, "draft": {"resource": "wood", "mode": "maximum",
+                  "amount": None, "overcharge": False, "available_only": False, "allow_fallback": True}}]}
+        with pytest.raises(EngineIPCUnavailable, match=expected) as failure:
+            ipc.request("preview_workers_existing", account=ALPHA, city_id=42,
+                        worker_task="modifyProduction", worker_draft=draft)
+        assert isinstance(failure.value, ProductionAllocationsUnavailable) == (reason == "production_current_unknown")
+        assert len(requests) == 1

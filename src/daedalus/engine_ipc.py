@@ -64,6 +64,13 @@ class EngineIPCUnavailable(RuntimeError):
     """A safe, nonsecret reason why no compatible engine is reachable."""
 
 
+class ProductionAllocationsUnavailable(EngineIPCUnavailable):
+    """A fixed reason, never a raw worker exception or game response."""
+
+    def __init__(self):
+        super().__init__("Current worker allocations unavailable")
+
+
 class FillPreviewUnavailable(EngineIPCUnavailable):
     """Only fixed, nonsecret warehouse preview errors are permitted."""
 
@@ -321,6 +328,11 @@ class ExistingIPCClient:
         if (payload.get("action") == "preview_fill_existing" and isinstance(reply, dict)
                 and reply.get("status") == "error" and "reason" in reply):
             raise FillPreviewUnavailable(reply["reason"])
+        if (payload.get("action") == "preview_workers_existing"
+                and payload.get("task") == "modifyProduction" and "priority" in payload
+                and isinstance(reply, dict) and reply.get("status") == "error"
+                and reply.get("reason") == "production_current_unknown"):
+            raise ProductionAllocationsUnavailable()
         if not isinstance(reply, dict) or reply.get("status") != "ok":
             # Engine errors may contain account data or cookie fragments.
             raise EngineIPCUnavailable("IkaBot IPC request failed")

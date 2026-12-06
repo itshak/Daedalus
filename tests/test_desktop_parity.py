@@ -403,3 +403,44 @@ def test_warehouse_report_survives_same_backend_health_refresh(qt_app, monkeypat
         assert not page.export_button.isEnabled()
     finally:
         _dispose(window, qt_app)
+
+
+def test_unchanged_worker_poll_preserves_command_draft_and_inventory(qt_app, monkeypatch):
+    import daedalus.desktop.app as module
+    from daedalus.gui_preferences import GuiPreferences
+
+    monkeypatch.setattr(module, "load_gui_preferences", lambda: GuiPreferences())
+    monkeypatch.setattr(module, "save_gui_preferences", lambda _: None)
+    window = MainWindow()
+    try:
+        window._active_backend_url = "https://synthetic.example"
+        rows = [{"id": aid, "world": "s1-en", "player": aid,
+                 "enabled": True, "session_status": "authenticated"}
+                for aid in ("alpha", "beta")]
+        window.accounts_page.set_connected_ids(["alpha", "beta"])
+        window._show_accounts(rows)
+        window._show_capabilities({"structured_engine_dispatch": True, "operations": [
+            {"name": "alertAttacks", "kind": "background_task", "config_fields": [
+                {"name": "minutes", "type": "integer", "default": 20}]}]})
+        page = window.tasks_page
+        page.select_task("alertAttacks")
+        page.set_preflight({"account_id": "alpha", "task": "alertAttacks", "ready": True})
+        field = page._form_inputs["minutes"]
+        field.setValue(47)
+        page.confirm_box.setChecked(True)
+        production = window.production_page
+        production.set_cities("alpha", [{"id": 101, "name": "Sample"}])
+        generation = window._scope_generation
+        window._on_completed("assistance_pending", {"accounts": list(reversed(rows)),
+                             "connected_accounts": ["beta", "alpha"], "tickets": []})
+        assert window._scope_generation == generation
+        assert page._form_inputs["minutes"] is field
+        assert field.value() == 47 and page.confirm_box.isChecked()
+        assert ("alpha", 101) in production._cities
+        window._on_completed("connected_accounts", ["beta"])
+        assert window._scope_generation > generation
+        assert not page.confirm_box.isChecked()
+        assert not production._cities
+        assert not page.start_button.isEnabled()
+    finally:
+        _dispose(window, qt_app)

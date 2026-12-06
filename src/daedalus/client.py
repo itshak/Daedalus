@@ -114,7 +114,7 @@ class DaedalusClient:
                 "/worker-plan": {
                     422: {"Invalid worker draft", "Worker preview rejected"},
                     503: {"Real worker planner unavailable", "Worker preview unavailable",
-                          "Protected production journal unavailable"},
+                          "Protected production journal unavailable", "Current worker allocations unavailable"},
                 },
                 "/construction-preview": {
                     422: {"Invalid city", "Choose valid building targets", "Invalid building target",

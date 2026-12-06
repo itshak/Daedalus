@@ -475,6 +475,7 @@ def test_client_trainable_catalog_wrong_account_rejected():
 
 @pytest.mark.parametrize("path, status, detail", [
     ("accounts/alpha/cities/1/worker-plan", 503, "Protected production journal unavailable"),
+    ("accounts/alpha/cities/1/worker-plan", 503, "Current worker allocations unavailable"),
     ("accounts/alpha/cities/1/construction-preview", 503, "Authenticated construction preview unavailable"),
     ("accounts/alpha/cities/1/worker-plan", 422, "Worker preview rejected"),
 ])

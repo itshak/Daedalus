@@ -64,6 +64,8 @@ class ProductionPage(QWidget):
         self._excluded = set()
         self._command_account_ids = None
         self._target_keys = []
+        self._target_issues = {}
+        self._nonmatching_count = 0
         self._history = []
         self._reconciliation = None
         layout = QVBoxLayout(self)
@@ -136,12 +138,13 @@ class ProductionPage(QWidget):
                                         "Unused donor workers are restored after a reviewed fallback.")
         self.policy_note.setWordWrap(True)
         layout.addWidget(self.policy_note)
-        self.targets = _table(["Include", "Account", "City"])
+        self.targets = _table(["Include", "Account", "City", "Readiness"])
         self.targets.setAccessibleName("Cities for reviewed allocation")
         target_header = self.targets.horizontalHeader()
         target_header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
         target_header.setSectionResizeMode(1, QHeaderView.Stretch)
         target_header.setSectionResizeMode(2, QHeaderView.Stretch)
+        target_header.setSectionResizeMode(3, QHeaderView.Stretch)
         self.targets.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.targets.itemChanged.connect(self._target_changed)
         layout.addWidget(self.targets, 1)
@@ -269,13 +272,52 @@ class ProductionPage(QWidget):
             if self._blocked_review:
                 self._discard_review()
 
+    def _target_issue(self, key, resource):
+        """Explain missing observations without inferring current allocations."""
+        result = self._results.get(key)
+        if result is None:
+            return "Inventory unavailable" if key in self._unavailable else "Inventory not loaded"
+        sites = result["sites"]
+        if resource in BUILDING_WORKFORCE:
+            site = sites[resource]
+            if not site["available"]:
+                return "Building worker slider unavailable"
+            if type(site.get("maximum")) is not int:
+                return "Building capacity unknown"
+            return None
+        for kind in ("resource", "tradegood"):
+            site = sites[kind]
+            if not site["available"]:
+                return "Resource worker slider unavailable"
+            if type(site.get("current")) is not int:
+                return "Current worker allocation unknown"
+        # Remaining capacity/population constraints depend on the selected
+        # reviewed policy and the authoritative backend planner, not a guess.
+        return None
+
     def _render_targets(self, names):
         resource = self.resource_combo.currentData()
         chosen = set(self.command_account_ids())
-        self._target_keys = [key for key, result in self._results.items()
-                             if key[0] in chosen and
-                             (result["sites"][resource]["available"] if resource in BUILDING_WORKFORCE
-                              else resource in ("all", "wood") or resource == result["luxury"])]
+        self._target_keys = []
+        self._target_issues = {}
+        self._nonmatching_count = 0
+        for key in self._cities:
+            if key[0] not in chosen:
+                continue
+            result = self._results.get(key)
+            if result is not None:
+                if resource in BUILDING_WORKFORCE:
+                    site = result["sites"][resource]
+                    if not site["available"] and site.get("reason") == "building_absent":
+                        self._nonmatching_count += 1
+                        continue
+                elif resource not in ("all", "wood") and resource != result["luxury"]:
+                    self._nonmatching_count += 1
+                    continue
+            self._target_keys.append(key)
+            issue = self._target_issue(key, resource)
+            if issue:
+                self._target_issues[key] = issue
         self.targets.blockSignals(True)
         try:
             self.targets.setRowCount(len(self._target_keys))
@@ -285,9 +327,11 @@ class ProductionPage(QWidget):
                 selected.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable | Qt.ItemIsSelectable)
                 selected.setCheckState(Qt.Unchecked if key in self._excluded else Qt.Checked)
                 self.targets.setItem(i, 0, selected)
-                for column, value in ((1, names[aid]), (2, self._cities[key])):
+                for column, value in ((1, names[aid]), (2, self._cities[key]),
+                                      (3, self._target_issues.get(key, "Ready to preview"))):
                     item = QTableWidgetItem(value)
                     item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+                    item.setToolTip(value)
                     self.targets.setItem(i, column, item)
         finally:
             self.targets.blockSignals(False)
@@ -299,6 +343,16 @@ class ProductionPage(QWidget):
         if not self.preview_button.isEnabled():
             return
         grouped = {}
+        names = account_player_names(list(self._accounts.values()))
+        blocked = [key for key in self._target_keys
+                   if key not in self._excluded and key in self._target_issues]
+        if blocked:
+            first = blocked[0]
+            reason = self._target_issues[first]
+            self.status.setText(f"{len(blocked)} selected cities cannot be reviewed. "
+                                f"{names[first[0]]} · {self._cities[first]}: {reason}. "
+                                "Refresh or explicitly exclude affected cities. No assignments started.")
+            return
         resource = self.resource_combo.currentData()
         include_extra = self.mode.currentData() == "maximum_extra"
         task = BUILDING_WORKFORCE.get(resource, "modifyProduction")
@@ -640,5 +694,6 @@ class ProductionPage(QWidget):
         self.review_table.setColumnHidden(4, selected in BUILDING_WORKFORCE)
         self.review_table.setColumnHidden(5, selected in BUILDING_WORKFORCE)
         self.status.setText(f"{len(self._results)} city observations · "
-                            f"{len(self._target_keys)} matching cities in selected accounts. "
+                            f"{len(self._target_keys)} candidate cities · {len(self._target_issues)} need attention · "
+                            f"{self._nonmatching_count} do not match the resource/building. "
                             "Unknown values are not zero.")

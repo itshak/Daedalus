@@ -45,7 +45,7 @@ def page():
 @pytest.mark.parametrize("preset,desired,release", [(0, 750, 250), (1, 900, 400)])
 def test_maximum_presets_are_automatic_and_account_bound(page, preset, desired, release, monkeypatch):
     assert page.mode.count() == 2
-    assert page.targets.columnCount() == 3
+    assert page.targets.columnCount() == 4
     page.mode.setCurrentIndex(preset)
     grouped = []
     page.preview_requested.connect(grouped.append)
@@ -96,7 +96,7 @@ def test_missing_selected_account_blocks_preview(page):
     page.preview_requested.connect(requests.append)
     page.preview_button.click()
     assert not requests
-    assert "No eligible selected cities" in page.status.text()
+    assert "Inventory unavailable" in page.status.text()
     page.set_command_accounts(["alpha"])
     page.preview_button.click()
     assert set(requests[0]) == {"alpha"}
@@ -241,3 +241,36 @@ def test_partial_production_review_keeps_completed_rows_without_consent(page):
     assert "Beta" in page.status.text()
     page.set_command_accounts(["alpha"])
     assert page.review_table.rowCount() == 0
+
+
+def test_live_shape_missing_current_counts_is_explicitly_blocked(page):
+    # Reproduces the observed presence/type pattern, not private game data.
+    page._results["alpha", 101]["sites"]["resource"]["current"] = None
+    page._results["alpha", 101]["sites"]["tradegood"]["current"] = None
+    page._render()
+    assert page.targets.item(0, 3).text() == "Current worker allocation unknown"
+    calls = []
+    page.preview_requested.connect(calls.append)
+    page.preview_button.click()
+    assert not calls
+    assert "Current worker allocation unknown" in page.status.text()
+    assert not page.confirm_button.isEnabled()
+    page.set_command_accounts(["beta"])
+    page.preview_button.click()
+    assert set(calls[0]) == {"beta"}
+
+
+def test_unknown_city_in_otherwise_valid_account_requires_explicit_exclusion(page):
+    from PySide6.QtCore import Qt
+
+    page.set_cities("alpha", [{"id": 303, "name": "Unavailable sample"}])
+    page.set_unavailable("alpha", 303)
+    calls = []
+    page.preview_requested.connect(calls.append)
+    page.preview_button.click()
+    assert not calls and "Unavailable sample" in page.status.text()
+    index = page._target_keys.index(("alpha", 303))
+    page.targets.item(index, 0).setCheckState(Qt.Unchecked)
+    page.preview_button.click()
+    assert [row["city_id"] for row in calls[0]["alpha"]] == [101]
+    assert [row["city_id"] for row in calls[0]["beta"]] == [202]

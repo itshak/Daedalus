@@ -86,6 +86,10 @@ def validate_draft(draft):
     return dict(draft)
 
 
+class ProductionAllocationsUnavailable(ValueError):
+    """Current target or donor allocation is not authoritatively observable."""
+
+
 def plan_city_production(observed, draft):
     """Compute a reviewed single-resource plan; never guess population.
 
@@ -102,7 +106,7 @@ def plan_city_production(observed, draft):
     target, donor = (observed.get("sites", {}).get(k, {}) for k in (kind, donor_kind))
     if any(site.get("available") is not True or any(_count(site.get(k)) is None
             for k in ("current",)) for site in (target, donor)):
-        raise ValueError("Both current allocations and capacities must be known")
+        raise ProductionAllocationsUnavailable("Both current allocations and capacities must be known")
     normal, extra, before, donor_before = (target["maximum"], target["extra"],
                                           target["current"], donor["current"])
     mode, amount = draft["mode"], draft["amount"]
