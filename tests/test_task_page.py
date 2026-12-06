@@ -1258,3 +1258,26 @@ def test_batch_receipts_distinguish_queued_uncertain_and_unattempted(page):
     assert page.batch_receipt_table.rowCount() == 3
     page.reset_backend_context()
     assert page.batch_receipt_table.rowCount() == 0
+
+
+def test_common_warehouse_policy_never_copies_city_selection(page):
+    from daedalus.engine_registry import inspect_engine
+
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == "fillCityWarehouse")
+    page.set_capabilities([cap.to_dict()], True)
+    page.set_cities("alpha", [{"id": 101, "name": "Alpha port"}])
+    page.set_cities("beta", [{"id": 202, "name": "Beta port"}])
+    page.select_account("alpha")
+    page._form_inputs["destination_city"].setCurrentIndex(1)
+    page._form_inputs["resource"].setCurrentIndex(3)
+    page._form_inputs["useFreighters"].setChecked(True)
+    common = page._shared_policy_values()
+    assert set(common) == {"resource", "useFreighters"}
+    page.select_account("beta")
+    page._restore_shared_policy(common)
+    assert page._form_inputs["resource"].currentIndex() == 3
+    assert page._form_inputs["useFreighters"].isChecked()
+    assert page._form_inputs["destination_city"].currentIndex() == 0
+    assert not page.confirm_box.isChecked()

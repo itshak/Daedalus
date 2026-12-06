@@ -10,8 +10,9 @@ import json
 import re
 import time
 import uuid
+from typing import ClassVar
 
-from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QDialog,
     QDoubleSpinBox,
@@ -38,6 +39,7 @@ from qfluentwidgets import (
     ComboBox,
     DoubleSpinBox,
     LineEdit,
+    ListWidget,
     Pivot,
     PrimaryPushButton,
     PushButton,
@@ -172,12 +174,14 @@ class TasksPage(QWidget):
     shrine_requested = Signal(str)
     pirate_fortresses_requested = Signal(str)
 
-    def __init__(self, parent=None, *, workflow: str | None = None) -> None:
+    def __init__(self, parent=None, *, workflow: str | None = None, guided_workspace: bool = False) -> None:
         super().__init__(parent)
         if workflow not in {None, "wine", "construction"}:
             raise ValueError("Unsupported native task workflow")
         self._workflow = workflow
-        self.shared_production_editor = False
+        self.shared_production_editor = guided_workspace
+        self._guided_workspace = guided_workspace
+        self._editor_open = False
         self._template_filter: str | None = None
         self.setObjectName("tasks_page" if workflow is None else f"{workflow}_page")
         self._account_ids: list[str] = []
@@ -235,7 +239,19 @@ class TasksPage(QWidget):
         # approval/launch actions visible in a compact, keyboard-reachable
         # footer instead of burying them beneath large live-data tables.
         configure_root = QWidget(self.stack)
-        configure_layout = QVBoxLayout(configure_root)
+        workspace_layout = QHBoxLayout(configure_root)
+        workspace_layout.setContentsMargins(0, 0, 0, 0)
+        workspace_layout.setSpacing(12)
+        self.chooser_panel = QWidget(configure_root)
+        self.chooser_panel.setMaximumWidth(320)
+        chooser_layout = QVBoxLayout(self.chooser_panel)
+        chooser_layout.setContentsMargins(4, 8, 4, 8)
+        chooser_layout.setSpacing(8)
+        workspace_layout.addWidget(self.chooser_panel)
+        self.chooser_panel.hide()
+        self.editor_panel = QWidget(configure_root)
+        workspace_layout.addWidget(self.editor_panel, 1)
+        configure_layout = QVBoxLayout(self.editor_panel)
         configure_layout.setContentsMargins(0, 0, 0, 0)
         configure_layout.setSpacing(0)
         configure_layout.addWidget(scroll, 1)
@@ -252,9 +268,8 @@ class TasksPage(QWidget):
             "Construction automation" if workflow == "construction" else
             "Automations"
         )
-        layout.addWidget(PageHeading(
-            title, "Choose an action, select its accounts, then review and start."
-        ))
+        self.command_heading = PageHeading(title, "Choose an action, select its accounts, then review and start.")
+        layout.addWidget(self.command_heading)
         self.status_label = CaptionLabel(
             "Connect to your backend to configure an automation."
         )
@@ -338,7 +353,14 @@ class TasksPage(QWidget):
                 onClick=lambda _checked=False, index=index: self.category_combo.setCurrentIndex(index),
             )
         self.group_tabs.setCurrentItem("group-0")
-        layout.addWidget(self.group_tabs)
+        if guided_workspace:
+            self.group_tabs.hide()
+            chooser_layout.addWidget(SubtitleLabel("Choose an automation"))
+            self.category_combo.setAccessibleName("Automation category")
+            chooser_layout.addWidget(self.category_combo)
+            self.category_combo.show()
+        else:
+            layout.addWidget(self.group_tabs)
         filter_row = QHBoxLayout()
         self.search_input = SearchLineEdit()
         self.search_input.setPlaceholderText("Search automations")
@@ -353,7 +375,21 @@ class TasksPage(QWidget):
         self._gallery_open = False
         self.browse_button.clicked.connect(self._toggle_gallery)
         filter_row.addWidget(self.browse_button)
-        layout.addLayout(filter_row)
+        self.action_list = ListWidget(self.chooser_panel)
+        self.action_list.setAccessibleName("Available automation commands")
+        self.action_list.setWordWrap(False)
+        self.action_list.setSpacing(2)
+        self.action_list.itemActivated.connect(self._open_action_item)
+        self.action_list.itemClicked.connect(self._open_action_item)
+        self.action_count = CaptionLabel("")
+        self.action_count.setWordWrap(True)
+        if guided_workspace:
+            chooser_layout.addLayout(filter_row)
+            self.browse_button.hide()
+            chooser_layout.addWidget(self.action_list, 1)
+            chooser_layout.addWidget(self.action_count)
+        else:
+            layout.addLayout(filter_row)
         self.discovery_scroll = QScrollArea(self)
         self.discovery_scroll.setWidgetResizable(True)
         self.discovery_scroll.setFrameShape(QScrollArea.NoFrame)
@@ -372,10 +408,19 @@ class TasksPage(QWidget):
         layout.addWidget(self.discovery_note)
 
         task_row = QHBoxLayout()
-        task_row.addWidget(BodyLabel("Action"))
+        self.action_label = BodyLabel("Action")
+        task_row.addWidget(self.action_label)
         self.task_combo = ComboBox()
         task_row.addWidget(self.task_combo, 1)
         layout.addLayout(task_row)
+        self.editor_back = PushButton("‹ All automations")
+        self.editor_back.setAccessibleName("Back to automation list")
+        self.editor_back.clicked.connect(self.show_action_chooser)
+        layout.addWidget(self.editor_back)
+        self.editor_back.hide()
+        if guided_workspace:
+            self.action_label.hide()
+            self.task_combo.hide()
         layout.addLayout(self.command_scope_row)
         self.task_description = CaptionLabel(
             "Choose an automation. The game engine checks all parameters before launch."
@@ -498,6 +543,8 @@ class TasksPage(QWidget):
         footer_layout.addLayout(batch_row)
         footer_layout.addWidget(self.bulk_note)
         configure_layout.addWidget(self.configure_footer)
+        if guided_workspace:
+            footer_layout.insertWidget(0, self.construction_preview_button)
 
         running_panel = QWidget(self.stack)
         layout = QVBoxLayout(running_panel)
@@ -656,6 +703,35 @@ class TasksPage(QWidget):
         self.catalog_panel.configure_requested.connect(self.select_task)
         self._show_section(0)
         self._set_controls()
+        self._update_workspace_layout()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_workspace_layout()
+
+    def _update_workspace_layout(self):
+        if not getattr(self, "_guided_workspace", False) or not hasattr(self, "editor_back"):
+            return
+        wide = self.width() >= 950
+        self.chooser_panel.setMaximumWidth(310 if wide else 16777215)
+        self.chooser_panel.setVisible(wide or not self._editor_open)
+        self.editor_panel.setVisible(wide or self._editor_open)
+        self.editor_back.setVisible(not wide and self._editor_open)
+
+    def show_action_chooser(self):
+        self._editor_open = False
+        self._update_workspace_layout()
+        self.search_input.setFocus()
+
+    def _open_action_item(self, item):
+        name = item.data(Qt.UserRole)
+        if name not in self._task_names:
+            return
+        if self.selected_task_name() != name:
+            self.task_combo.setCurrentIndex(self._task_names.index(name))
+        self._editor_open = True
+        self._update_workspace_layout()
+        self._show_section(0)
 
     def _toggle_gallery(self) -> None:
         self._gallery_open = not self._gallery_open
@@ -773,8 +849,10 @@ class TasksPage(QWidget):
         self._template_filter = None
         self.category_combo.setCurrentIndex(0)
         self.search_input.clear()
-        self._filter_tasks()
+        self._filter_tasks(force=True)
         self.task_combo.setCurrentIndex(self._task_names.index(task_name))
+        self._editor_open = True
+        self._update_workspace_layout()
         self._show_section(0)
         return True
 
@@ -1937,7 +2015,7 @@ class TasksPage(QWidget):
         if self.shared_production_editor:
             self.choose_bulk_button.setVisible(task in BATCH_TASKS | BATCH_REVIEW_TASKS and task != "vacationMode")
             if task in BATCH_TASKS:
-                self.start_button.setText(f"Review & start ({count})…")
+                self.start_button.setText(f"Review and start ({count})…")
             else:
                 self.start_button.setText("Review and start…")
         if self.shared_production_editor and task in BATCH_TASKS and not can_start:
@@ -2100,6 +2178,46 @@ class TasksPage(QWidget):
             self._review_queue.pop(list(self._review_queue)[index])
             self._render_review_queue()
 
+    # Only source-defined, account-independent policy fields are transferable.
+    # Never preserve live IDs, offers, slots, coordinates, observed quantities,
+    # or compound editors when moving between accounts.
+    _SHARED_POLICY_FIELDS: ClassVar[dict[str, set[str]]] = {
+        "fillCityWarehouse": {"resource", "useFreighters"},
+        "consolidateResources": {"shipType", "intervalInHours"},
+        "donate": {"project", "amount"},
+        "distributeResources": {"resource", "mode", "useFreighters"},
+        "resourceTransportManager": {"mode", "send_mode", "interval_hours", "useFreighters", "notify"},
+        "searchForIslandSpaces": {"time", "fights"},
+    }
+
+    def _shared_policy_values(self):
+        values = {}
+        for key in self._SHARED_POLICY_FIELDS.get(self.selected_task_name(), set()):
+            widget = self._form_inputs.get(key)
+            if isinstance(widget, ComboBox) and not widget.property("city_picker"):
+                values[key] = ("choice", widget.currentText())
+            elif isinstance(widget, CheckBox):
+                values[key] = ("check", widget.isChecked())
+            elif isinstance(widget, (QSpinBox, QDoubleSpinBox)):
+                values[key] = ("number", widget.value())
+            elif isinstance(widget, LineEdit):
+                values[key] = ("text", widget.text())
+        return values
+
+    def _restore_shared_policy(self, values):
+        for key, (kind, value) in values.items():
+            widget = self._form_inputs.get(key)
+            if kind == "choice" and isinstance(widget, ComboBox) and not widget.property("city_picker"):
+                index = widget.findText(value)
+                if index >= 0:
+                    widget.setCurrentIndex(index)
+            elif kind == "check" and isinstance(widget, CheckBox):
+                widget.setChecked(value)
+            elif kind == "number" and isinstance(widget, (QSpinBox, QDoubleSpinBox)):
+                widget.setValue(value)
+            elif kind == "text" and isinstance(widget, LineEdit):
+                widget.setText(value)
+
     def _queue_review(self):
         ticket = self._current_review_ticket()
         account, task = self.selected_account_id(), self.selected_task_name()
@@ -2128,9 +2246,11 @@ class TasksPage(QWidget):
             remaining = [aid for aid in self._bulk_account_ids
                          if aid not in self._review_queue and aid in self._account_ids]
             if remaining:
+                common = self._shared_policy_values()
                 self.select_account(remaining[0])
+                self._restore_shared_policy(common)
                 self._show_section(0)
-                self.building_note.setText("Next selected account: choose its own targets and prepare a preview.")
+                self.building_note.setText("Next account: shared settings retained where applicable. Choose its own targets and prepare a fresh preview.")
                 return
         self._show_section(3)
 
@@ -2323,10 +2443,10 @@ class TasksPage(QWidget):
         )
         self.status_label.setVisible(not (enabled and self._all_task_names))
         self._clear()
-        self._filter_tasks()
+        self._filter_tasks(force=True)
         self._update_bulk_buttons()
 
-    def _filter_tasks(self, *_args: object) -> None:
+    def _filter_tasks(self, *_args: object, force: bool = False) -> None:
         old = self.selected_task_name()
         category = self.category_combo.currentText() or _CATEGORIES[0]
         self.group_tabs.setCurrentItem(f"group-{self.category_combo.currentIndex()}")
@@ -2346,8 +2466,22 @@ class TasksPage(QWidget):
                 self.task_combo.setCurrentIndex(self._task_names.index(old))
         finally:
             self.task_combo.blockSignals(False)
-        self._selected_task_changed()
-        self._render_discovery()
+        if force or not self._guided_workspace or old != self.selected_task_name():
+            self._selected_task_changed()
+        if self._guided_workspace:
+            with QSignalBlocker(self.action_list):
+                self.action_list.clear()
+                for name in sorted(self._task_names, key=lambda n: (_category(n), _friendly_task(n))):
+                    item = QListWidgetItem(_friendly_task(name))
+                    item.setSizeHint(QSize(0, 38))
+                    item.setData(Qt.UserRole, name)
+                    item.setToolTip(f"{_category(name)} — {task_explanation(name)}")
+                    self.action_list.addItem(item)
+                    if name == self.selected_task_name():
+                        self.action_list.setCurrentItem(item)
+            self.action_count.setText(f"{len(self._task_names)} matching commands" if self._task_names else "No matching commands. Try another search or category.")
+        else:
+            self._render_discovery()
         self._update_bulk_buttons()
 
     def _render_discovery(self) -> None:
@@ -2504,6 +2638,12 @@ class TasksPage(QWidget):
         if show_buildings:
             self.building_note.setText("Choose a city to load its actual buildings.")
         fields = self._config_fields_by_task.get(name or "", [])
+        if self._guided_workspace:
+            self.command_heading.title.setText(_friendly_task(name) if name else "Choose an automation")
+            for i in range(self.action_list.count()):
+                if self.action_list.item(i).data(Qt.UserRole) == name:
+                    self.action_list.setCurrentRow(i)
+                    break
         self.task_description.setText(
             f"{_friendly_task(name)}  ·  {_category(name)}. {task_explanation(name)}"
             if name else "No automations match this filter."
@@ -2526,7 +2666,7 @@ class TasksPage(QWidget):
             )
         shared_production = self.shared_production_editor and name in WORKER_TASKS
         self.production_editor_button.setVisible(shared_production)
-        self.browse_button.setVisible(not self.shared_production_editor)
+        self.browse_button.setVisible(not self.shared_production_editor and not self._guided_workspace)
         if shared_production:
             self.account_label.hide()
             self.account_combo.hide()

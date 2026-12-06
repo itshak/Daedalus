@@ -787,8 +787,7 @@ class MainWindow(FluentWindow):
         # One authoritative automation workspace and one catalog instance.
         # Preserve the public operations_page alias for legacy navigation
         # callers without constructing a disconnected second catalog.
-        self.tasks_page = TasksPage(self)
-        self.tasks_page.shared_production_editor = True
+        self.tasks_page = TasksPage(self, guided_workspace=True)
         self.operations_page = self.tasks_page.catalog_panel
         self._task_views = (self.tasks_page,)
         self.log_page = LogPage(self)
@@ -1143,6 +1142,7 @@ class MainWindow(FluentWindow):
     def _focus_search(self) -> None:
         if self.stackedWidget.currentWidget() is self.tasks_page:
             self.tasks_page._show_section(0)
+            self.tasks_page.show_action_chooser()
             self.tasks_page.search_input.setFocus(Qt.ShortcutFocusReason)
             self.tasks_page.search_input.selectAll()
 

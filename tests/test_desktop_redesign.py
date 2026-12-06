@@ -395,3 +395,42 @@ def test_saved_https_reconnect_does_not_write_mac_keychain_again(app, monkeypatc
         assert "saved" in window.connection_page.keychain_status.text().lower()
     finally:
         window.close()
+
+
+def test_guided_chooser_is_complete_and_responsive(app):
+    from PySide6.QtCore import Qt
+
+    from daedalus.engine_registry import inspect_engine
+    from daedalus.operation_manifest import operation_workflow
+
+    page = TasksPage(guided_workspace=True)
+    try:
+        page.set_accounts(_accounts())
+        page.set_capabilities([{**item.to_dict(), "workflow": operation_workflow(item.name)}
+                               for item in inspect_engine()], True)
+        page.resize(800, 650)
+        page.show()
+        app.processEvents()
+        assert not page.chooser_panel.isHidden()
+        assert page.editor_panel.isHidden()
+        assert page.task_combo.isHidden()
+        assert page.action_list.count() == len(page._all_task_names)
+        page.search_input.setText("warehouse")
+        assert page.action_list.count() == 1
+        item = page.action_list.item(0)
+        assert item.data(Qt.UserRole) == "fillCityWarehouse"
+        page._open_action_item(item)
+        assert page.chooser_panel.isHidden() and not page.editor_panel.isHidden()
+        assert page.command_heading.title.text() == "Fill city warehouse"
+        assert not page.editor_back.isHidden()
+        page.show_action_chooser()
+        assert not page.chooser_panel.isHidden() and page.editor_panel.isHidden()
+        page.resize(1100, 750)
+        app.processEvents()
+        assert not page.chooser_panel.isHidden() and not page.editor_panel.isHidden()
+        assert page.editor_back.isHidden()
+        assert page.select_task("modifyAcademyWorkers")
+        assert not page.production_editor_button.isHidden()
+        assert page.configure_footer.isHidden()
+    finally:
+        page.close()

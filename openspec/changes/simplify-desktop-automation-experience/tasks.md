@@ -6,7 +6,7 @@
 - [ ] Capture synthetic macOS before/after screenshots at 900x650 and wide; review keyboard and dark/light.
 - [x] Reproduce combined Cocoa stylesheet crash; correct native window lifecycle and add theme/shutdown regression tests.
 ## 2. Shared shell
-- [ ] Consolidate search, category chooser, command editor and sticky review footer; preserve deep links and task monitor.
+- [x] Consolidate search, category chooser, command editor and sticky review footer; preserve deep links and task monitor.
 - [ ] Implement global scope inheritance and local All/Selected/One selection with per-account/city mapping, exclusions and clear count.
 - [ ] Add common field validation and structured sanitized errors; preserve draft and invalidate stale previews.
 ## 3. Resource workforce

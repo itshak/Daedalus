@@ -9,6 +9,7 @@ keychains, sessions, cookies or environment-provided access tokens.
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -65,8 +66,17 @@ def synthetic_operations():
             for item in inspect_engine()]
 
 
-def capture(output_dir: Path) -> list[Path]:
+def capture(output_dir: Path, *, automation_only: bool = False) -> list[Path]:
     output_dir.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "darwin":
+        # Suppress only this synthetic process's stale Python.app restoration
+        # prompt. Never change the owner's global macOS preferences.
+        from Foundation import NSArgumentDomain, NSUserDefaults
+
+        defaults = NSUserDefaults.standardUserDefaults()
+        arguments = dict(defaults.volatileDomainForName_(NSArgumentDomain))
+        arguments.update(ApplePersistenceIgnoreState=True, NSQuitAlwaysKeepsWindows=False)
+        defaults.setVolatileDomain_forName_(arguments, NSArgumentDomain)
     app = QApplication.instance() or QApplication(["capture-native-ui", "-style", "Fusion"])
 
     # The screenshot command cannot look up a saved backend or other private
@@ -145,13 +155,16 @@ def capture(output_dir: Path) -> list[Path]:
             ("warehouses", window.warehouses_page, None),
             *[("military-" + name, window.military_page, lambda i=i: window.military_page._select_mode(i))
               for i, name in enumerate(("troops", "fleet", "movements"))],
-            *[("automations-" + name, window.tasks_page, lambda i=i: window.tasks_page._show_section(i))
+            ("automation-chooser", window.tasks_page, lambda: (window.tasks_page._show_section(0), window.tasks_page.show_action_chooser())),
+            *[("automations-" + name, window.tasks_page, lambda i=i: (window.tasks_page.select_task("alertAttacks") if i == 0 else None, window.tasks_page._show_section(i)))
               for i, name in enumerate(("configure", "running", "history", "accounts", "catalog"))],
             ("activity", window.log_page, setup_monitor),
             ("connection", window.connection_page, None),
             *[("settings-" + name, window.appearance_page, lambda i=i: window.appearance_page.select_section(i))
               for i, name in enumerate(window.appearance_page.section_keys)],
         ]
+        if automation_only:
+            destinations = [entry for entry in destinations if entry[0] in {"automation-chooser", "automations-configure"}]
         created: list[Path] = []
         window.show()
         app.processEvents()
@@ -176,7 +189,7 @@ def capture(output_dir: Path) -> list[Path]:
                         if not window.grab().save(str(file), "PNG"):
                             raise RuntimeError(f"Could not capture synthetic {label} screenshot")
                         created.append(file)
-                    if width == 900:
+                    if width == 900 and not automation_only:
                         window.switchTo(window.tasks_page)
                         window.tasks_page._show_section(0)
                         for task in list(window.tasks_page._all_task_names):
@@ -201,8 +214,9 @@ def capture(output_dir: Path) -> list[Path]:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Synthetic native Daedalus UI screenshots")
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--automation-only", action="store_true", help="Capture only the automation chooser and editor")
     args = parser.parse_args()
-    images = capture(args.output_dir)
+    images = capture(args.output_dir, automation_only=args.automation_only)
     print(f"Captured {len(images)} synthetic Fluent UI screenshots")
 
 
