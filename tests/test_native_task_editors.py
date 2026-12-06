@@ -1939,3 +1939,48 @@ def test_fill_selected_sources_require_explicit_complete_scope(page):
     cities.item(1).setCheckState(Qt.Unchecked)
     selected.setChecked(False)
     assert "source_city_ids" not in page._form_config()
+
+def test_fill_stock_limit_controls_and_approval_invalidation(page):
+    from daedalus.engine_registry import inspect_engine
+    from daedalus.fill_warehouse_review import draft_fill
+
+    task = "fillCityWarehouse"
+    capability = next(c for c in inspect_engine() if c.name == task)
+    page.set_capabilities([capability.to_dict()], enabled=True)
+    page.set_cities("alpha", [{"id": 101, "name": "Athens"}, {"id": 102, "name": "Sparta"},
+                              {"id": 103, "name": "Olympia"}])
+    page.set_preflight({"account_id": "alpha", "task": task, "ready": True, "reason": "none"})
+    page._form_inputs["destination_city"].setCurrentIndex(2)
+    page._form_inputs["resource"].setCurrentIndex(2)
+    reserve = page._form_inputs["source_reserve"]
+    target = page._form_inputs["target_stock"]
+    assert "source_reserve" not in page._form_config()
+    assert "target_stock" not in page._form_config()
+    reserve.setValue(80)
+    target.setText("440")
+    requests = []
+    page.reward_distribution_preview_requested.connect(lambda *args: requests.append(args))
+    page._request_native_preview()
+    account, _, draft, nonce = requests[-1]
+    assert draft_fill(draft) == {"destination_city": 102, "resource": "marble", "useFreighters": False,
+                                 "source_reserve": 80, "target_stock": 440}
+    ticket = {"account_id": account, "task": task, "draft": draft_fill(draft),
+              "preview_id": "a" * 43, "expires_in": 120, "observation": {
+                  "destination_city": 102, "destination_name": "Sparta", "stock": 350,
+                  "free_space": 150, "incoming": 20, "budget": 70, "amount": 70,
+                  "capacity": 100, "total_ships": 2, "available_ships": 2,
+                  "sources": [{"city_id": 101, "city_name": "Athens", "stock": 100, "amount": 20},
+                              {"city_id": 103, "city_name": "Olympia", "stock": 200, "amount": 50}]}}
+    page.set_reward_distribution_preview(ticket, nonce)
+    assert "Destination stock target: 440" in page.building_note.text()
+    assert "Minimum retained stock per source: 80" in page.building_note.text()
+    assert page.start_button.isEnabled()
+    page.confirm_box.setChecked(True)
+    target.setText("450")
+    assert not page.start_button.isEnabled()
+    assert not page.confirm_box.isChecked()
+    page.set_reward_distribution_preview(ticket, nonce)
+    assert not page.start_button.isEnabled()
+    target.setText("-1")
+    with pytest.raises(ValueError, match="Invalid warehouse stock limit"):
+        page._form_config()

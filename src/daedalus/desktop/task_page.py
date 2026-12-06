@@ -3794,6 +3794,10 @@ class TasksPage(QWidget):
                 raise ValueError("Choose at least one source city")
             if str(config["destination_city"]) in config["source_city_ids"]:
                 raise ValueError("Destination cannot also be a source city")
+        if name == "fillCityWarehouse":
+            from daedalus.fill_warehouse_review import draft_fill
+
+            draft_fill(config)
         if name == "consolidateResources":
             destination = config.get("destinationCityId")
             if destination is not None and str(destination) in config.get("sourceCityIds", []):

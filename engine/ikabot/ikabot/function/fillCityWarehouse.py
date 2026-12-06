@@ -39,6 +39,19 @@ def _amount(v):
     return v
 
 
+def _budget(stock, free, incoming, target_stock=None):
+    budget = max(0, free - incoming)
+    if target_stock is not None:
+        budget = min(budget, max(0, target_stock - stock - incoming))
+    return budget
+
+
+def _limits(source_reserve, target_stock):
+    _amount(source_reserve)
+    if target_stock is not None:
+        _amount(target_stock)
+
+
 def _owned(session):
     pedirInfo.ids_cache = None
     ids, cities = pedirInfo.getIdsOfCities(session)
@@ -127,6 +140,8 @@ def preview_fill(session, draft):
     target, resource, freighters = draft["destination_city"], draft["resource"], draft["useFreighters"]
     if type(target) is not int or resource not in RESOURCES or type(freighters) is not bool:
         raise ValueError("Invalid warehouse fill draft")
+    reserve, goal = draft.get("source_reserve", 0), draft.get("target_stock")
+    _limits(reserve, goal)
     i = RESOURCES.index(resource)
     try:
         names = _owned(session)
@@ -149,7 +164,7 @@ def preview_fill(session, draft):
                 or len(set(selected)) != len(selected) or not set(selected) <= sources):
             raise FillPreviewError("fill_scope_changed")
         sources = set(selected)
-    budget = max(0, free-incoming)
+    budget = _budget(stock_at_target, free, incoming, goal)
     remaining = budget
     rows = []
     for cid in sorted(sources):
@@ -157,7 +172,7 @@ def preview_fill(session, draft):
             stock = _amount(_city(session, cid)["availableResources"][i])
         except (Exception, SystemExit) as exc:
             raise FillPreviewError("fill_source_unavailable") from exc
-        amount = min(stock, remaining)
+        amount = min(max(0, stock - reserve), remaining)
         remaining -= amount
         rows.append({"city_id": cid, "city_name": names[cid], "stock": stock, "amount": amount})
     try:
@@ -175,9 +190,10 @@ def preview_fill(session, draft):
             "capacity": capacity, "total_ships": total, "available_ships": available}
 
 
-def prepare_fill(session, destination_city, resource, useFreighters=False, reviewed_sources=None, transfer_id=None):
+def prepare_fill(session, destination_city, resource, useFreighters=False, reviewed_sources=None, transfer_id=None, source_reserve=0, target_stock=None):
     if type(destination_city) is not int or type(useFreighters) is not bool or resource not in RESOURCES:
         raise ValueError("Invalid warehouse fill")
+    _limits(source_reserve, target_stock)
     requireOwnCity(session, destination_city, "destination_city")
     if not isinstance(reviewed_sources, list) or not 0 <= len(reviewed_sources) <= 99:
         raise ValueError("Warehouse fill requires a reviewed allocation")
@@ -190,6 +206,10 @@ def prepare_fill(session, destination_city, resource, useFreighters=False, revie
         seen.add(row["city_id"])
     config = {"destination_city": destination_city, "resource": resource, "useFreighters": useFreighters,
               "reviewed_sources": reviewed_sources}
+    if source_reserve:
+        config["source_reserve"] = source_reserve
+    if target_stock is not None:
+        config["target_stock"] = target_stock
     if transfer_id is not None:
         from ikabot.helpers.fixedTransferJournal import FixedTransferJournal
         FixedTransferJournal(session, transfer_id, _reviewed_routes(config), useFreighters, warehouse=True)
@@ -210,10 +230,11 @@ def _reviewed_routes(config):
 class _WarehousePolicy:
     """Only warehouse-specific rules; route execution remains in executeRoutes."""
 
-    def __init__(self, session, destination, resource, freighters):
+    def __init__(self, session, destination, resource, freighters, source_reserve=0, target_stock=None):
         self.session, self.destination = session, destination
         self.index, self.resource = RESOURCES.index(resource), resource
         self.freighters = freighters
+        self.source_reserve, self.target_stock = source_reserve, target_stock
         self.sent = 0
         self.before_incoming = 0
         self.checkpoint = None
@@ -226,7 +247,7 @@ class _WarehousePolicy:
         names, city, free, incoming = _target(self.session, self.destination, self.index)
         if int(source) not in names or (island is not None and str(city["islandId"]) != str(island)):
             raise ValueError("Storage or ownership changed; review before retrying")
-        return max(0, free - incoming), incoming
+        return _budget(_amount(city["availableResources"][self.index]), free, incoming, self.target_stock), incoming
 
     def _has_space(self, budget):
         if budget:
@@ -258,7 +279,7 @@ class _WarehousePolicy:
         if any(n for i, n in enumerate(proposed) if i != self.index):
             raise ValueError("Unexpected reviewed resource")
         cargo = [0] * len(RESOURCES)
-        cargo[self.index] = min(_amount(proposed[self.index]), stock, budget)
+        cargo[self.index] = min(_amount(proposed[self.index]), max(0, stock - self.source_reserve), budget)
         return cargo
 
     def before_send(self, source, target, island, cargo):
@@ -266,6 +287,10 @@ class _WarehousePolicy:
         budget, self.before_incoming = self._observe(source, target, island)
         if cargo[self.index] > budget:
             raise ValueError("Storage or ownership changed; review before retrying")
+        if self.source_reserve:
+            stock = _amount(_city(self.session, int(source))["availableResources"][self.index])
+            if cargo[self.index] > max(0, stock - self.source_reserve):
+                raise ValueError("Source reserve changed; review before retrying")
         if self.checkpoint is not None:
             self.source = int(source)
             self.before_incoming = self._source_incoming()
@@ -300,10 +325,10 @@ class _WarehousePolicy:
 
 
 @task("fillCityWarehouse", prepare=prepare_fill, report_error=False)
-def fill(session, destination_city, resource, useFreighters=False, reviewed_sources=None, transfer_id=None):
+def fill(session, destination_city, resource, useFreighters=False, reviewed_sources=None, transfer_id=None, source_reserve=0, target_stock=None):
     """Translate the review to upstream JSON routes and use the shared sender."""
     mark(session, "preparing")
-    config = prepare_fill(session, destination_city, resource, useFreighters, reviewed_sources, transfer_id)
+    config = prepare_fill(session, destination_city, resource, useFreighters, reviewed_sources, transfer_id, source_reserve, target_stock)
     index = RESOURCES.index(resource)
     setInfoSignal(session, f"Fill warehouse: {resource} (one time)")
     # Cap the reviewed amounts at fresh stock before upstream's strict
@@ -311,11 +336,11 @@ def fill(session, destination_city, resource, useFreighters=False, reviewed_sour
     routes = _reviewed_routes(config) if transfer_id is not None else []
     if transfer_id is None:
         for row in config["reviewed_sources"]:
-            amount = min(row["amount"], _amount(_city(session, row["city_id"])["availableResources"][index]))
+            amount = min(row["amount"], max(0, _amount(_city(session, row["city_id"])["availableResources"][index]) - source_reserve))
             if amount:
                 routes.append({"from": row["city_id"], "to": destination_city,
                                "resources": {resource: amount}})
-    policy = _WarehousePolicy(session, destination_city, resource, useFreighters)
+    policy = _WarehousePolicy(session, destination_city, resource, useFreighters, source_reserve, target_stock)
     if routes:
         # The exact same preparation and execution functions as sendResources CLI.
         prepared = sendResources.prepare_sendResources(session, routes, useFreighters, transfer_id, warehouse=transfer_id is not None)
@@ -326,8 +351,8 @@ def fill(session, destination_city, resource, useFreighters=False, reviewed_sour
             # Source exhaustion can coincide with a fully consumed storage
             # budget on the final load. Verify that terminal condition instead
             # of advertising a resumable stock shortage.
-            _, _, free, incoming = _target(session, destination_city, index)
-            if not policy._has_space(max(0, free - incoming)):
+            _, city, free, incoming = _target(session, destination_city, index)
+            if not policy._has_space(_budget(_amount(city["availableResources"][index]), free, incoming, target_stock)):
                 return
         mark(session, "finished")
         session.setStatus(f"Warehouse fill finished; submitted {policy.sent:,} {resource}" if complete else

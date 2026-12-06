@@ -115,6 +115,12 @@ The desktop SHALL retain last successful reports during refresh and distinguish 
 - **AND** only the frozen reviewed cargo SHALL reach execution and recovery; unavailable selections SHALL never silently expand to all cities
 - **AND** all-other-owned-city mode SHALL remain the default
 
+#### Scenario: Limit warehouse fill stock
+- **WHEN** a supporting controller advertises source reserve and destination stock target controls
+- **THEN** the review SHALL bound exact cargo by owned source stock above reserve and the destination target including observed incoming cargo and physical storage
+- **AND** the approved limits SHALL survive queueing and recovery and be checked again before loading
+- **AND** missing controls on an older controller SHALL not imply support for these limits
+
 #### Scenario: Independent complete command acceptance
 - **WHEN** a supported command is reviewed for multiple accounts
 - **THEN** independent owned targets, overrides, stale and unavailable data, cancellation, launch and receipts SHALL be exercised through actual synthetic controls before release

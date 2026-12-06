@@ -224,6 +224,25 @@ def test_fill_preview_actual_worker_handler_to_controller_api(offline, monkeypat
                 "task_preflight_existing", "list_tasks_existing", "list_sessions", "list_cities_existing", "preview_fill_existing",
             ]
 
+            from daedalus.operation_previews import OperationPreviews
+
+            issued = []
+            issue = OperationPreviews.issue
+
+            def capture_ticket(self, account_id, operation, config):
+                issued.append(dict(config))
+                return issue(self, account_id, operation, config)
+
+            monkeypatch.setattr(OperationPreviews, "issue", capture_ticket)
+            constrained = {**DRAFT, "source_city_ids": [101, 102], "source_reserve": 80, "target_stock": 440}
+            response = client.post(path, headers=headers, json={**payload, "draft": constrained})
+            assert response.status_code == 200, response.text
+            result = validate_ticket(response.json(), "alpha", "fillCityWarehouse", constrained)
+            assert result["observation"]["amount"] == 70
+            assert issued[-1] == {**DRAFT, "source_reserve": 80, "target_stock": 440,
+                                 "reviewed_sources": [{"city_id": 101, "amount": 20},
+                                                      {"city_id": 102, "amount": 50}]}
+
             limited = {**DRAFT, "source_city_ids": [101]}
             response = client.post(path, headers=headers, json={**payload, "draft": limited})
             assert response.status_code == 200, response.text
@@ -894,3 +913,48 @@ def test_selected_fill_sources_are_exact_and_never_fall_back(offline, monkeypatc
         ipc.fill_preview(account, {**DRAFT, "source_city_ids": [999]})
     exchange.assert_not_called()
     offline.post.assert_not_called()
+
+def test_fill_limits_bound_preview_and_fresh_load(offline, monkeypatch):
+    draft = draft_fill({**DRAFT, "source_reserve": 80, "target_stock": 440})
+    obs = worker.preview_fill(offline, draft)
+    assert obs["budget"] == 70
+    assert [r["amount"] for r in obs["sources"]] == [20, 50]
+    assert validate_fill(draft, obs) == obs
+    assert "Destination stock target: 440" in fill_summary(draft, obs)
+    assert "remaining free space: 60" in fill_summary(draft, obs)
+    with pytest.raises(ValueError):
+        validate_fill(draft, worker.preview_fill(offline, DRAFT))
+    policy = worker._WarehousePolicy(offline, 103, "marble", False, 80, 440)
+    assert policy.limit(CITIES[101], CITIES[103], "8", [0, 0, 100, 0, 0]) == [0, 0, 20, 0, 0]
+    monkeypatch.setitem(CITIES, 101, {**CITIES[101], "availableResources": [0, 0, 90, 0, 0]})
+    with pytest.raises(ValueError, match="Source reserve changed"):
+        policy.before_send(101, 103, "8", [0, 0, 20, 0, 0])
+    monkeypatch.setattr(worker, "incoming_amount", lambda *_: 90)
+    assert policy.before_wait(101, 103) is False
+    offline.post.assert_not_called()
+
+
+def test_fill_limits_survive_review_and_recovery(offline, checkpointed_fill, monkeypatch):
+    from uuid import uuid4
+
+    from daedalus.recovery_reconcile import canonical_warehouse_fill, warehouse_fill_plan
+
+    account, old, db, _ = checkpointed_fill
+    config = {**old, "transfer_id": str(uuid4()), "source_reserve": 100, "target_stock": 440}
+    assert canonical_warehouse_fill(config) == canonical_warehouse_fill(old)
+    db.prepare_fixed_transfer(account, config, task="fillCityWarehouse")
+    db.finish_fixed_transfer(account, config["transfer_id"], status="started", task_id="synthetic-limits")
+    ipc = Mock()
+    ipc.cities.return_value = [{"id": k} for k in NAMES]
+    ipc.fill_preview.side_effect = lambda _a, draft: worker.preview_fill(offline, draft)
+    plan = warehouse_fill_plan(db, ipc, account, config)
+    assert plan.state == "ready" and plan.config == config
+    assert ipc.fill_preview.call_args.args[1]["source_reserve"] == 100
+    assert ipc.fill_preview.call_args.args[1]["target_stock"] == 440
+    monkeypatch.setattr(worker, "incoming_amount", lambda *_: 90)
+    assert warehouse_fill_plan(db, ipc, account, config).state == "completed"
+    for key in ("target_stock", "source_reserve"):
+        for bad in (-1, True, 10**12 + 1):
+            with pytest.raises(ValueError):
+                draft_fill({**DRAFT, key: bad})
+            assert canonical_warehouse_fill({**config, key: bad}) is None

@@ -476,6 +476,15 @@ def present_fields(task_name: str, fields: list[dict[str, object]]) -> list[dict
             {"name": "source_city_ids", "type": "city_list", "label": "Source cities", "required": False,
              "help": "Choose actual owned source cities, excluding the destination."},
         ])
+        # New workers advertise these execution fields; older controllers
+        # must not receive a limit they cannot enforce.
+        for field in rendered:
+            if field["name"] == "source_reserve":
+                field.update(type="integer", label="Keep at least in each source", minimum=0,
+                             maximum=2_000_000_000, default=0, omit_zero=True)
+            elif field["name"] == "target_stock":
+                field.update(type="integer", label="Destination stock target (optional)",
+                             default=None, help="Leave blank to fill available capacity. Includes incoming cargo.")
     return rendered
 
 
