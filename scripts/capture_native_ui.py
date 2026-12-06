@@ -67,7 +67,7 @@ def synthetic_operations():
             for item in inspect_engine()]
 
 
-def capture(output_dir: Path, *, automation_only: bool = False) -> list[Path]:
+def capture(output_dir: Path, *, automation_only: bool = False, shipment_only: bool = False) -> list[Path]:
     output_dir.mkdir(parents=True, exist_ok=True)
     if sys.platform == "darwin":
         # Suppress only this synthetic process's stale Python.app restoration
@@ -174,6 +174,31 @@ def capture(output_dir: Path, *, automation_only: bool = False) -> list[Path]:
             production.mode.setCurrentIndex(1)
             production.inventory_button.setChecked(False)
 
+        def setup_shared_shipment(missing):
+            page = window.tasks_page
+            page._show_section(0)
+            page.select_task("sendResources")
+            page.select_account("synthetic-alpha")
+            page.set_cities("synthetic-alpha", [{"id": 101, "name": "Port (sample)"},
+                                                {"id": 102, "name": "Mine (sample)"}])
+            page.match_city_names.setChecked(True)
+            page._form_inputs["useFreighters"].setChecked(True)
+            editor = page._form_inputs["routes"]
+            editor.add_button.click()
+            editor.table.cellWidget(0, 0).setCurrentIndex(1)
+            editor.table.cellWidget(0, 1).setCurrentIndex(2)
+            editor.table.cellWidget(0, 2).setValue(2500)
+            editor.table.cellWidget(0, 3).setValue(1000)
+            common = page._shared_policy_values()
+            names = page._capture_city_names()
+            page.select_account("synthetic-beta")
+            page._restore_shared_policy(common)
+            page._pending_city_mapping = ("synthetic-beta", "sendResources", names)
+            page.set_cities("synthetic-beta", [{"id": 201, "name": "Port (sample)"},
+                                               {"id": 202, "name": "Alternate (sample)" if missing else "Mine (sample)"}])
+            page.set_preflight({"account_id": "synthetic-beta", "task": "sendResources",
+                                "ready": True, "reason": "none", "unresolved_request": False})
+
         destinations = [
             ("overview", window.home_page, None),
             ("accounts", window.accounts_page, None),
@@ -190,7 +215,10 @@ def capture(output_dir: Path, *, automation_only: bool = False) -> list[Path]:
             *[("settings-" + name, window.appearance_page, lambda i=i: window.appearance_page.select_section(i))
               for i, name in enumerate(window.appearance_page.section_keys)],
         ]
-        if automation_only:
+        if shipment_only:
+            destinations = [("shipment-shared-mapped", window.tasks_page, lambda: setup_shared_shipment(False)),
+                            ("shipment-shared-unresolved", window.tasks_page, lambda: setup_shared_shipment(True))]
+        elif automation_only:
             destinations = [entry for entry in destinations if entry[0] in {"automation-chooser", "automations-configure"}]
         created: list[Path] = []
         window.show()
@@ -216,7 +244,7 @@ def capture(output_dir: Path, *, automation_only: bool = False) -> list[Path]:
                         if not window.grab().save(str(file), "PNG"):
                             raise RuntimeError(f"Could not capture synthetic {label} screenshot")
                         created.append(file)
-                    if width == 900 and not automation_only:
+                    if width == 900 and not (automation_only or shipment_only):
                         window.switchTo(window.tasks_page)
                         window.tasks_page._show_section(0)
                         for task in list(window.tasks_page._all_task_names):
@@ -241,9 +269,11 @@ def capture(output_dir: Path, *, automation_only: bool = False) -> list[Path]:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Synthetic native Daedalus UI screenshots")
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--automation-only", action="store_true", help="Capture only the automation chooser and editor")
+    focus = parser.add_mutually_exclusive_group()
+    focus.add_argument("--automation-only", action="store_true", help="Capture only the automation chooser and editor")
+    focus.add_argument("--shipment-only", action="store_true", help="Capture mapped and unresolved synthetic shared shipment drafts")
     args = parser.parse_args()
-    images = capture(args.output_dir, automation_only=args.automation_only)
+    images = capture(args.output_dir, automation_only=args.automation_only, shipment_only=args.shipment_only)
     print(f"Captured {len(images)} synthetic Fluent UI screenshots")
 
 

@@ -1433,6 +1433,169 @@ def test_three_account_review_keeps_first_shared_policy_after_override(page):
     assert not page.review_queue_start.isEnabled()
 
 
+def test_shared_shipment_route_reviews_use_independent_account_ids_and_stable_amounts(page, monkeypatch):
+    import json
+
+    import httpx
+
+    from daedalus.client import DaedalusClient
+    from daedalus.engine_registry import inspect_engine
+    from daedalus.reviewed_batch import dispatch_reviewed_batch
+
+    page.shared_production_editor = True
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta", "gamma")])
+    cap = next(c for c in inspect_engine() if c.name == "sendResources")
+    page.set_capabilities([cap.to_dict()], True)
+    for aid, base in (("alpha", 100), ("beta", 200), ("gamma", 300)):
+        page.set_cities(aid, [{"id": base + 1, "name": "Port"}, {"id": base + 2, "name": "Mine"},
+                              {"id": base + 3, "name": "Warehouse"}])
+    page.match_city_names.setChecked(True)
+    page._form_inputs["useFreighters"].setChecked(True)
+    editor = page._form_inputs["routes"]
+    for origin, destination, amount in ((1, 2, 50), (2, 3, 100)):
+        editor.add_button.click()
+        row = editor.table.rowCount() - 1
+        editor.table.cellWidget(row, 0).setCurrentIndex(origin)
+        editor.table.cellWidget(row, 1).setCurrentIndex(destination)
+        editor.table.cellWidget(row, 2).setValue(amount)
+    calls, launched = [], []
+    page.shipment_preview_requested.connect(lambda *args: calls.append(args))
+    page.reviewed_batch_requested.connect(launched.append)
+
+    def approve(aid, base, amounts, destination=2, freighters=True):
+        page.set_preflight({"account_id": aid, "task": "sendResources", "ready": True,
+                            "reason": "none", "unresolved_request": False})
+        assert not page.confirm_box.isChecked()
+        page.construction_preview_button.click()
+        account, draft, nonce = calls[-1]
+        assert account == aid
+        assert draft == {"routes": [
+            {"from": base + 1, "to": base + destination, "resources": [amounts[0], 0, 0, 0, 0]},
+            {"from": base + 2, "to": base + 3, "resources": [amounts[1], 0, 0, 0, 0]},
+        ], "useFreighters": freighters}
+        result = {"account_id": aid, "draft": draft, "ready": True, "preview_id": aid[0] * 43,
+                  "expires_in": 120, "available_ships": 1, "total_ships": 2, "capacity": 1000,
+                  "useFreighters": freighters,
+                  "routes": [{**route, "origin_name": "Source", "destination_name": "Target",
+                              "stock": [1000] * 5, "first_load_limit": sum(route["resources"]),
+                              "minimum_loads": 1, "destination_space": [1000] * 5}
+                             for route in draft["routes"]]}
+
+        def preview_handler(request):
+            assert request.method == "POST"
+            assert request.url.path == f"/api/v1/accounts/{aid}/shipment-plan"
+            assert json.loads(request.content) == draft
+            return httpx.Response(200, json=result)
+
+        with DaedalusClient("http://127.0.0.1:8765", "x" * 48,
+                            transport=httpx.MockTransport(preview_handler)) as client:
+            page.set_shipment_preview(client.shipment_preview(aid, draft), nonce)
+        page.confirm_box.setChecked(True)
+        assert page.queue_review_button.isEnabled()
+        page.queue_review_button.click()
+        assert not launched
+
+    approve("alpha", 100, (50, 100))
+    assert page.selected_account_id() == "beta"
+    assert page._form_inputs["routes"].to_config()[0]["from"] == 201
+    editor = page._form_inputs["routes"]
+    editor.table.cellWidget(0, 1).setCurrentIndex(3)
+    editor.table.cellWidget(0, 2).setValue(75)
+    page._form_inputs["useFreighters"].setChecked(False)
+    approve("beta", 200, (75, 100), destination=3, freighters=False)
+    assert page.selected_account_id() == "gamma"
+    assert not page.review_queue_start.isEnabled()
+    approve("gamma", 300, (50, 100))
+    assert page.review_queue_start.isEnabled()
+    monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.Yes)
+    page.review_queue_start.click()
+    assert launched == [[{"account_id": aid, "task": "sendResources", "preview_id": aid[0] * 43}
+                         for aid in ("alpha", "beta", "gamma")]]
+
+    dispatched = []
+
+    def dispatch_handler(request):
+        assert request.method == "POST"
+        body = json.loads(request.content)
+        if request.url.path == "/api/v1/tasks/reviewed-batch-check":
+            assert body == {"entries": launched[0]}
+            return httpx.Response(200, json={"account_ids": ["alpha", "beta", "gamma"], "blocked": []})
+        aid = ("alpha", "beta", "gamma")[len(dispatched)]
+        assert request.url.path == f"/api/v1/accounts/{aid}/tasks/shipment-start"
+        assert body == {"preview_id": aid[0] * 43, "request_id": body["request_id"], "confirmed": True}
+        assert uuid.UUID(body["request_id"]).version == 4
+        dispatched.append(body["request_id"])
+        if aid == "gamma":
+            raise httpx.ReadTimeout("Synthetic uncertain result", request=request)
+        return httpx.Response(200, json={"account_id": aid, "task": "sendResources",
+                                         "request_id": body["request_id"],
+                                         "status": "started" if aid == "alpha" else "queued"})
+
+    with DaedalusClient("http://127.0.0.1:8765", "x" * 48,
+                        transport=httpx.MockTransport(dispatch_handler)) as client:
+        page.set_batch_launch_result(dispatch_reviewed_batch(client, launched[0]))
+    assert len(dispatched) == len(set(dispatched)) == 3
+    assert [page.batch_receipt_table.item(i, 1).text() for i in range(3)] == [
+        "Accepted", "Queued", "Unconfirmed"]
+    assert "will not retry automatically" in page.multi_summary.text()
+    assert len(launched) == 1
+
+
+@pytest.mark.parametrize("other_cities", [
+    [{"id": 201, "name": "Port"}, {"id": 202, "name": "Mine"}],
+    [{"id": 201, "name": "Port"}, {"id": 202, "name": "Mine"},
+     {"id": 203, "name": "Warehouse"}, {"id": 204, "name": "Warehouse"}],
+    [{"id": 201, "name": "Port"}],
+    [],
+])
+def test_shared_shipment_unresolved_route_retains_all_amounts_without_partial_selection(page, other_cities):
+    from daedalus.engine_registry import inspect_engine
+
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == "sendResources")
+    page.set_capabilities([cap.to_dict()], True)
+    page.set_cities("alpha", [{"id": 101, "name": "Port"}, {"id": 102, "name": "Mine"},
+                              {"id": 103, "name": "Warehouse"}])
+    editor = page._form_inputs["routes"]
+    for origin, destination, amount in ((1, 2, 50), (2, 3, 100)):
+        editor.add_button.click()
+        row = editor.table.rowCount() - 1
+        editor.table.cellWidget(row, 0).setCurrentIndex(origin)
+        editor.table.cellWidget(row, 1).setCurrentIndex(destination)
+        editor.table.cellWidget(row, 2).setValue(amount)
+    names = page._capture_city_names()
+    assert names == {"routes": (("Port", "Mine", (50, 0, 0, 0, 0)),
+                                 ("Mine", "Warehouse", (100, 0, 0, 0, 0)))}
+    page.select_account("beta")
+    page._pending_city_mapping = ("beta", "sendResources", names)
+    page.set_cities("beta", other_cities)
+    editor = page._form_inputs["routes"]
+    assert editor.table.rowCount() == 2
+    for row, amount in enumerate((50, 100)):
+        assert editor.table.cellWidget(row, 0).currentIndex() == 0
+        assert editor.table.cellWidget(row, 1).currentIndex() == 0
+        assert editor.table.cellWidget(row, 2).value() == amount
+    with pytest.raises(ValueError, match="verified source city"):
+        page._form_config()
+    assert "No partial plan" in page.building_note.text()
+    previews = []
+    page.shipment_preview_requested.connect(lambda *args: previews.append(args))
+    page.set_preflight({"account_id": "beta", "task": "sendResources", "ready": True,
+                        "reason": "none", "unresolved_request": False})
+    page._guided_workspace = True
+    page.construction_preview_button.click()
+    assert not previews
+    assert "No automation started" in page.validation_note.text()
+    assert not page.confirm_box.isChecked()
+    if len(other_cities) >= 2:
+        for row in range(2):
+            editor.table.cellWidget(row, 0).setCurrentIndex(1)
+            editor.table.cellWidget(row, 1).setCurrentIndex(2)
+        assert [route["from"] for route in page._form_config()["routes"]] == [201, 201]
+
+
 def test_explicit_disabled_account_is_not_silently_dropped_when_switching_commands(page):
     page.shared_production_editor = True
     rows = [{"id": aid, "world": "s1-en", "player": aid, "enabled": True}

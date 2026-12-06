@@ -916,6 +916,38 @@ def test_external_city_selection_rejects_stale_lookup_and_preserves_own_origins(
     editor.close()
 
 
+def test_shared_shipment_external_recipient_requires_fresh_lookup(app):
+    source = ShipmentRoutesEditor()
+    target = ShipmentRoutesEditor()
+    try:
+        source.set_cities([{"id": 101, "name": "Home"}])
+        calls = []
+        source.lookup_requested.connect(lambda *args: calls.append(args))
+        source.lookup_button.click()
+        source.set_external({"x": 1, "y": 1, "cities": [
+            {"id": 999, "recipient": 888, "island": 44, "name": "Town", "owner": "Other"},
+        ]}, calls[-1][2])
+        source.add_button.click()
+        source.table.cellWidget(0, 0).setCurrentIndex(1)
+        source.table.cellWidget(0, 1).setCurrentIndex(2)
+        source.table.cellWidget(0, 2).setValue(50)
+        policy = source.shared_owned_policy()
+        assert policy == (("Home", None, (50, 0, 0, 0, 0)),)
+        target.set_cities([{"id": 201, "name": "Home"}, {"id": 202, "name": "Town"}])
+        assert not target.apply_shared_owned_policy(policy)
+        assert target.table.cellWidget(0, 0).currentIndex() == 0
+        assert target.table.cellWidget(0, 1).currentIndex() == 0
+        assert target.table.cellWidget(0, 2).value() == 50
+        assert target.table.cellWidget(0, 1).findData(999) == -1
+        with pytest.raises(ValueError, match="verified source city"):
+            target.to_config()
+    finally:
+        source.close()
+        target.close()
+        source.deleteLater()
+        target.deleteLater()
+
+
 def test_shipment_requires_current_capacity_ticket(page, monkeypatch):
     from PySide6.QtWidgets import QMessageBox
 
@@ -945,8 +977,22 @@ def test_shipment_requires_current_capacity_ticket(page, monkeypatch):
     page.launch_requested.connect(lambda *args: launches.append(args))
     monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.Yes)
     page.confirm_box.setChecked(True)
+    editor.table.cellWidget(0, 2).setValue(60)
+    assert not page.confirm_box.isChecked()
+    assert page._city_review_plan is None
+    assert not page.start_button.isEnabled()
+    page.start_button.click()
+    assert not launches
+    page._request_native_preview()
+    assert len(calls) == 2
+    fresh = {**result, "draft": calls[1][1], "preview_id": "b"*43,
+             "routes": [{**result["routes"][0], "resources": [60,0,0,0,0],
+                         "first_load_limit": 60}]}
+    page.set_shipment_preview(fresh, calls[1][2])
+    assert page.start_button.isEnabled()
+    page.confirm_box.setChecked(True)
     page._start()
-    assert launches[0][:3] == ("alpha", "sendResources", {"preview_id": "a"*43})
+    assert launches[0][:3] == ("alpha", "sendResources", {"preview_id": "b"*43})
 
 
 def test_recurring_external_destination_editor(page):
@@ -1266,17 +1312,21 @@ def test_owned_shipment_policy_maps_every_route_or_none(app, missing):
         editor.table.cellWidget(1, 0).setCurrentIndex(2)
         editor.table.cellWidget(1, 1).setCurrentIndex(3)
         editor.table.cellWidget(1, 3).setValue(200)
-        intent = editor.shared_target()
+        intent = editor.shared_owned_policy()
         rows = [{**row, "id": row["id"] + 900} for row in CITIES]
         if missing is True:
             rows.pop()
         elif missing == "ambiguous":
             rows.append({**rows[0], "id": 9999})
         editor.set_cities(rows)
-        editor.restore_shared_target(intent)
+        assert editor.apply_shared_owned_policy(intent) is (not bool(missing))
         if missing:
-            assert editor.table.rowCount() == 0
-            with pytest.raises(ValueError, match="Add at least one"):
+            assert editor.table.rowCount() == 2
+            assert editor.table.cellWidget(0, 0).currentIndex() == 0
+            assert editor.table.cellWidget(1, 1).currentIndex() == 0
+            assert editor.table.cellWidget(0, 2).value() == 500
+            assert editor.table.cellWidget(1, 3).value() == 200
+            with pytest.raises(ValueError, match="verified source city"):
                 editor.to_config()
         else:
             assert editor.to_config() == [
@@ -1291,9 +1341,11 @@ def test_external_route_intent_requires_manual_configuration(app):
     editor = ShipmentRoutesEditor()
     try:
         editor.set_cities(CITIES)
-        editor.restore_shared_target(("manual", ()))
-        assert "fresh lookup" in editor.lookup_note.text()
-        with pytest.raises(ValueError, match="Add at least one"):
+        assert not editor.apply_shared_owned_policy((("Athens", None, (50, 0, 0, 0, 0)),))
+        assert editor.table.cellWidget(0, 0).currentIndex() == 0
+        assert editor.table.cellWidget(0, 1).currentIndex() == 0
+        assert editor.table.cellWidget(0, 2).value() == 50
+        with pytest.raises(ValueError, match="verified source city"):
             editor.to_config()
     finally:
         editor.deleteLater()
@@ -1342,8 +1394,11 @@ def test_shared_shipment_form_resolves_late_inventory_without_foreign_ids(page):
     editor.table.cellWidget(0, 2).setValue(500)
     page.match_city_names.setChecked(True)
     common = page._shared_policy_values()
+    names = page._capture_city_names()
     page.select_account("beta")
     page._restore_shared_policy(common)
+    page._pending_city_mapping = ("beta", "sendResources", names)
+    page._apply_city_name_suggestions()
     page.set_cities("alpha", CITIES)
     with pytest.raises(ValueError, match="Add at least one"):
         page._form_config()
@@ -1351,3 +1406,34 @@ def test_shared_shipment_form_resolves_late_inventory_without_foreign_ids(page):
     assert page._form_config()["routes"] == [{"from": 1001, "to": 1002,
                                               "resources": [500, 0, 0, 0, 0]}]
     assert not page.confirm_box.isChecked()
+
+
+@pytest.mark.parametrize(("factory", "field_name"), [
+    (ResourceLimitsEditor, "values"),
+    (ResourceAmountsEditor, "values"),
+    (MapAreaEditor, "radius"),
+    (TrainableUnitsEditor, "cycles"),
+    (lambda: MarketOffersEditor(buying=True), "amount"),
+    (lambda: MarketOffersEditor(buying=False), "price"),
+    (AcademyResearchEditor, "count"),
+    (TavernCitiesEditor, "percentage"),
+    (TavernCitiesEditor, "interval"),
+    (MiracleTempleEditor, "iterations"),
+    (OlympusShrineEditor, "count"),
+    (PiracyMissionsEditor, "count"),
+])
+def test_native_numeric_changes_emit_review_invalidation(app, factory, field_name):
+    editor = factory()
+    try:
+        field = getattr(editor, field_name)
+        if isinstance(field, list):
+            field = field[0]
+        observed = []
+        editor.changed.connect(lambda: observed.append(True))
+        before = field.value()
+        field.setValue(before + 1 if before < field.maximum() else before - 1)
+        assert field.value() != before
+        assert observed == [True]
+    finally:
+        editor.close()
+        editor.deleteLater()
