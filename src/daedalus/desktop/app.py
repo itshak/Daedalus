@@ -2173,6 +2173,8 @@ class MainWindow(FluentWindow):
         if kind not in {"military_overview", "military_movements"}:
             return
         if self.client is None:
+            for aid in account_ids:
+                self.military_page.set_unavailable(aid, kind)
             return
         valid = set(self.military_page.selected_account_ids())
         self._pending_military_reads = [

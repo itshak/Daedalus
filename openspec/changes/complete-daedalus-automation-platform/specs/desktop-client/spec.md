@@ -80,6 +80,11 @@ The desktop SHALL retain last successful reports during refresh and distinguish 
 - **WHEN** a connection health refresh completes without a warehouse snapshot
 - **THEN** the report remains visible and its freshness is represented accurately
 
+#### Scenario: Refresh military observations
+- **WHEN** an authorized account's read-only military report is refreshed
+- **THEN** its previous observations SHALL remain visible with an explicit refreshing state and UTC observation time until a verified response arrives
+- **AND** failed or identity-invalidated observations SHALL be removed, unavailable accounts SHALL not count as zero, and movement countdowns SHALL be identified as values at observation time
+
 #### Scenario: Independent complete command acceptance
 - **WHEN** a supported command is reviewed for multiple accounts
 - **THEN** independent owned targets, overrides, stale and unavailable data, cancellation, launch and receipts SHALL be exercised through actual synthetic controls before release

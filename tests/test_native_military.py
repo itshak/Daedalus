@@ -215,3 +215,49 @@ def test_native_military_page_all_accounts_is_read_only_and_context_isolated():
         page.close()
         page.deleteLater()
         app.processEvents()
+
+def test_military_refresh_retains_observation_until_verified_result_or_failure():
+    pytest.importorskip("PySide6")
+    pytest.importorskip("qfluentwidgets")
+    from PySide6.QtWidgets import QApplication
+
+    from daedalus.desktop.military_page import MilitaryPage
+
+    app = QApplication.instance() or QApplication([])
+    page = MilitaryPage()
+    try:
+        accounts = [{"id": "alpha", "player": "Athena", "world": "s301-en", "enabled": True}]
+        page.set_accounts(accounts)
+        requests = []
+        page.refresh_requested.connect(lambda *args: requests.append(args))
+        snapshot = {"account_id": "alpha", "observed_at": 1795160000,
+                    "cities": [{"city_id": 42, "city_name": "Athens",
+                                "troops": [{"unit": "Swordsman", "amount": 17}], "fleet": []}]}
+        page.refresh()
+        page.set_result("alpha", "military_overview", snapshot)
+        assert page.tables[0].item(0, 3).text() == "17"
+        stamp = page.tables[0].item(0, 4).text()
+        page.refresh()
+        page.refresh()
+        assert len(requests) == 2
+        assert page.tables[0].item(0, 3).text() == "17"
+        assert page.tables[0].item(0, 4).text() == stamp + " · refreshing"
+        assert "Previous observations" in page.status.text()
+        page.set_result("alpha", "military_overview", {**snapshot, "account_id": "beta"})
+        assert "refreshing" in page.status.text()
+        page.set_unavailable("alpha", "military_overview")
+        assert page.tables[0].rowCount() == 0
+        assert "unavailable" in page.status.text()
+        assert page.refresh_button.isEnabled()
+        page.refresh()
+        page.set_result("alpha", "military_overview", snapshot)
+        page.set_accounts(accounts)
+        assert page.tables[0].rowCount() == 1
+        page.set_accounts([{**accounts[0], "world": "s302-en"}])
+        assert page.tables[0].rowCount() == 0
+        page.set_result("alpha", "military_overview", snapshot)
+        assert page.tables[0].rowCount() == 0
+    finally:
+        page.close()
+        page.deleteLater()
+        app.processEvents()

@@ -536,3 +536,18 @@ def test_release_settings_distinguishes_catalog_status_and_reported_builds(qt_ap
             assert "unavailable" in page.release_result.text().lower()
     finally:
         _dispose(page, qt_app)
+
+
+def test_military_disconnected_refresh_releases_pending_controls(qt_app):
+    window = MainWindow()
+    try:
+        assert window.client is None
+        page = window.military_page
+        page.set_accounts([{"id": "alpha", "player": "A", "world": "s1-en", "enabled": True}])
+        page.refresh()
+        assert "unavailable" in page.status.text()
+        assert page.refresh_button.isEnabled()
+        assert not page._pending
+        assert page.tables[0].rowCount() == 0
+    finally:
+        _dispose(window, qt_app)
