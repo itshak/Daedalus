@@ -36,7 +36,13 @@ _EVENTS = {
         "Warehouse report refreshed", "A new read-only warehouse snapshot is available."
     ),
     "multi-account warehouse report updated": (
-        "Combined warehouses refreshed", "Account warehouse results were combined."
+        "Combined warehouses refreshed", "All requested accounts returned warehouse data."
+    ),
+    "multi-account warehouse report partial": (
+        "Partial warehouse refresh", "Some requested accounts did not return warehouse data."
+    ),
+    "multi-account warehouse report unavailable": (
+        "Warehouse refresh unavailable", "No requested account returned warehouse data."
     ),
     "backend native_login_complete request failed": (
         "Server rejected game login",

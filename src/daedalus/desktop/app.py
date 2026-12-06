@@ -1262,7 +1262,7 @@ class MainWindow(FluentWindow):
             aid for aid in ids
             if (record := self.accounts_page.account_record(aid))
             and record.get("enabled") is True
-            and record.get("session_status") != "authenticated"
+            and record.get("session_status") not in {"authenticated", "verification_unavailable"}
         ]
         if (pending and isinstance(self._active_backend_url, str)
                 and self._active_backend_url.startswith("https://")
@@ -1306,7 +1306,7 @@ class MainWindow(FluentWindow):
         for aid in dict.fromkeys(ids):
             record = self.accounts_page.account_record(aid) if isinstance(aid, str) else None
             if (record and record.get("enabled") is True
-                    and record.get("session_status") != "authenticated"
+                    and record.get("session_status") not in {"authenticated", "verification_unavailable"}
                     and isinstance(record.get("world"), str)
                     and isinstance(record.get("player"), str)):
                 self._automatic_login_queue.append(aid)
@@ -2478,6 +2478,11 @@ class MainWindow(FluentWindow):
             action = "connect"
         if action == "connect":
             assert isinstance(payload, dict)
+            # A fresh client may have different authorization even at the same
+            # URL. Only an in-place handshake can retain its private report.
+            replacing_client = (
+                self._pending_client is not None and self._pending_client is not self.client
+            )
             if self._pending_client is not None:
                 if self.client is not None and self.client is not self._pending_client:
                     self.client.close()
@@ -2510,8 +2515,15 @@ class MainWindow(FluentWindow):
             health = payload.get("health") or {}
             demo = bool(health.get("synthetic_demo") is True)
             self.connection_page.set_connected(True, demo=demo)
+            preserve_report = (
+                not replacing_client
+                and self.client is not None
+                and self.home_page._demo == demo
+            )
+            report_note = self.home_page._warehouse_report_note
             self.home_page.set_connected(True, demo=demo)
-            logger.info("Connected to Daedalus API")
+            if preserve_report:
+                self.home_page._warehouse_report_note = report_note
             self._success_notice(
                 "Connected to Daedalus",
                 "Secure connection verified. You can now open Overview or Accounts.",
@@ -2521,6 +2533,8 @@ class MainWindow(FluentWindow):
                 not demo and browser_capability.get("enabled") is True
             )
             self.warehouses_page.set_demo(demo)
+            if not preserve_report:
+                self.warehouses_page.clear_reports()
             self.setWindowTitle("Daedalus for Ikariam — SYNTHETIC DEMO" if demo else "Daedalus for Ikariam")
             # Report selection must never leak across remote backends.
             self._syncing_report_preferences = True
@@ -2536,6 +2550,8 @@ class MainWindow(FluentWindow):
                 )
                 if (prior_backend_url is not None
                         and prior_backend_url != self._active_backend_url):
+                    self.warehouses_page.clear_reports()
+                    self.home_page._warehouse_report_note = "Not loaded"
                     # Equal account IDs on two servers are not equal authority.
                     # Never carry a prior backend's task review, preflight,
                     # selection or cached account summary into the new session.
@@ -2815,10 +2831,15 @@ class MainWindow(FluentWindow):
             self.warehouses_page.set_batch_snapshots(payload)
             successful = sum(
                 isinstance(item, dict) and isinstance(item.get("cities"), list)
-                and not item.get("error") for item in payload
+                and bool(item["cities"]) and not item.get("error") for item in payload
             )
             self.home_page.set_warehouse_report(successful, len(payload) - successful)
-            logger.info("Multi-account warehouse report updated")
+            if successful == len(payload) and successful:
+                logger.info("Multi-account warehouse report updated")
+            elif successful:
+                logger.warning("Multi-account warehouse report partial")
+            else:
+                logger.warning("Multi-account warehouse report unavailable")
         elif action in {"production_history", "production_reconcile_plan"}:
             generation = self._scope_generation
             handler = self.production_page.set_history if action == "production_history" else self.production_page.set_reconciliation

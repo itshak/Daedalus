@@ -1531,7 +1531,7 @@ class ExistingIPCClient:
         ):
             raise EngineIPCUnavailable("IkaBot IPC returned another account's data")
         rows = response.get("cities")
-        if not isinstance(rows, list) or len(rows) > 100:
+        if not isinstance(rows, list) or not rows or len(rows) > 100:
             raise EngineIPCUnavailable("Invalid warehouse snapshot collection")
         snapshots: list[CityWarehouseSnapshot] = []
         seen: set[int] = set()

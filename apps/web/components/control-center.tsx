@@ -319,7 +319,7 @@ function ScopedControlCenter({email,role,webVersion,webRevision,scope,changeScop
       setWarehouseMap(Object.fromEntries(identities.flatMap(identity=>{const entry=cache.fresh(key(identity));return entry?[[identity[0],entry.value]]:[];})));
       setWarehouseErrors({});
       if(misses)setWarehouseUpdated(null);
-      const results=await Promise.allSettled(identities.map(identity=>cache.read(key(identity),identity[0],()=>controller<WarehouseResult>("warehouses/"+encodeURIComponent(identity[0])))));
+      const results=await Promise.allSettled(identities.map(identity=>cache.read(key(identity),identity[0],async()=>{const result=await controller<WarehouseResult>("warehouses/"+encodeURIComponent(identity[0]));if(result.account_id!==identity[0]||!Array.isArray(result.cities)||!result.cities.length)throw new Error("Warehouse response unavailable");return result;})));
       if(!live||current!==generation||!navigator.onLine)return;
       const data:Record<string,WarehouseResult>={}, errors:Record<string,string>={};
       results.forEach((r,i)=>{const id=identities[i][0];if(r.status==="fulfilled")data[id]=r.value;else errors[id]=r.reason instanceof Error?r.reason.message:"Unavailable";});

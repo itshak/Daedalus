@@ -134,6 +134,8 @@ def _session_status_item(value: object) -> QTableWidgetItem:
         return _status_item("…", "Game session: " + status.replace("_", " "), "#D69E27")
     if status == "paused":
         return _status_item("‖", "Game session paused", "#D69E27")
+    if status == "verification_unavailable":
+        return _status_item("?", "Current game session could not be verified", "#8D96A3")
     if status in {"not_connected", "failed", "needs_assistance", "disabled"}:
         meanings = {
             "not_connected": "No authenticated game session",
@@ -1719,7 +1721,7 @@ class WarehousesPage(QWidget):
                 self._failed_accounts.append(account_id)
                 continue
             cities = result.get("cities")
-            if isinstance(cities, list) and all(isinstance(city, dict) for city in cities):
+            if isinstance(cities, list) and cities and all(isinstance(city, dict) for city in cities):
                 self._reports.append((account_id, cities))
             else:
                 self._failed_accounts.append(account_id)
