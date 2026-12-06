@@ -157,6 +157,42 @@ def validated_layout_draft(city_id: object, draft: object) -> int:
     return draft["template_city_id"]
 
 
+def validate_layout_projection(layout, moves):
+    """Check a complete optional slot observation against the reviewed swaps."""
+    if not isinstance(layout, dict) or set(layout) != {"current", "template", "projected"}:
+        raise ValueError("Invalid layout projection")
+    maps = {}
+    for key, rows in layout.items():
+        if not isinstance(rows, list) or not 1 <= len(rows) <= 81:
+            raise ValueError("Invalid slot inventory")
+        slots = {}
+        for row in rows:
+            if (not isinstance(row, dict) or set(row) != {"position", "building", "level", "busy", "type"}
+                    or type(row["position"]) is not int or not 0 <= row["position"] <= 80
+                    or row["position"] in slots or type(row["level"]) is not int
+                    or not 0 <= row["level"] <= 150 or type(row["busy"]) is not bool
+                    or not isinstance(row["building"], str) or not 0 < len(row["building"]) <= 64
+                    or not isinstance(row["type"], str) or len(row["type"]) > 32
+                    or any(ord(c) < 32 or c in "<>" for c in row["building"] + row["type"])):
+                raise ValueError("Invalid slot row")
+            slots[row["position"]] = dict(row)
+        maps[key] = slots
+    current = maps["current"]
+    expected = {k: dict(v) for k, v in current.items()}
+    for move in moves:
+        origin, dest = move["from"], move["to"]
+        a, b = expected.get(origin), expected.get(dest)
+        if (origin == dest or a is None or b is None or a["busy"] or b["busy"]
+                or (a["type"] and b["type"] and a["type"] != b["type"])
+                or a["building"] != move["building"] or b["building"] != move["displaced"]):
+            raise ValueError("Layout projection contradicts reviewed swaps")
+        expected[origin] = {**b, "position": origin, "type": a["type"]}
+        expected[dest] = {**a, "position": dest, "type": b["type"]}
+    if expected != maps["projected"]:
+        raise ValueError("Projected slots do not match reviewed swaps")
+    return {key: sorted(rows.values(), key=lambda r: r["position"]) for key, rows in maps.items()}
+
+
 def validate_layout_plan(city_id: int, template_id: int, plan: object) -> dict[str, object]:
     import re
 
@@ -179,8 +215,11 @@ def validate_layout_plan(city_id: int, template_id: int, plan: object) -> dict[s
             or config["city_id"] != city_id or config["template_city_id"] != template_id
             or not isinstance(config["expected"], str) or not re.fullmatch(r"[0-9a-f]{64}", config["expected"])):
         raise ValueError("Invalid layout fingerprint")
-    return {k: plan[k] for k in ("city_id", "template_city_id", "city_name", "template_name",
+    clean = {k: plan[k] for k in ("city_id", "template_city_id", "city_name", "template_name",
                                  "moves", "ready", "config")}
+    if "layout" in plan:
+        clean["layout"] = validate_layout_projection(plan["layout"], plan["moves"])
+    return clean
 
 def validated_build_draft(draft: object) -> dict[str, int]:
     if (not isinstance(draft, dict) or set(draft) != {"position", "building_id"}

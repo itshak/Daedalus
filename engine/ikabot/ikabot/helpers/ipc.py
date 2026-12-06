@@ -1368,14 +1368,15 @@ class IPCServer:
         from ikabot.helpers.pedirInfo import getIdsOfCities
 
         session = self._existing_session(request)
-        ids, _cities = getIdsOfCities(session)
+        ids, cities = getIdsOfCities(session)
         if len(ids) > 100:
             raise ValueError("Too many cities to inspect")
         manager = TavernManager(session)
         taverns = []
         for raw in ids:
             city_id = _existing_city_id(raw)
-            city = getCity(session.get(city_url + str(city_id)))
+            html = session.get(city_url + str(city_id))
+            city = getCity(html)
             if _existing_city_id(city.get("id")) != city_id:
                 raise ValueError("Unexpected city in tavern inspection")
             stock = city.get("availableResources")
@@ -1400,7 +1401,21 @@ class IPCServer:
                 type(wine_hour) is not int or wine_hour < 0
             ):
                 raise ValueError("Invalid tavern wine consumption")
+            # Reuse the existing city parser's consumption and related-city
+            # resource metadata; do not run the alert or inspect live routes.
+            import re
+
+            alert_rate = city.get("wineConsumptionPerHour") if re.search(r"wineSpendings:\s\d+", html) else None
+            press = next((row.get("level") for row in city.get("position", [])
+                          if row.get("building") == "vineyard"), 0)
+            tradegood = str(cities.get(str(raw), {}).get("tradegood", ""))
+            alert_inputs = {
+                "wine_spendings": alert_rate if type(alert_rate) is int and 0 <= alert_rate <= 10**9 else None,
+                "wine_press_level": press if type(press) is int and 0 <= press <= 100 else None,
+                "wine_producer": tradegood == "1" if tradegood in ("1", "2", "3", "4") else None,
+            }
             taverns.append({
+                "alert_inputs": alert_inputs,
                 "city_id": city_id, "city_name": str(city.get("name") or "")[:100],
                 "wine": stock[1], "has_tavern": tavern is not None,
                 "serving_level": current, "wine_per_hour": wine_hour,

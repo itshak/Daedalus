@@ -99,7 +99,9 @@ def fake_worker(tmp_path, responder=None):
                     "taverns": [{"city_id": 42, "city_name": "Athens", "wine": 12000,
                                  "has_tavern": True, "serving_level": 5,
                                  "wine_per_hour": 24, "satisfaction": 45,
-                                 "population": 800, "capacity": 1000}]}
+                                 "population": 800, "capacity": 1000,
+                                 "alert_inputs": {"wine_spendings": 24, "wine_press_level": 20,
+                                                  "wine_producer": True}}]}
         if msg["action"] == "list_academies_existing":
             return {"status": "ok", "world": "s301-en", "username": "ExamplePlayer",
                     "academies": [{"city_id": 42, "city_name": "Athens", "position": 5,
@@ -650,6 +652,7 @@ def test_tavern_status_ipc_is_owned_and_read_only(tmp_path):
         assert city["wine"] == 12000
         assert city["wine_per_hour"] == 24
         assert city["satisfaction"] == 45
+        assert city["alert_inputs"] == {"wine_spendings": 24, "wine_press_level": 20, "wine_producer": True}
         assert {
             "action": "list_taverns_existing",
             "world": "s301-en", "player": "ExamplePlayer",

@@ -164,6 +164,12 @@ The desktop SHALL retain last successful reports during refresh and distinguish 
 - **AND** low-wine alerts MAY show a separately requested current gross serving snapshot for the selected account, identifying that it is not the engine's trigger estimate or a verified donor allocation
 - **AND** invalid or unavailable observations SHALL be reported explicitly, without granting approval or relaxing independent readiness checks
 
+#### Scenario: Compare observed city building slots
+- **WHEN** an account-scoped layout preview includes complete current, template and projected slot observations
+- **THEN** the client SHALL display a schematic slot comparison and ordered reviewed swaps, retaining the target city's building levels and explicitly identifying unchanged or busy slots
+- **AND** inconsistent projections SHALL invalidate review; older controllers without the optional projection SHALL continue to display verified swaps and disclose the unavailable slot inventory
+- **AND** the comparison SHALL clear when its draft or account changes and SHALL NOT alter the upstream execution or fingerprint
+
 #### Scenario: Independent complete command acceptance
 - **WHEN** a supported command is reviewed for multiple accounts
 - **THEN** independent owned targets, overrides, stale and unavailable data, cancellation, launch and receipts SHALL be exercised through actual synthetic controls before release

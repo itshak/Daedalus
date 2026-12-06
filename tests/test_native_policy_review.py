@@ -122,3 +122,14 @@ def test_workshop_review_counts_level_increases_without_inventing_cost():
     summary = policy_summary("UpgradeUnits", draft, {"city_id": 101, "upgrades": [{**UPGRADE, "target": 3}]})
     assert "Total requested level increases: 2" in summary
     assert "Upgrade costs, queue duration and future affordability are not reported" in summary
+
+@pytest.mark.parametrize("inputs", [
+    {"wine_spendings": True, "wine_press_level": 0, "wine_producer": True},
+    {"wine_spendings": 10, "wine_press_level": 101, "wine_producer": False},
+    {"wine_spendings": 10, "wine_press_level": 0, "wine_producer": 1},
+])
+def test_wine_alert_observation_rejects_invalid_inputs(inputs):
+    from daedalus.tavern_choices import wine_alert_snapshot
+
+    with pytest.raises(ValueError, match="Invalid wine alert inputs"):
+        wine_alert_snapshot([{**TAVERN, "alert_inputs": inputs}])

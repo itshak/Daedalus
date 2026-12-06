@@ -2094,9 +2094,17 @@ def test_layout_swap_table_is_scoped_and_cleared_when_draft_changes(page):
     result = {"account_id": "alpha", **draft, "city_name": "Town", "template_name": "Template",
               "moves": [{"from": 1, "to": 2, "building": "academy", "displaced": "warehouse"}],
               "ready": True, "preview_id": "a" * 43, "expires_in": 120}
+    current = [{"position": i, "building": name, "level": 2, "busy": False, "type": "land"}
+               for i, name in enumerate(("townHall", "academy", "warehouse"))]
+    projected = [{**current[i], "position": pos} for pos, i in enumerate((0, 2, 1))]
+    result["layout"] = {"current": current, "template": projected, "projected": projected}
     page.set_layout_preview({**result, "account_id": "beta"}, nonce)
-    assert page.layout_moves.rowCount() == 0
+    assert page.layout_moves.rowCount() == 0 and page.layout_slots.rowCount() == 0
     page.set_layout_preview(result, nonce)
+    assert page.layout_slots.rowCount() == 3
+    assert page.layout_slots.item(1, 1).text() == "academy · level 2"
+    assert page.layout_slots.item(1, 3).text() == "warehouse · level 2"
+    assert page.layout_slots.item(1, 4).text() == "Changed"
     assert page.layout_moves.rowCount() == 1
     assert [page.layout_moves.item(0, i).text() for i in range(5)] == [
         "1", "academy", "1", "2", "warehouse"]
@@ -2104,6 +2112,7 @@ def test_layout_swap_table_is_scoped_and_cleared_when_draft_changes(page):
     page._form_inputs["template_city_id"].setCurrentIndex(1)
     assert page.layout_moves.rowCount() == 0
     assert page.layout_moves.isHidden()
+    assert page.layout_slots.isHidden() and page.layout_slots.rowCount() == 0
     assert page._city_review_plan is None
     page.set_layout_preview(result, nonce)
     assert page.layout_moves.rowCount() == 0
@@ -2337,13 +2346,16 @@ def test_low_wine_observation_is_read_only_account_scoped_and_not_a_trigger_esti
     page.taverns_requested.connect(calls.append)
     page._request_native_preview()
     assert calls == ["alpha"]
-    rows = [{"city_id": 101, "city_name": "Port", "wine": 300, "has_tavern": True, "wine_per_hour": 10},
+    rows = [{"city_id": 101, "city_name": "Port", "wine": 300, "has_tavern": True, "wine_per_hour": 10,
+             "alert_inputs": {"wine_spendings": 10, "wine_press_level": 25, "wine_producer": True}},
             {"city_id": 102, "city_name": "Mine", "wine": 100, "has_tavern": False, "wine_per_hour": None},
             {"city_id": 103, "city_name": "Home", "wine": 100, "has_tavern": True, "wine_per_hour": 0}]
     page.set_taverns({"account_id": "beta", "taverns": rows})
     assert "Port:" not in page.building_note.text()
     page.set_taverns({"account_id": "alpha", "taverns": rows})
     assert "30h 00m" in page.building_note.text()
+    assert "Alert-model stock duration: 40h 00m" in page.building_note.text()
+    assert "donor candidate only" in page.building_note.text()
     assert "not the alert trigger estimate" in page.building_note.text()
     assert "no tavern" in page.building_note.text() and "no serving consumption" in page.building_note.text()
     assert "Donor availability is not verified" in page.building_note.text()

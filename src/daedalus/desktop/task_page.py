@@ -543,6 +543,12 @@ class TasksPage(QWidget):
         self.layout_moves.setMaximumHeight(260)
         self.layout_moves.hide()
         layout.addWidget(self.layout_moves)
+        self.layout_slots = _table(["Slot", "Current city", "Template city", "Projected city", "Status"])
+        self.layout_slots.setAccessibleName("Verified current, template and projected building slots")
+        self.layout_slots.setMinimumHeight(180)
+        self.layout_slots.setMaximumHeight(360)
+        self.layout_slots.hide()
+        layout.addWidget(self.layout_slots)
         layout.addStretch(1)
         self.building_header.hide()
         self.building_table.hide()
@@ -1799,6 +1805,8 @@ class TasksPage(QWidget):
     def _clear_layout_moves(self):
         self.layout_moves.setRowCount(0)
         self.layout_moves.hide()
+        self.layout_slots.setRowCount(0)
+        self.layout_slots.hide()
 
     def _review_summary(self):
         summary = self.building_note.text()
@@ -1819,10 +1827,36 @@ class TasksPage(QWidget):
             return
         if any(result.get(k) != v for k, v in draft.items()):
             return
+        projection = None
+        if "layout" in result:
+            from daedalus.reviewed_operations import validate_layout_projection
+
+            try:
+                projection = validate_layout_projection(result["layout"], result["moves"])
+            except (ValueError, TypeError, KeyError):
+                self.set_layout_preview_unavailable(nonce)
+                return
         self._city_review_nonce = None
         self._city_review_plan = result if result.get("ready") and result.get("preview_id") else None
         self._city_review_expires = time.monotonic() + int(result.get("expires_in") or 0)
         moves = result["moves"]
+        self._clear_layout_moves()
+        if projection is not None:
+            maps = {k: {row["position"]: row for row in rows} for k, rows in projection.items()}
+
+            def describe(row):
+                if row is None:
+                    return "Not observed"
+                return f"{row['building']} · level {row['level']}" + (" · busy" if row["busy"] else "")
+
+            rows = []
+            for pos in sorted(set(maps["current"]) | set(maps["template"])):
+                current, template, projected = (maps[k].get(pos) for k in ("current", "template", "projected"))
+                status = ("No target slot" if current is None else "Changed" if current != projected else
+                          "Busy / unchanged" if current["busy"] else "Unchanged")
+                rows.append([pos, describe(current), describe(template), describe(projected), status])
+            _populate(self.layout_slots, rows)
+            self.layout_slots.show()
         _populate(self.layout_moves, [[i, move["building"], move["from"], move["to"], move["displaced"]]
                                       for i, move in enumerate(moves, 1)])
         self.layout_moves.setVisible(bool(moves))
@@ -1830,6 +1864,8 @@ class TasksPage(QWidget):
             f"{result['template_name']} → {result['city_name']}: {len(moves)} swaps. "
             + ("Review the ordered swaps below; only verified moves are shown."
                if moves else "No applicable layout swaps.")
+            + (" Slot comparison is schematic, not a physical city map; projected levels are retained from the target city."
+               if projection is not None else " Complete slot observations are unavailable from this controller.")
         )
         self._invalidate_review()
 

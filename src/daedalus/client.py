@@ -995,6 +995,13 @@ class DaedalusClient:
                                or type(data.get("expires_in")) is not int
                                or not 1 <= data["expires_in"] <= 120))):
             raise APIConnectionError("Backend returned invalid layout preview")
+        if "layout" in data:
+            from daedalus.reviewed_operations import validate_layout_projection
+
+            try:
+                data["layout"] = validate_layout_projection(data["layout"], moves)
+            except ValueError as exc:
+                raise APIConnectionError("Backend returned invalid layout projection") from exc
         return data
 
     def production_runs(self, account_id: str) -> dict[str, object]:

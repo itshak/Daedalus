@@ -1184,6 +1184,13 @@ class ExistingIPCClient:
                         record["serving_options"], servings, consumption)
                 except ValueError as exc:
                     raise EngineIPCUnavailable("Invalid tavern serving choices") from exc
+            if "alert_inputs" in record:
+                from daedalus.tavern_choices import validate_wine_alert_inputs
+
+                try:
+                    result[-1]["alert_inputs"] = validate_wine_alert_inputs(record["alert_inputs"])
+                except ValueError as exc:
+                    raise EngineIPCUnavailable("Invalid wine alert observations") from exc
         return {"account_id": account.id, "taverns": result}
 
     def miracles(self, account: Account) -> dict[str, object]:

@@ -142,6 +142,8 @@ def preview_native_layout(session, city_id, template_city_id):
             "city_name": str(target["cityName"])[:100],
             "template_name": str(template["cityName"])[:100],
             "moves": display, "ready": bool(display),
+            "layout": {"current": target_rows, "template": template_rows,
+                       "projected": sorted(target_slots.values(), key=lambda row: row["position"])},
             "config": {"city_id": city_id, "template_city_id": template_city_id,
                        "expected": expected}}
 

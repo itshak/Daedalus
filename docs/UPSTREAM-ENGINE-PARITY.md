@@ -118,6 +118,7 @@ New local module.
 ### `function/reorganizeCityBuildings.py`
 - Changed: `reorganizeCityBuildings`.
 - Added: `_open_layout_dialog`, `_review_layout`, `_submit_layout`, `native_layout`, `prepare_native_layout`, `preview_native_layout`.
+- Native preview exposes existing current/template/projected slot observations; ordered moves, fingerprint and original write form are unchanged. The harness validates the projection independently.
 
 ### `function/research.py`
 - Changed: `do_it`, `prepare_research`, `study`.
@@ -355,3 +356,6 @@ Live capacity observations can be valid while both current allocations are unkno
 The deployed workforce inventory showed unknown current allocations despite known normal/extra capacity. The shared existing slider reader now recognizes an explicitly reported `ini_value` as well as the previous `value` projection. Public Ikariam client integration source provides an independent example of `js_TempleSlider.slider.ini_value` (https://greasyfork.org/en/scripts/459367-valkazaar-ikariam-developer-tools-v0-5-0/code); the resource slider's live field still requires acceptance. The reader accepts bounded integral counts or ASCII decimal integer strings, rejects conflicting/malformed fields and retains the capacity bound. No mutation form, donor/reconciliation policy or wait helper changes.
 
 The existing construction reference reader has narrow correctness repairs: normalize a missing/trailing link separator before adding the existing query fields; require complete ordered level and resource columns for noninteractive cost estimation; support complete English and abbreviated Cyrillic duration tokens without accepting partial or duplicate units; compute the existing CDN icon digest from all response chunks with bounded size and timeout, and reject unknown icons. No alternate game transport or cost formula. Synthetic canonical read-form tests exercise both separators and complete localized durations. The exact deployed construction failure still needs live read-only acceptance.
+
+### Read-only tavern observation extension
+The existing IPC tavern inventory optionally projects already parsed city wine spendings, bounded press level and owned-city resource metadata. No new game request or alert execution is introduced. The desktop shows a separately labeled alert-model duration and possible producing-city observation, not a verified donor or shipment. Older controllers may omit these inputs.

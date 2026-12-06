@@ -58,12 +58,20 @@ def validate_fixed_tavern(value):
         seen.add(row["city_id"])
     return value
 
+def validate_wine_alert_inputs(value):
+    if (not isinstance(value, dict) or set(value) != {"wine_spendings", "wine_press_level", "wine_producer"}
+            or any(value[k] is not None and (type(value[k]) is not int or not 0 <= value[k] <= bound)
+                   for k, bound in (("wine_spendings", 10**9), ("wine_press_level", 100)))
+            or (value["wine_producer"] is not None and type(value["wine_producer"]) is not bool)):
+        raise ValueError("Invalid wine alert inputs")
+    return dict(value)
+
+
 def wine_alert_snapshot(rows):
     """Render only the existing verified gross serving observations.
 
-    The alert's actual depletion estimate uses wine-press reductions, and
-    donor selection uses production and incoming cargo. Those data are not
-    in this inventory: never predict a trigger or select a donor here.
+    Optional alert inputs expose the current wine-spendings observation and
+    press level used by the alert. They are not a shipment allocation.
     """
     if not isinstance(rows, list) or len(rows) > 100:
         raise ValueError("Invalid wine observation")
@@ -92,10 +100,29 @@ def wine_alert_snapshot(rows):
             minutes = wine * 60 // rate
             status = f"{rate:,} gross wine/hour; {minutes//60:,}h {minutes%60:02d}m at observed serving"
         lines.append(f"{name}: {wine:,} wine; {status}.")
+        if "alert_inputs" in row:
+            inputs = validate_wine_alert_inputs(row["alert_inputs"])
+            spend, press = inputs["wine_spendings"], inputs["wine_press_level"]
+            if has and spend is not None and press is not None:
+                adjusted = spend * (100 - press)
+                if adjusted:
+                    minutes = wine * 6000 // adjusted
+                    lines.append(f"  Alert-model stock duration: {minutes//60:,}h {minutes%60:02d}m "
+                                 f"(wine spendings {spend:,}/h; press level {press}).")
+                else:
+                    lines.append("  Alert model: no adjusted consumption.")
+            elif has:
+                lines.append("  Alert-model duration unavailable.")
+            producer = inputs["wine_producer"]
+            if producer is True:
+                lines.append("  Observed wine-producing island; donor candidate only, not verified transfer availability.")
+            elif producer is None:
+                lines.append("  Island resource type unavailable.")
     if not rows:
         lines.append("No city observations returned.")
-    lines.append("Gross duration is not the alert trigger estimate: wine-press reductions, "
-                 "other consumption, production and incoming shipments are not included.")
+    lines.append("Gross duration is not the alert trigger estimate. When available, the separate alert-model "
+                 "duration applies the observed press reduction; it is a constant-stock snapshot, "
+                 "not a prediction of future production, consumption or incoming shipments.")
     lines.append("If enabled, the engine checks for existing wine cargo and chooses an eligible "
                  "wine-producing donor with enough stock at execution. Donor availability is not verified here.")
     return "\n".join(lines)
