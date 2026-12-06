@@ -1096,10 +1096,13 @@ class TasksPage(QWidget):
         mode = self.construction_supply_mode.currentIndex()
         if mode == 0:
             return None
+        sources = [self.construction_suppliers.item(i).data(Qt.UserRole)
+                   for i in range(self.construction_suppliers.count())
+                   if self.construction_suppliers.item(i).checkState() == Qt.Checked]
+        if not sources:
+            raise ValueError("Choose at least one verified construction supplier city")
         return validated_construction_supply(self._selected_construction_city(), {
-            "source_ids": [self.construction_suppliers.item(i).data(Qt.UserRole)
-                           for i in range(self.construction_suppliers.count())
-                           if self.construction_suppliers.item(i).checkState() == Qt.Checked],
+            "source_ids": sources,
             "useFreighters": self.construction_freighters.isChecked(),
             "round_up": self.construction_round_up.isChecked(), "supply_only": mode == 2,
         })
@@ -2397,6 +2400,8 @@ class TasksPage(QWidget):
 
     _CITY_NAME_FIELDS: ClassVar[dict[str, tuple[str, ...]]] = {
         "fillCityWarehouse": ("destination_city",),
+        "buyResources": ("city",),
+        "sellResources": ("mode",),
         "sendResources": ("routes",),
         "consolidateResources": ("destinationCityId", "sourceCityIds"),
         "distributeResources": ("cities_ids",),
@@ -2421,6 +2426,11 @@ class TasksPage(QWidget):
             widget = self._form_inputs.get(key)
             if isinstance(widget, ShipmentRoutesEditor):
                 names[key] = widget.shared_owned_policy()
+            elif isinstance(widget, MarketOffersEditor):
+                selected = widget.city_picker.currentData()
+                owned = [city for city in cities if city["id"] == selected]
+                names[key] = (owned[0]["name"] if len(owned) == 1 and
+                              sum(city["name"] == owned[0]["name"] for city in cities) == 1 else None)
             elif isinstance(widget, ExternalDestinationEditor):
                 # Only owned destinations are transferable as name suggestions.
                 # An external recipient must be chosen again from a fresh lookup.
@@ -2441,6 +2451,19 @@ class TasksPage(QWidget):
                     selected = tuple(city["name"] for city in cities if city["id"] in ids)
                     names[key] = selected if len(selected) == len(ids) and all(
                         sum(city["name"] == name for city in cities) == 1 for name in selected) else None
+        if task == "constructionList":
+            mode = self.construction_supply_mode.currentIndex()
+            if mode > 0:
+                selected = {self.construction_suppliers.item(i).data(Qt.UserRole)
+                            for i in range(self.construction_suppliers.count())
+                            if self.construction_suppliers.item(i).checkState() == Qt.Checked}
+                sources = tuple(city["name"] for city in cities if city["id"] in selected)
+                unique = (len(sources) == len(selected) and bool(sources)
+                          and all(sum(c["name"] == name for c in cities) == 1 for name in sources))
+                names["_construction_supply"] = (
+                    mode, self.construction_freighters.isChecked(),
+                    self.construction_round_up.isChecked(), sources if unique else None,
+                )
         return names
 
     def _apply_city_name_suggestions(self):
@@ -2457,10 +2480,19 @@ class TasksPage(QWidget):
         cities = self._cities_by_account[aid]
         self._unmatched_city_fields.clear()
         for key, name in names.items():
+            if key == "_construction_supply":
+                continue
             widget = self._form_inputs.get(key)
             if isinstance(widget, ShipmentRoutesEditor):
                 if widget.apply_shared_owned_policy(name):
                     continue
+            elif isinstance(widget, MarketOffersEditor) and isinstance(name, str):
+                matches = [city["id"] for city in cities if city["name"] == name]
+                if len(matches) == 1:
+                    index = widget.city_picker.findData(matches[0])
+                    if index > 0:
+                        widget.city_picker.setCurrentIndex(index)
+                        continue
             elif isinstance(widget, ExternalDestinationEditor) and isinstance(name, str):
                 matching = [city["id"] for city in cities if city["name"] == name]
                 if len(matching) == 1:
@@ -2487,10 +2519,29 @@ class TasksPage(QWidget):
             if isinstance(widget, QListWidget):
                 for i in range(widget.count()):
                     widget.item(i).setCheckState(Qt.Unchecked)
+            elif isinstance(widget, MarketOffersEditor):
+                widget.city_picker.setCurrentIndex(0)
+                widget.description.setText("Shared market city missing or ambiguous. Choose a city and load fresh quotes.")
             elif isinstance(widget, ExternalDestinationEditor):
                 widget.picker.setCurrentIndex(0)
             elif isinstance(widget, ComboBox):
                 widget.setCurrentIndex(0)
+        if task == "constructionList" and "_construction_supply" in names:
+            mode, freighters, round_up, sources = names["_construction_supply"]
+            self.construction_supply_mode.setCurrentIndex(mode)
+            self.construction_freighters.setChecked(freighters)
+            self.construction_round_up.setChecked(round_up)
+            matches = [[city["id"] for city in cities if city["name"] == name]
+                       for name in sources or ()]
+            eligible = {self.construction_suppliers.item(i).data(Qt.UserRole)
+                        for i in range(self.construction_suppliers.count())}
+            valid = bool(matches) and all(len(ids) == 1 and ids[0] in eligible for ids in matches)
+            selected = {ids[0] for ids in matches} if valid else set()
+            for i in range(self.construction_suppliers.count()):
+                item = self.construction_suppliers.item(i)
+                item.setCheckState(Qt.Checked if item.data(Qt.UserRole) in selected else Qt.Unchecked)
+            if not valid:
+                self._unmatched_city_fields.add("_construction_supply")
         self._invalidate_review()
         self.building_note.setText(
             "Shipment amounts retained. At least one route has a missing, ambiguous or external city; choose every route using this account’s inventory and a fresh external lookup if needed. No partial plan selected."
@@ -2498,7 +2549,7 @@ class TasksPage(QWidget):
             "City suggestions use this account’s own inventory. Review or override, then preview."
             if not self._unmatched_city_fields else
             "City name missing or ambiguous. Choose this account’s own cities before preview; no partial list or all-city fallback is assumed.")
-        if (task == "constructionList" and not self._unmatched_city_fields
+        if (task == "constructionList" and "city_id" not in self._unmatched_city_fields
                 and self._shared_building_targets and self._selected_construction_city() is not None):
             self._pending_building_mapping = (aid, self._selected_construction_city(), self._shared_building_targets)
             self._apply_building_suggestions()

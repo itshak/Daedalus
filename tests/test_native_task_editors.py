@@ -1437,3 +1437,65 @@ def test_native_numeric_changes_emit_review_invalidation(app, factory, field_nam
     finally:
         editor.close()
         editor.deleteLater()
+
+
+@pytest.mark.parametrize("task,key,side", [
+    ("buyResources", "city", "buy"),
+    ("sellResources", "mode", "sell_to_offers"),
+])
+@pytest.mark.parametrize("match", ["unique", "missing", "duplicate"])
+def test_shared_market_city_needs_independent_quotes(page, task, key, side, match):
+    from daedalus.engine_registry import inspect_engine
+
+    page.shared_production_editor = True
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == task)
+    page.set_capabilities([cap.to_dict()], True)
+    page.set_cities("alpha", CITIES)
+    page.select_account("alpha")
+    editor = page._form_inputs[key]
+    editor.city_picker.setCurrentIndex(1)
+    editor.amount.setValue(200)
+    assert editor.price.isHidden()
+    common = page._shared_policy_values()
+    names = page._capture_city_names()
+    assert names == {key: "Athens"}
+    page.select_account("beta")
+    page._restore_shared_policy(common)
+    page._pending_city_mapping = ("beta", task, names)
+    requests = []
+    page.market_quotes_requested.connect(lambda *args: requests.append(args))
+    rows = [{**row, "id": row["id"] + 900} for row in CITIES]
+    if match == "missing":
+        rows.pop(0)
+    elif match == "duplicate":
+        rows.append({**rows[0], "id": 9999})
+    page.set_cities("beta", rows)
+    editor = page._form_inputs[key]
+    assert editor.amount.value() == 200
+    assert not page.confirm_box.isChecked()
+    with pytest.raises(ValueError, match="load real market offers"):
+        page._form_config()
+    if match == "unique":
+        assert editor.city_picker.currentData() == 1001
+        assert requests[-1] == ("beta", 1001, 0, side)
+        page.set_market_quotes({**MARKET_BASE, "account_id": "alpha", "city_id": 1001,
+                               "side": side, "offers": [MARKET_QUOTE]})
+        assert editor.table.rowCount() == 0
+        quote = ({**MARKET_QUOTE, "cityId": "1001", "destinationCityId": "777",
+                  "precio": 11} if task == "buyResources" else
+                 ["New market", "Buyer B", 300, 13, 4, 777])
+        city = {**MARKET_BASE["city"], "id": "1001"}
+        page.set_market_quotes({**MARKET_BASE, "account_id": "beta", "city_id": 1001,
+                               "city": city, "side": side, "offers": [quote]})
+        with pytest.raises(ValueError, match="Select 1 to 50"):
+            page._form_config()
+        editor.table.item(0, 0).setCheckState(Qt.Checked)
+        assert page._form_config()["offers"] == [quote]
+        amount_key = "amount_to_buy" if task == "buyResources" else "amount_to_sell"
+        assert page._form_config()[amount_key] == 200
+    else:
+        assert editor.city_picker.currentIndex() == 0
+        assert "missing or ambiguous" in editor.description.text()
+        assert not requests

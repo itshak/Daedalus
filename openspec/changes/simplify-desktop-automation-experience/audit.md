@@ -246,3 +246,8 @@ Final full native Cocoa suite at `75ac510`: **1137 passed, 8 skipped, 1 dependen
 ### Concurrent branch reconciliation
 - Integrated the concurrent shared-shipment and Qt signal-invalidation commits without discarding their tests or screenshots. Retained their single shipment mapper, which preserves every requested resource quantity while leaving all unresolved route endpoints unselected. Removed the duplicate shipment mapper from the compound-policy increment and adapted its regression cases to the stronger draft-preserving behavior.
 - Merged native editor/task suite: 133 passed. Complete combined Cocoa regression: 1216 passed, 8 skipped, 1 existing dependency deprecation warning, zero failures or crashes (122.35 s). Ruff, strict OpenSpec validation 13/13 and staged/unstaged diff checks passed. These results verify the merged source, not completion of every remaining live or engineering acceptance gate.
+
+### Market, construction supply and receipt navigation
+- Shared market city names resolve uniquely in each independent inventory; quotes are never copied and require fresh selection. Listing-price inputs are only shown for verified listing mode. Ten focused market tests passed.
+- Shared construction supply preserves the selected supply mode, fleet and rounding settings, resolving all named supplier cities or none. Missing or ambiguous suppliers block preview rather than falling back to self-funded construction. Six focused construction tests passed.
+- Added bounded loaded-page receipt search by task, request ID or status and matching CSV export. Search never fetches or exposes another account’s receipts. Six focused receipt tests passed.

@@ -1205,7 +1205,8 @@ class MarketOffersEditor(QWidget):
         self.amount = _amount(minimum=1, value=1, label="Total resource quantity to trade")
         self.amount.valueChanged.connect(self.changed)
         bottom.addWidget(self.amount)
-        bottom.addWidget(QLabel("Offer price"))
+        self.price_label = QLabel("Offer price (gold per unit)")
+        bottom.addWidget(self.price_label)
         self.price = _amount(minimum=1, value=1, label="Gold per resource for new listing")
         self.price.valueChanged.connect(self.changed)
         self.price.setEnabled(False)
@@ -1244,6 +1245,9 @@ class MarketOffersEditor(QWidget):
             "Choose an actual account city with a trading post to load offers."
         )
         self.price.setEnabled(False)
+        self.price.hide()
+        self.price_label.hide()
+        self.table.show()
         self.changed.emit()
 
     def _refresh_selection(self, *_args: object) -> None:
@@ -1260,6 +1264,9 @@ class MarketOffersEditor(QWidget):
             if type(city_id) is int and 0 <= resource_type <= 4 else None
         )
         self.price.setEnabled(False)
+        self.price.hide()
+        self.price_label.hide()
+        self.table.setVisible(side != "create_offer")
         self.description.setText(
             "Loading actual IkaBot marketplace offers or price bounds…"
             if self._selected else "Choose a real city with a trading post."
@@ -1283,6 +1290,7 @@ class MarketOffersEditor(QWidget):
         listing = scope[2] == "create_offer"
         self.table.setVisible(not listing)
         self.price.setVisible(listing)
+        self.price_label.setVisible(listing)
         with QSignalBlocker(self.table):
             self.table.setRowCount(len(self._offers))
             for row, offer in enumerate(self._offers):
@@ -1327,6 +1335,8 @@ class MarketOffersEditor(QWidget):
         self._offers.clear()
         self.table.setRowCount(0)
         self.price.setEnabled(False)
+        self.price.hide()
+        self.price_label.hide()
         self.description.setText(
             "Authenticated market data is unavailable for this city/resource. "
             "No transaction has been prepared."

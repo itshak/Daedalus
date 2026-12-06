@@ -1180,3 +1180,45 @@ def test_direct_batch_durable_receipts_are_restored_without_replay(app, tmp_path
     assert saved["submitted"] == result["submitted"]
     assert saved["halted"] == result["halted"]
     assert calls == ids[:2]
+
+
+def test_server_receipt_search_is_local_scoped_and_exports_only_visible_rows(app):
+    from PySide6.QtWidgets import QApplication
+
+    from daedalus.desktop.log_page import LogPage
+
+    page = LogPage()
+    try:
+        page.set_accounts(accounts(2))
+        calls = []
+        page.server_activity_requested.connect(lambda *args: calls.append(args))
+        rows = [{"request_id": char * 36, "task": task, "status": status,
+                 "created_at": None, "updated_at": None}
+                for char, task, status in (("a", "alertAttacks", "started"),
+                                           ("b", "constructionList", "queued"))]
+        page.server_refresh.click()
+        page.set_server_activity({"account_id": "account-0", "events": rows,
+                                  "next_before": 2}, None, "all")
+        page.server_search.setText("CONSTRUCTION")
+        assert "1 of 2 receipts" in page.server_timeline.toPlainText()
+        assert rows[0]["request_id"] not in page.server_timeline.toPlainText()
+        assert rows[1]["request_id"] in page.server_timeline.toPlainText()
+        page.server_copy.click()
+        csv = QApplication.clipboard().text()
+        assert rows[0]["request_id"] not in csv
+        assert rows[1]["request_id"] in csv
+        page.server_search.setText("no match")
+        assert "0 of 2 receipts" in page.server_timeline.toPlainText()
+        assert not page.server_copy.isEnabled()
+        assert calls == [("account-0", None, "all")]
+        page.server_search.setText("a" * 36)
+        page.server_refresh.click()
+        page.set_server_activity_unavailable("account-0", None, "all")
+        assert "stale" in page.server_note.text()
+        assert rows[0]["request_id"] in page.server_timeline.toPlainText()
+        page.server_account.setCurrentIndex(1)
+        assert not page.server_search.text()
+        assert not page.server_search.isEnabled()
+        assert rows[0]["request_id"] not in page.server_timeline.toPlainText()
+    finally:
+        _dispose(page, app)

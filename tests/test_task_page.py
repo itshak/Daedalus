@@ -1888,3 +1888,49 @@ def test_shared_daily_rewards_map_selected_owned_cities_and_static_options(page)
     assert config["collect_ambrosia"] is True
     assert "luxury_city" not in config
     assert not page.confirm_box.isChecked()
+
+
+@pytest.mark.parametrize("match", ["unique", "missing", "duplicate"])
+def test_shared_construction_supply_preserves_intent_and_resolves_independent_cities(page, match):
+    from PySide6.QtCore import Qt
+
+    from daedalus.engine_registry import inspect_engine
+
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == "constructionList")
+    page.set_capabilities([cap.to_dict()], True)
+    page.set_cities("alpha", [{"id": 101, "name": "Port"},
+                              {"id": 102, "name": "Mine"}, {"id": 103, "name": "Forest"}])
+    page._form_inputs["city_id"].setCurrentIndex(1)
+    page.construction_supply_mode.setCurrentIndex(2)
+    page.construction_freighters.setChecked(True)
+    page.construction_round_up.setChecked(True)
+    for i in range(2):
+        page.construction_suppliers.item(i).setCheckState(Qt.Checked)
+    names = page._capture_city_names()
+    assert names["_construction_supply"] == (2, True, True, ("Mine", "Forest"))
+    page.select_account("beta")
+    page._pending_city_mapping = ("beta", "constructionList", names)
+    rows = [{"id": 201, "name": "Port"}, {"id": 202, "name": "Mine"},
+            {"id": 203, "name": "Forest"}]
+    if match == "missing":
+        rows.pop()
+    elif match == "duplicate":
+        rows.append({"id": 204, "name": "Forest"})
+    page.set_cities("beta", rows)
+    assert page._selected_construction_city() == 201
+    assert page.construction_supply_mode.currentIndex() == 2
+    assert page.construction_freighters.isChecked()
+    assert page.construction_round_up.isChecked()
+    if match == "unique":
+        assert page._construction_supply_draft() == {
+            "source_ids": [202, 203], "useFreighters": True,
+            "round_up": True, "supply_only": True,
+        }
+    else:
+        assert all(page.construction_suppliers.item(i).checkState() == Qt.Unchecked
+                   for i in range(page.construction_suppliers.count()))
+        with pytest.raises(ValueError, match="verified construction supplier"):
+            page._construction_supply_draft()
+    assert not page.confirm_box.isChecked()

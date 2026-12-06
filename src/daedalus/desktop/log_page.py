@@ -16,6 +16,7 @@ from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
     ComboBox,
+    LineEdit,
     PushButton,
 )
 
@@ -213,6 +214,12 @@ class LogPage(QWidget):
         for widget in (self.server_account, self.server_status, self.server_refresh, self.server_older, self.server_copy):
             server_controls.addWidget(widget)
         root.addLayout(server_controls)
+        self.server_search = LineEdit()
+        self.server_search.setAccessibleName("Find task or request ID in the loaded receipt page")
+        self.server_search.setPlaceholderText("Find task or request ID on this page")
+        self.server_search.setClearButtonEnabled(True)
+        self.server_search.setMaxLength(120)
+        root.addWidget(self.server_search)
         self.server_note = CaptionLabel("Server request history only; raw engine logs remain host-local.")
         self.server_note.setWordWrap(True)
         root.addWidget(self.server_note)
@@ -234,6 +241,7 @@ class LogPage(QWidget):
         self.server_refresh.clicked.connect(self._server_refresh_current)
         self.server_older.clicked.connect(self._server_load_older)
         self.server_copy.clicked.connect(self._server_export)
+        self.server_search.textChanged.connect(self._render_server_page)
         self._server_controls()
         self.log_view = QPlainTextEdit(self)
         self.log_view.setObjectName("advanced_diagnostics")
@@ -286,7 +294,8 @@ class LogPage(QWidget):
     def _server_controls(self):
         self.server_refresh.setEnabled(bool(self._server_ids) and self._server_requested is None)
         self.server_older.setEnabled(self._server_before is not None and self._server_requested is None)
-        self.server_copy.setEnabled(bool(self._server_rows) and self._server_requested is None)
+        self.server_copy.setEnabled(bool(self._matching_server_rows()) and self._server_requested is None)
+        self.server_search.setEnabled(self._server_loaded)
 
     def _server_clear(self):
         self._server_loaded = False
@@ -294,6 +303,8 @@ class LogPage(QWidget):
         self._server_rows = []
         self._server_before = None
         self._server_requested = None
+        with QSignalBlocker(self.server_search):
+            self.server_search.clear()
         self.server_timeline.setPlainText("Select an account and refresh its server receipts.")
         self.server_note.setText("Server request history only; raw engine logs remain host-local.")
 
@@ -341,10 +352,25 @@ class LogPage(QWidget):
         self._server_stale = False
         self._server_rows = result["events"]
         self._server_before = result["next_before"]
-        self.server_timeline.setPlainText("\n".join(
-            f"{self._server_time(row['updated_at'])}  ·  {row['task']}  ·  {row['status'].replace('_', ' ')}\n{row['request_id']}"
-            for row in self._server_rows) or "No matching server receipts.")
+        self._render_server_page()
         self.server_note.setText("Showing a page of server receipts. Started is a dispatch receipt, not proof of completion.")
+
+    def _matching_server_rows(self):
+        query = self.server_search.text().strip().casefold().replace("_", " ")
+        return [row for row in self._server_rows if not query or any(
+            query in str(row[key]).casefold().replace("_", " ") for key in ("request_id", "task", "status"))]
+
+    def _render_server_page(self, *_args):
+        if not self._server_loaded:
+            return
+        rows = self._matching_server_rows()
+        entries = [
+            f"{self._server_time(row['updated_at'])}  ·  {row['task']}  ·  {row['status'].replace('_', ' ')}\n{row['request_id']}"
+            for row in rows
+        ]
+        if self.server_search.text().strip():
+            entries.insert(0, f"{len(rows)} of {len(self._server_rows)} receipts on this loaded page (not all server history).")
+        self.server_timeline.setPlainText("\n".join(entries) or "No matching server receipts.")
         self._server_controls()
 
     def set_server_activity_unavailable(self, account, before, status):
@@ -356,10 +382,12 @@ class LogPage(QWidget):
             self._server_controls()
 
     def _server_export(self):
+        if not self.server_copy.isEnabled():
+            return
         output = io.StringIO()
         writer = csv.writer(output)
         writer.writerow(["request_id", "task", "status", "created_at", "updated_at"])
-        for row in self._server_rows:
+        for row in self._matching_server_rows():
             writer.writerow([row["request_id"], row["task"], row["status"],
                              row["created_at"], row["updated_at"]])
         QApplication.clipboard().setText(output.getvalue())
