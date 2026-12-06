@@ -2092,7 +2092,10 @@ class TasksPage(QWidget):
                 self._config_fields_by_task.get(self.selected_task_name() or "", [])):
             can_start = False
         task = self.selected_task_name()
-        self.match_city_names.setText("Suggest matching cities and building target levels" if task == "constructionList" else "Suggest matching owned city names")
+        self.match_city_names.setText(
+            "Suggest matching cities and building target levels" if task == "constructionList" else
+            "Suggest matching owned shipment routes and amounts" if task == "sendResources" else
+            "Suggest matching owned city names")
         self.match_city_names.setVisible(self.shared_production_editor and task in self._CITY_NAME_FIELDS and count > 1)
         self.match_city_names.setEnabled(not self._review_queue and not self._pending_launch)
         if self.shared_production_editor:
@@ -2281,6 +2284,7 @@ class TasksPage(QWidget):
     # selections in inventory tables must be chosen afresh per account.
     _SHARED_POLICY_FIELDS: ClassVar[dict[str, set[str]]] = {
         "fillCityWarehouse": {"resource", "useFreighters"},
+        "sendResources": {"useFreighters"},
         "consolidateResources": {"shipType", "intervalInHours", "limits"},
         "donate": {"project", "amount"},
         "donationBot": {"donate_method", "waiting_time"},
@@ -2368,6 +2372,7 @@ class TasksPage(QWidget):
 
     _CITY_NAME_FIELDS: ClassVar[dict[str, tuple[str, ...]]] = {
         "fillCityWarehouse": ("destination_city",),
+        "sendResources": ("routes",),
         "consolidateResources": ("destinationCityId", "sourceCityIds"),
         "distributeResources": ("cities_ids",),
         "donate": ("city_id",),
@@ -2389,7 +2394,9 @@ class TasksPage(QWidget):
             keys = ("origin_cities", "destination_city") if isinstance(mode, ComboBox) and mode.currentIndex() == 0 else ("origin_city", "destination_cities")
         for key in keys:
             widget = self._form_inputs.get(key)
-            if isinstance(widget, ExternalDestinationEditor):
+            if isinstance(widget, ShipmentRoutesEditor):
+                names[key] = widget.shared_owned_policy()
+            elif isinstance(widget, ExternalDestinationEditor):
                 # Only owned destinations are transferable as name suggestions.
                 # An external recipient must be chosen again from a fresh lookup.
                 selected = widget.picker.currentData()
@@ -2426,7 +2433,10 @@ class TasksPage(QWidget):
         self._unmatched_city_fields.clear()
         for key, name in names.items():
             widget = self._form_inputs.get(key)
-            if isinstance(widget, ExternalDestinationEditor) and isinstance(name, str):
+            if isinstance(widget, ShipmentRoutesEditor):
+                if widget.apply_shared_owned_policy(name):
+                    continue
+            elif isinstance(widget, ExternalDestinationEditor) and isinstance(name, str):
                 matching = [city["id"] for city in cities if city["name"] == name]
                 if len(matching) == 1:
                     indices = [i for i in range(1, widget.picker.count())
@@ -2458,6 +2468,8 @@ class TasksPage(QWidget):
                 widget.setCurrentIndex(0)
         self._invalidate_review()
         self.building_note.setText(
+            "Shipment amounts retained. At least one route has a missing, ambiguous or external city; choose every route using this account’s inventory and a fresh external lookup if needed. No partial plan selected."
+            if task == "sendResources" and self._unmatched_city_fields else
             "City suggestions use this account’s own inventory. Review or override, then preview."
             if not self._unmatched_city_fields else
             "City name missing or ambiguous. Choose this account’s own cities before preview; no partial list or all-city fallback is assumed.")
