@@ -216,6 +216,8 @@ class TasksPage(QWidget):
         self._shared_city_names = {}
         self._shared_building_targets = None
         self._pending_building_mapping = None
+        self._pending_new_building = None
+        self._build_option_rows = []
         self._pending_city_mapping = None
         self._pending_compound_target = None
         self._unmatched_city_fields = set()
@@ -535,6 +537,12 @@ class TasksPage(QWidget):
         )
         self.building_note.setWordWrap(True)
         layout.addWidget(self.building_note)
+        self.layout_moves = _table(["Step", "Building", "From slot", "To slot", "Displaced building"])
+        self.layout_moves.setAccessibleName("Verified layout swaps in execution order")
+        self.layout_moves.setMinimumHeight(145)
+        self.layout_moves.setMaximumHeight(260)
+        self.layout_moves.hide()
+        layout.addWidget(self.layout_moves)
         layout.addStretch(1)
         self.building_header.hide()
         self.building_table.hide()
@@ -1031,6 +1039,7 @@ class TasksPage(QWidget):
             if self.selected_task_name() in CITY_REVIEW_TASKS:
                 self._city_review_plan = None
                 self._city_review_nonce = None
+                self._clear_layout_moves()
             picker = self._form_inputs.get("city_id")
             if self.selected_task_name() == "constructionList" and isinstance(picker, ComboBox):
                 self._populate_city_picker(picker)
@@ -1274,6 +1283,8 @@ class TasksPage(QWidget):
         account = self.selected_account_id()
         if account is None:
             return
+        if task == "reorganizeCityBuildings":
+            self._clear_layout_moves()
         if task == "attackBarbarians":
             editor = self._form_inputs.get("waves")
             picker = self._form_inputs.get("city_id")
@@ -1670,6 +1681,8 @@ class TasksPage(QWidget):
     def _clear_build_options(self, *_args: object) -> None:
         choice = self._form_inputs.get("position")
         if self.selected_task_name() == "constructBuilding" and isinstance(choice, ComboBox):
+            self._pending_new_building = None
+            self._build_option_rows = []
             with QSignalBlocker(choice):
                 choice.clear()
                 choice.addItem("Load actual building options first…")
@@ -1686,18 +1699,31 @@ class TasksPage(QWidget):
         if (not isinstance(choice, ComboBox) or not 1 <= index <= len(cities)
                 or result.get("city_id") != cities[index-1]["id"]):
             return
+        self._build_option_rows = [dict(row) for row in result["options"]]
+        pending = self._pending_new_building
+        self._pending_new_building = None
+        suggestion = None
+        if pending and pending[:2] == (self.selected_account_id(), result["city_id"]):
+            matches = [i for i, row in enumerate(self._build_option_rows, 1)
+                       if (row["name"], row["surface"]) == pending[2] and row["ready"]]
+            if len(matches) == 1:
+                suggestion = matches[0]
         with QSignalBlocker(choice):
             choice.clear()
             choice.addItem("Choose an actual building and slot…")
-            for row in result["options"]:
+            for row in self._build_option_rows:
                 label = f"{row['name']} · slot {row['position']} ({row['surface']})"
                 if not row["ready"]:
                     label += " — not ready"
                 choice.addItem(label, userData={"position": row["position"], "building_id": row["building_id"]})
-            choice.setCurrentIndex(0)
+            choice.setCurrentIndex(suggestion or 0)
         self._city_review_nonce = None
         self._city_review_plan = None
         self.building_note.setText(
+            "Suggested building uses this city's verified empty slot. Review or override it and preview the cost."
+            if suggestion else
+            "Shared building has no unique ready slot here. Choose a verified option manually."
+            if pending else
             f"{len(result['options'])} actual building choices. Select one and preview the cost."
         )
         self._invalidate_review()
@@ -1724,10 +1750,23 @@ class TasksPage(QWidget):
 
     def set_build_unavailable(self, nonce: str) -> None:
         if self.selected_task_name() == "constructBuilding" and nonce == self._city_review_nonce:
+            self._clear_build_options()
             self._city_review_nonce = None
             self._city_review_plan = None
             self.building_note.setText("Building inventory or preview unavailable. Retry after refresh.")
             self._invalidate_review()
+
+    def _clear_layout_moves(self):
+        self.layout_moves.setRowCount(0)
+        self.layout_moves.hide()
+
+    def _review_summary(self):
+        summary = self.building_note.text()
+        if self.selected_task_name() == "reorganizeCityBuildings" and self._city_review_plan:
+            summary += "\n" + "; ".join(
+                f"{m['building']} {m['from']} → {m['to']} (swap {m['displaced']})"
+                for m in self._city_review_plan["moves"])
+        return summary
 
     def set_layout_preview(self, result: dict[str, object], nonce: str) -> None:
         if (self.selected_task_name() != "reorganizeCityBuildings"
@@ -1744,10 +1783,13 @@ class TasksPage(QWidget):
         self._city_review_plan = result if result.get("ready") and result.get("preview_id") else None
         self._city_review_expires = time.monotonic() + int(result.get("expires_in") or 0)
         moves = result["moves"]
-        summary = "; ".join(f"{m['building']} {m['from']} → {m['to']} (swap {m['displaced']})" for m in moves)
+        _populate(self.layout_moves, [[i, move["building"], move["from"], move["to"], move["displaced"]]
+                                      for i, move in enumerate(moves, 1)])
+        self.layout_moves.setVisible(bool(moves))
         self.building_note.setText(
             f"{result['template_name']} → {result['city_name']}: {len(moves)} swaps. "
-            + (summary if moves else "No applicable layout swaps.")
+            + ("Review the ordered swaps below; only verified moves are shown."
+               if moves else "No applicable layout swaps.")
         )
         self._invalidate_review()
 
@@ -1755,6 +1797,7 @@ class TasksPage(QWidget):
         if self.selected_task_name() == "reorganizeCityBuildings" and nonce == self._city_review_nonce:
             self._city_review_nonce = None
             self._city_review_plan = None
+            self._clear_layout_moves()
             self.building_note.setText("Layout preview unavailable. Choose different owned cities.")
             self._invalidate_review()
 
@@ -2072,6 +2115,10 @@ class TasksPage(QWidget):
     def set_cities_unavailable(self, account_id: str) -> None:
         self._cities_by_account.pop(account_id, None)
         if account_id == self.selected_account_id():
+            self._clear_layout_moves()
+            self._clear_build_options()
+            self._city_review_plan = None
+            self._city_review_nonce = None
             picker = self._form_inputs.get("city_id")
             if self.selected_task_name() == "constructionList" and isinstance(picker, ComboBox):
                 self._populate_city_picker(picker)
@@ -2351,6 +2398,7 @@ class TasksPage(QWidget):
         self._shared_city_names = {}
         self._shared_building_targets = None
         self._pending_building_mapping = None
+        self._pending_new_building = None
         self._pending_city_mapping = None
         self._pending_compound_target = None
         self._unmatched_city_fields.clear()
@@ -2527,6 +2575,12 @@ class TasksPage(QWidget):
                     selected = tuple(city["name"] for city in cities if city["id"] in ids)
                     names[key] = selected if len(selected) == len(ids) and all(
                         sum(city["name"] == name for city in cities) == 1 for name in selected) else None
+        if task == "constructBuilding":
+            choice = self._form_inputs.get("position")
+            index = choice.currentIndex() if isinstance(choice, ComboBox) else 0
+            if 1 <= index <= len(self._build_option_rows):
+                row = self._build_option_rows[index - 1]
+                names["_new_building"] = (row["name"], row["surface"])
         if task == "constructionList":
             mode = self.construction_supply_mode.currentIndex()
             if mode > 0:
@@ -2556,7 +2610,7 @@ class TasksPage(QWidget):
         cities = self._cities_by_account[aid]
         self._unmatched_city_fields.clear()
         for key, name in names.items():
-            if key == "_construction_supply":
+            if key in {"_construction_supply", "_new_building"}:
                 continue
             widget = self._form_inputs.get(key)
             if isinstance(widget, ShipmentRoutesEditor):
@@ -2625,6 +2679,13 @@ class TasksPage(QWidget):
             "City suggestions use this account’s own inventory. Review or override, then preview."
             if not self._unmatched_city_fields else
             "City name missing or ambiguous. Choose this account’s own cities before preview; no partial list or all-city fallback is assumed.")
+        if (task == "constructBuilding" and "city_id" not in self._unmatched_city_fields
+                and "_new_building" in names):
+            picker = self._form_inputs.get("city_id")
+            index = picker.currentIndex() if isinstance(picker, ComboBox) else 0
+            if 1 <= index <= len(cities):
+                self._pending_new_building = (aid, cities[index - 1]["id"], names["_new_building"])
+                self.building_note.setText("Matching city selected. Load fresh empty-slot options to suggest the building.")
         if (task == "constructionList" and "city_id" not in self._unmatched_city_fields
                 and self._shared_building_targets and self._selected_construction_city() is not None):
             self._pending_building_mapping = (aid, self._selected_construction_city(), self._shared_building_targets)
@@ -2677,7 +2738,7 @@ class TasksPage(QWidget):
                 or task not in BATCH_REVIEW_TASKS or time.monotonic() >= ticket[1]):
             return
         # For construction include the exact queue of named building targets.
-        summary = self.building_note.text()
+        summary = self._review_summary()
         if task == "constructionList" and self._construction_prepared:
             buildings = self._construction_prepared.get("buildings", [])
             summary = "; ".join(f"{b['name']} {b['level']} → {b['upgradeTo']}" for b in buildings) + ". " + summary
@@ -3073,6 +3134,7 @@ class TasksPage(QWidget):
         if self.selected_task_name() in CITY_REVIEW_TASKS:
             self._city_review_plan = None
             self._city_review_nonce = None
+            self._clear_layout_moves()
             self.building_note.setText("Preview the chosen city and settings before approval.")
         if self.selected_task_name() == "constructionList":
             self._construction_ticket = None
@@ -3091,6 +3153,9 @@ class TasksPage(QWidget):
         self._pending_city_mapping = None
         self._pending_compound_target = None
         self._pending_building_mapping = None
+        self._pending_new_building = None
+        self._build_option_rows = []
+        self._clear_layout_moves()
         self._unmatched_city_fields.clear()
         self._city_review_plan = None
         self._city_review_nonce = None
@@ -3925,7 +3990,7 @@ class TasksPage(QWidget):
         except (ValueError, TypeError) as exc:
             self._settings_error("Invalid automation settings", str(exc))
             return
-        params = self.building_note.text() if task in CITY_REVIEW_TASKS | {"constructionList"} else configuration_summary(config)
+        params = self._review_summary() if task in CITY_REVIEW_TASKS | {"constructionList"} else configuration_summary(config)
         if task == "resourceTransportManager" and config.get("mode") == "consolidate":
             editor = self._form_inputs.get("destination_city")
             names = {c["id"]:c["name"] for c in self._cities_by_account.get(account_id, [])}

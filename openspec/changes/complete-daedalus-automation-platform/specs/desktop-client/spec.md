@@ -57,6 +57,16 @@ Every exposed operation and desktop screen SHALL have an auditable acceptance re
 - **WHEN** the operator reorders selected, independently verified building targets
 - **THEN** the native editor SHALL display their order, preserve it when mapping named buildings to another account, and invalidate prior approval before requesting the existing upstream planner in that order
 
+#### Scenario: New building across accounts
+- **WHEN** the operator carries a named building and surface to another owned city
+- **THEN** the editor SHALL suggest only a unique ready option from that city's freshly verified empty-slot inventory, never copy the previous slot or authorize launch before independent preview
+- **AND** missing or ambiguous options SHALL require manual choice
+
+#### Scenario: Review layout changes
+- **WHEN** a scoped layout preview returns verified swaps
+- **THEN** the editor SHALL show the ordered moves, including displaced buildings, and preserve them in the confirmation summary
+- **AND** changing scope or draft, or receiving an unavailable preview, SHALL clear the obsolete swap table
+
 #### Scenario: Tavern stock duration
 - **WHEN** owned-city wine stock and current serving consumption are observed
 - **THEN** the native editor SHALL show the constant-serving stock duration, distinguish missing and zero consumption, and identify the estimate as excluding production, incoming cargo and other consumption

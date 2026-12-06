@@ -2010,3 +2010,73 @@ def test_construction_priority_preserves_upstream_order_and_revokes_preview(page
     page.set_buildings_unavailable("alpha", 101)
     assert not page.building_up.isEnabled()
     assert not page.building_down.isEnabled()
+
+@pytest.mark.parametrize("matching_slots", [0, 1, 2])
+def test_shared_new_building_uses_unique_fresh_ready_slot(page, matching_slots):
+    from daedalus.engine_registry import inspect_engine
+
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == "constructBuilding")
+    page.set_capabilities([cap.to_dict()], True)
+    page.set_cities("alpha", [{"id": 101, "name": "Town"}])
+    page._form_inputs["city_id"].setCurrentIndex(1)
+    requests = []
+    page.build_options_requested.connect(lambda *args: requests.append(args))
+    page._request_native_preview()
+    def option(slot, kind=4, ready=True):
+        return {"position": slot, "building_id": kind, "name": "Academy",
+                "surface": "land", "costs": [20, 0, 0, 0, 0], "ready": ready}
+    page.set_build_options({"account_id": "alpha", "city_id": 101, "options": [option(1)]},
+                           requests[-1][2])
+    page._form_inputs["position"].setCurrentIndex(1)
+    names = page._capture_city_names()
+    assert names == {"city_id": "Town", "_new_building": ("Academy", "land")}
+    page.select_account("beta")
+    page._pending_city_mapping = ("beta", "constructBuilding", names)
+    page.set_cities("beta", [{"id": 202, "name": "Town"}])
+    page._request_native_preview()
+    assert requests[-1][:2] == ("beta", 202)
+    options = [option(9 + i, 8) for i in range(matching_slots)]
+    options += [option(1, ready=False)]
+    nonce = requests[-1][2]
+    page.set_build_options({"account_id": "alpha", "city_id": 101, "options": [option(1)]}, nonce)
+    assert page._form_inputs["position"].currentIndex() == 0
+    page.set_build_options({"account_id": "beta", "city_id": 202, "options": options}, nonce)
+    if matching_slots == 1:
+        assert page._form_config() == {"city_id": 202, "position": 9, "building_id": 8}
+    else:
+        assert page._form_inputs["position"].currentIndex() == 0
+        assert "no unique ready slot" in page.building_note.text()
+    assert not page.start_button.isEnabled()
+    assert not page.confirm_box.isChecked()
+
+
+def test_layout_swap_table_is_scoped_and_cleared_when_draft_changes(page):
+    from daedalus.engine_registry import inspect_engine
+
+    cap = next(c for c in inspect_engine() if c.name == "reorganizeCityBuildings")
+    page.set_capabilities([cap.to_dict()], True)
+    page.set_cities("alpha", [{"id": 1, "name": "Town"}, {"id": 2, "name": "Template"}])
+    page._form_inputs["city_id"].setCurrentIndex(1)
+    page._form_inputs["template_city_id"].setCurrentIndex(2)
+    calls = []
+    page.layout_preview_requested.connect(lambda *args: calls.append(args))
+    page._request_native_preview()
+    _, draft, nonce = calls[-1]
+    result = {"account_id": "alpha", **draft, "city_name": "Town", "template_name": "Template",
+              "moves": [{"from": 1, "to": 2, "building": "academy", "displaced": "warehouse"}],
+              "ready": True, "preview_id": "a" * 43, "expires_in": 120}
+    page.set_layout_preview({**result, "account_id": "beta"}, nonce)
+    assert page.layout_moves.rowCount() == 0
+    page.set_layout_preview(result, nonce)
+    assert page.layout_moves.rowCount() == 1
+    assert [page.layout_moves.item(0, i).text() for i in range(5)] == [
+        "1", "academy", "1", "2", "warehouse"]
+    assert "academy 1 → 2 (swap warehouse)" in page._review_summary()
+    page._form_inputs["template_city_id"].setCurrentIndex(1)
+    assert page.layout_moves.rowCount() == 0
+    assert page.layout_moves.isHidden()
+    assert page._city_review_plan is None
+    page.set_layout_preview(result, nonce)
+    assert page.layout_moves.rowCount() == 0
