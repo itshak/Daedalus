@@ -204,6 +204,7 @@ class TasksPage(QWidget):
         self._approval_revision = 0
         self._confirming_launch = False
         self._unresolved = False
+        self._queue_positions: dict[str, tuple[int, int, str]] = {}
         self._config_fields_by_task: dict[str, list[dict[str, object]]] = {}
         self._catalog_operations: list[dict[str, object]] = []
         self._form_inputs: dict[str, QWidget] = {}
@@ -3678,8 +3679,17 @@ class TasksPage(QWidget):
         # Waiting requests follow the authoritative server order, not receipt
         # creation order, so move-up/down visibly changes the queue.
         queue_entries = data.get("queue_entries")
-        order = {row["request_id"]: i for i, row in enumerate(queue_entries)
-                 if isinstance(row, dict) and isinstance(row.get("request_id"), str)} if isinstance(queue_entries, list) else {}
+        self._queue_positions.clear()
+        lanes: dict[str, list[str]] = {}
+        if isinstance(queue_entries, list):
+            for entry in queue_entries:
+                if (isinstance(entry, dict) and isinstance(entry.get("request_id"), str)
+                        and entry.get("lane") in {"transport", "production"}):
+                    lanes.setdefault(entry["lane"], []).append(entry["request_id"])
+        for lane, ids in lanes.items():
+            for index, rid in enumerate(ids, 1):
+                self._queue_positions[rid] = (index, len(ids), lane)
+        order = {rid: i for i, rid in enumerate(self._queue_positions)}
         requests.sort(key=lambda row: (0, order.get(row.get("request_id"), 10**6))
                       if row.get("status") == "queued" else (1, 0))
         self._unresolved = any(
@@ -3704,7 +3714,7 @@ class TasksPage(QWidget):
             [_friendly_task(str(row.get("task", ""))),
              str(row.get("status", "unknown")).replace("_", " ").capitalize(),
              "Tracked" if row.get("task_id") else
-             "Waiting" if row.get("status") == "queued" else
+             self._queue_position_label(row) if row.get("status") == "queued" else
              "Canceled" if row.get("status") == "canceled" else "Not confirmed",
              "Needs reconciliation" if row.get("status") in
              {"dispatching", "unconfirmed"} else "Recorded"]
@@ -3719,7 +3729,15 @@ class TasksPage(QWidget):
             )
         self._set_controls()
 
+    def _queue_position_label(self, row: dict) -> str:
+        position = self._queue_positions.get(row.get("request_id"))
+        if position is None:
+            return "Queue position unavailable"
+        index, total, lane = position
+        return f"{lane.capitalize()} · {index}/{total}"
+
     def _clear(self, *_args: object) -> None:
+        self._queue_positions.clear()
         self.task_table.setRowCount(0)
         self.request_table.setRowCount(0)
         self._unresolved = False
@@ -3761,8 +3779,10 @@ class TasksPage(QWidget):
             and bool(selected_request.get("request_id"))
         )
         queued = enabled and isinstance(selected_request, dict) and selected_request.get("status") == "queued"
-        for button in (self.cancel_queued_button, self.queue_up_button, self.queue_down_button):
-            button.setEnabled(queued)
+        position = self._queue_positions.get(selected_request.get("request_id")) if queued else None
+        self.cancel_queued_button.setEnabled(queued)
+        self.queue_up_button.setEnabled(position is not None and position[0] > 1)
+        self.queue_down_button.setEnabled(position is not None and position[0] < position[1])
         self._update_bulk_buttons()
         self._update_review_queue_controls()
 
@@ -3952,9 +3972,18 @@ class TasksPage(QWidget):
         if (account_id is None or not self._dispatch_enabled or not record
                 or record.get("status") != "queued" or not isinstance(record.get("request_id"), str)):
             return
+        position = self._queue_positions.get(record["request_id"])
+        if action not in {"cancel", "up", "down"}:
+            return
+        if action == "up" and (position is None or position[0] <= 1):
+            return
+        if action == "down" and (position is None or position[0] >= position[1]):
+            return
         if action == "cancel" and QMessageBox.question(
                 self, "Cancel queued task", "Cancel this waiting task without starting it?",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        if self.selected_account_id() != account_id or self._selected_request_record() != record:
             return
         self.queue_change_requested.emit(account_id, record["request_id"], action)
 

@@ -1724,3 +1724,71 @@ def test_shared_bounded_map_preserves_scope_but_requires_world_specific_confirma
     editor.radius.setValue(10)
     with pytest.raises(ValueError, match="Confirm the map area"):
         page._form_config()
+
+
+def test_shared_training_rounds_resolve_owned_cities_and_fresh_unit_catalog(app):
+    editor = TrainableUnitsEditor()
+    try:
+        editor.set_cities(CITIES)
+        editor.city_picker.setCurrentIndex(1)
+        editor.set_trainables(TRAINABLE)
+        editor.table.cellWidget(0, 2).setValue(4)
+        editor.add_round.click()
+        editor.table.cellWidget(1, 2).setValue(2)
+        editor.additional.item(0).setCheckState(Qt.Checked)
+        editor.cycles.setValue(3)
+        intent = editor.shared_target()
+        receiving = [{"id": 201, "name": "Athens"}, {"id": 202, "name": "Sparta"}]
+        editor.set_cities(receiving)
+        editor.restore_shared_target(intent)
+        assert editor.city_picker.currentData() == 201
+        with pytest.raises(ValueError):
+            editor.reviewed_draft()
+        fresh = {**TRAINABLE, "account_id": "beta", "city_id": 201,
+                 "units": list(reversed(TRAINABLE["units"]))}
+        editor.set_trainables(fresh)
+        assert editor.reviewed_draft() == {"city_ids": [201, 202], "train_troops": True, "cycles": 3,
+            "rounds": [[{"unit_type_id": 301, "cantidad": 4}], [{"unit_type_id": 302, "cantidad": 2}]]}
+        editor.set_cities(receiving)
+        editor.restore_shared_target(intent)
+        editor.set_trainables({**fresh, "units": fresh["units"][:1]})
+        assert "no partial plan" in editor.description.text()
+        with pytest.raises(ValueError):
+            editor.reviewed_draft()
+        editor.set_cities(receiving[:1])
+        editor.restore_shared_target(intent)
+        assert editor.city_picker.currentData() is None
+        assert "missing or ambiguous" in editor.description.text()
+    finally:
+        editor.close()
+        editor.deleteLater()
+
+
+def test_shared_workshop_targets_use_new_city_and_reject_partial_upgrade_plan(app):
+    editor = WorkshopUpgradesEditor()
+    unit = {"unit_id": "12", "name": "Swordsman", "upgrade_type": "offensive",
+            "description": "Attack", "current_level": 3, "max_level": 15}
+    try:
+        editor.set_cities(CITIES)
+        editor.city_picker.setCurrentIndex(1)
+        editor.set_workshop_data(101, [unit], 15)
+        editor.table.cellWidget(0, 4).setValue(7)
+        editor.table.item(0, 0).setCheckState(Qt.Checked)
+        intent = editor.shared_target()
+        editor.set_cities([{"id": 201, "name": "Athens"}])
+        editor.restore_shared_target(intent)
+        assert editor.city_picker.currentData() == 201
+        editor.set_workshop_data(101, [unit], 15)
+        assert editor.table.rowCount() == 0
+        editor.set_workshop_data(201, [{**unit, "current_level": 4}], 15)
+        assert editor.to_config() == [{"city_id": 201, "upgrades": [
+            {"unitId": "12", "upgradeType": "offensive", "target": 7}]}]
+        editor.set_cities([{"id": 201, "name": "Athens"}])
+        editor.restore_shared_target(intent)
+        editor.set_workshop_data(201, [{**unit, "max_level": 6}], 6)
+        assert "no partial plan" in editor.description.text()
+        with pytest.raises(ValueError):
+            editor.to_config()
+    finally:
+        editor.close()
+        editor.deleteLater()

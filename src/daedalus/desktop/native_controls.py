@@ -997,6 +997,7 @@ class WorkshopUpgradesEditor(QWidget):
     def set_unavailable(self, city_id: int) -> None:
         if city_id != self._scope_city_id:
             return
+        self._pending_shared_upgrade = None
         self._loaded_city_id = None
         self._units = []
         self.table.setRowCount(0)
@@ -1046,7 +1047,7 @@ class WorkshopUpgradesEditor(QWidget):
                 break
             chosen.append((matches[0][0], target))
         if len(chosen) != len(pending[1]):
-            self.description.setText("Shared upgrade target missing, ambiguous or outside the current level range. No partial upgrade plan selected.")
+            self.description.setText("Shared upgrade target missing, ambiguous or outside the current level range. Choose upgrades manually; no partial plan was selected.")
             return
         for i, target in chosen:
             self.table.cellWidget(i, 4).setValue(target)
@@ -1298,6 +1299,7 @@ class TrainableUnitsEditor(QWidget):
     def set_unavailable(self, city_id: int, train_troops: bool) -> None:
         if self._selected != (city_id, train_troops):
             return
+        self._pending_shared_training = None
         self._reset_rounds()
         self._loaded = None
         self._snapshot = None
@@ -1350,7 +1352,7 @@ class TrainableUnitsEditor(QWidget):
             for name, quantity in group:
                 matches = [u["unit_type_id"] for u in units if u["local_name"] == name]
                 if len(matches) != 1 or matches[0] in amounts or not 1 <= quantity <= 100000:
-                    self.description.setText("Shared unit name missing or ambiguous. No partial training rounds applied; choose actual units.")
+                    self.description.setText("Shared unit name missing or ambiguous. Choose actual units; no partial plan was selected.")
                     return
                 amounts[matches[0]] = quantity
             resolved.append(amounts)

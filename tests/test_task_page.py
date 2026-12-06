@@ -1934,3 +1934,35 @@ def test_shared_construction_supply_preserves_intent_and_resolves_independent_ci
         with pytest.raises(ValueError, match="verified construction supplier"):
             page._construction_supply_draft()
     assert not page.confirm_box.isChecked()
+
+
+def test_native_queue_positions_are_lane_scoped_and_boundary_controls(page, monkeypatch):
+    page.set_capabilities([{"name": "alertAttacks", "kind": "background_task"}], enabled=True)
+    a, b, c = (str(uuid.uuid4()) for _ in range(3))
+    entries = [{"request_id": a, "task": "modifyProduction", "lane": "production"},
+               {"request_id": b, "task": "fillCityWarehouse", "lane": "transport"},
+               {"request_id": c, "task": "sendResources", "lane": "transport"}]
+    requests = [{**row, "status": "queued"} for row in reversed(entries)]
+    page.set_tasks({"engine_tasks": [], "requests": requests, "queue_entries": entries})
+    assert [page.request_table.item(i, 2).text() for i in range(3)] == [
+        "Production · 1/1", "Transport · 1/2", "Transport · 2/2"]
+    emitted = []
+    page.queue_change_requested.connect(lambda *args: emitted.append(args))
+    page.request_table.setCurrentCell(0, 0)
+    assert not page.queue_up_button.isEnabled()
+    assert not page.queue_down_button.isEnabled()
+    page._change_queue("down")
+    assert not emitted
+    page.request_table.setCurrentCell(2, 0)
+    assert page.queue_up_button.isEnabled()
+    assert not page.queue_down_button.isEnabled()
+    page._change_queue("up")
+    assert emitted == [("alpha", c, "up")]
+    page.set_tasks({"engine_tasks": [], "requests": requests})
+    page.request_table.setCurrentCell(0, 0)
+    assert page.request_table.item(0, 2).text() == "Queue position unavailable"
+    assert not page.queue_up_button.isEnabled()
+    assert not page.queue_down_button.isEnabled()
+    monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.Yes)
+    page._change_queue("cancel")
+    assert emitted[-1] == ("alpha", c, "cancel")
