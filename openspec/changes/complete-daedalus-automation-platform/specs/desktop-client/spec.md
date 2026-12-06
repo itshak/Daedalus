@@ -158,6 +158,12 @@ The desktop SHALL retain last successful reports during refresh and distinguish 
 - **THEN** the common project/quantity or troop-category and origin-scope settings SHALL remain editable while each account's owned city IDs, stock or capacity and approval are independently verified
 - **AND** donation previews SHALL distinguish stock shortfall, remaining project need, and upgrading state, showing projected balances only when ready
 
+#### Scenario: Explain policy costs and uncertain future observations
+- **WHEN** an operator reviews verified recurring or fixed policies
+- **THEN** the review SHALL identify the exact observed scope, configured recurrence, requested fixed budgets and applicable current-stock shortfalls without predicting unobserved future costs or completion times
+- **AND** low-wine alerts MAY show a separately requested current gross serving snapshot for the selected account, identifying that it is not the engine's trigger estimate or a verified donor allocation
+- **AND** invalid or unavailable observations SHALL be reported explicitly, without granting approval or relaxing independent readiness checks
+
 #### Scenario: Independent complete command acceptance
 - **WHEN** a supported command is reviewed for multiple accounts
 - **THEN** independent owned targets, overrides, stale and unavailable data, cancellation, launch and receipts SHALL be exercised through actual synthetic controls before release

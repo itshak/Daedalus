@@ -2324,3 +2324,34 @@ def test_shared_station_batch_maps_each_city_and_requires_fresh_capacity(page, m
     page._start_reviewed_batch()
     assert launched == [[{"account_id": aid, "task": task, "preview_id": aid[0]*43}
                          for aid in ("alpha", "beta", "gamma")]]
+
+def test_low_wine_observation_is_read_only_account_scoped_and_not_a_trigger_estimate(page):
+    from daedalus.engine_registry import inspect_engine
+
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == "alertLowWine")
+    page.set_capabilities([cap.to_dict()], True)
+    page.select_account("alpha")
+    calls = []
+    page.taverns_requested.connect(calls.append)
+    page._request_native_preview()
+    assert calls == ["alpha"]
+    rows = [{"city_id": 101, "city_name": "Port", "wine": 300, "has_tavern": True, "wine_per_hour": 10},
+            {"city_id": 102, "city_name": "Mine", "wine": 100, "has_tavern": False, "wine_per_hour": None},
+            {"city_id": 103, "city_name": "Home", "wine": 100, "has_tavern": True, "wine_per_hour": 0}]
+    page.set_taverns({"account_id": "beta", "taverns": rows})
+    assert "Port:" not in page.building_note.text()
+    page.set_taverns({"account_id": "alpha", "taverns": rows})
+    assert "30h 00m" in page.building_note.text()
+    assert "not the alert trigger estimate" in page.building_note.text()
+    assert "no tavern" in page.building_note.text() and "no serving consumption" in page.building_note.text()
+    assert "Donor availability is not verified" in page.building_note.text()
+    assert not page.confirm_box.isChecked() and not page.start_button.isEnabled()
+    page.set_taverns({"account_id": "alpha", "taverns": rows + [rows[0]]})
+    assert "unavailable" in page.building_note.text() and "Port:" not in page.building_note.text()
+    page.select_account("beta")
+    page.set_taverns({"account_id": "alpha", "taverns": rows})
+    assert "Port:" not in page.building_note.text()
+    page.set_taverns_unavailable("beta")
+    assert "unavailable" in page.building_note.text()

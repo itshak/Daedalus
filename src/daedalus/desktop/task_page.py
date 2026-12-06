@@ -1282,6 +1282,12 @@ class TasksPage(QWidget):
 
     def _request_native_preview(self) -> None:
         task = self.selected_task_name()
+        if task == "alertLowWine":
+            account = self.selected_account_id()
+            if account:
+                self.building_note.setText("Refreshing read-only wine observations…")
+                self.taverns_requested.emit(account)
+            return
         if task not in CITY_REVIEW_TASKS:
             self._request_construction_preview()
             return
@@ -1416,7 +1422,14 @@ class TasksPage(QWidget):
         else:
             lines = [f"{observation['mode'].replace('_', ' ')} · quoted total {observation['gold_total']:,} gold."]
             if observation["gold_available"] is not None:
-                lines.append(f"Observed available gold: {observation['gold_available']:,}.")
+                lines.append(f"Observed available gold: {observation['gold_available']:,}; "
+                             f"after quoted cost: {observation['gold_available']-observation['gold_total']:,}.")
+            else:
+                lines.append("Gross quoted proceeds, not guaranteed net gold or a completed sale.")
+            if observation["mode"] == "create_offer":
+                lines.append("Creates a listing; gold is not received merely by creating the offer.")
+            lines.append("Fleet, arrival storage and transaction costs not included in this quote summary; "
+                         "actual conditions are checked by the engine.")
             for row in observation["rows"]:
                 lines.append(f"{row['city']} {row['player']}: {row['amount']:,} × {row['unit_price']:,} gold.")
             lines.append("Quoted allocation, not a completion receipt. Changed quotes halt execution; no automatic replay.")
@@ -2062,8 +2075,17 @@ class TasksPage(QWidget):
             editor.set_unavailable()
 
     def set_taverns(self, result: dict[str, object]) -> None:
-        if (result.get("account_id") != self.selected_account_id()
-                or self.selected_task_name() != "tavernManager"):
+        if result.get("account_id") != self.selected_account_id():
+            return
+        if self.selected_task_name() == "alertLowWine":
+            from daedalus.tavern_choices import wine_alert_snapshot
+
+            try:
+                self.building_note.setText(wine_alert_snapshot(result.get("taverns")))
+            except ValueError:
+                self.set_taverns_unavailable(self.selected_account_id())
+            return
+        if self.selected_task_name() != "tavernManager":
             return
         editor = self._form_inputs.get("cities_ids")
         if isinstance(editor, TavernCitiesEditor):
@@ -2072,6 +2094,9 @@ class TasksPage(QWidget):
 
     def set_taverns_unavailable(self, account_id: str) -> None:
         if account_id != self.selected_account_id():
+            return
+        if self.selected_task_name() == "alertLowWine":
+            self.building_note.setText("Current wine observations unavailable. No depletion estimate or donor is verified. Refresh when connected.")
             return
         editor = self._form_inputs.get("cities_ids")
         if isinstance(editor, TavernCitiesEditor):
@@ -2145,6 +2170,8 @@ class TasksPage(QWidget):
         if account_id == self.selected_account_id():
             self._clear_layout_moves()
             self._clear_build_options()
+            if self.selected_task_name() == "alertLowWine":
+                self.set_taverns_unavailable(account_id)
             self._city_review_plan = None
             self._city_review_nonce = None
             picker = self._form_inputs.get("city_id")
@@ -3287,9 +3314,10 @@ class TasksPage(QWidget):
         self.construction_supply_panel.setVisible(show_buildings)
         if show_buildings:
             self._populate_construction_suppliers()
-        self.building_note.setVisible(show_buildings or name in CITY_REVIEW_TASKS)
-        self.construction_preview_button.setVisible(show_buildings or name in CITY_REVIEW_TASKS)
+        self.building_note.setVisible(show_buildings or name in CITY_REVIEW_TASKS or name == "alertLowWine")
+        self.construction_preview_button.setVisible(show_buildings or name in CITY_REVIEW_TASKS or name == "alertLowWine")
         self.construction_preview_button.setText(
+            "Refresh wine observations…" if name == "alertLowWine" else
             "Preview island donation…" if name == "donate" else
             "Preview worker assignment…" if name in WORKER_TASKS else
             "Preview layout changes…" if name == "reorganizeCityBuildings" else
@@ -3304,7 +3332,9 @@ class TasksPage(QWidget):
             "Preview recruitment rounds…" if name == "trainArmy" else
             "Preview deployment…" if name == "stationArmy" else
             "Load options / preview building…" if name == "constructBuilding" else "Calculate actual upgrade costs & queue…")
-        self.construction_preview_button.setEnabled(name in CITY_REVIEW_TASKS)
+        self.construction_preview_button.setEnabled(name in CITY_REVIEW_TASKS or (name == "alertLowWine" and bool(self.selected_account_id())))
+        if name == "alertLowWine":
+            self.building_note.setText("Read-only wine observations are optional context for the selected account; other accounts are checked independently at launch.")
         if name in CITY_REVIEW_TASKS:
             self.building_note.setText("Choose a city, then preview.")
 

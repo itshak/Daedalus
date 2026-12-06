@@ -57,3 +57,45 @@ def validate_fixed_tavern(value):
             raise ValueError("Invalid reviewed tavern row")
         seen.add(row["city_id"])
     return value
+
+def wine_alert_snapshot(rows):
+    """Render only the existing verified gross serving observations.
+
+    The alert's actual depletion estimate uses wine-press reductions, and
+    donor selection uses production and incoming cargo. Those data are not
+    in this inventory: never predict a trigger or select a donor here.
+    """
+    if not isinstance(rows, list) or len(rows) > 100:
+        raise ValueError("Invalid wine observation")
+    seen = set()
+    lines = ["Selected account · current wine snapshot (read only)."]
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("Invalid wine city")  # noqa: TRY004 - malformed remote observation
+        cid, name = row.get("city_id"), row.get("city_name")
+        wine, rate, has = row.get("wine"), row.get("wine_per_hour"), row.get("has_tavern")
+        if (type(cid) is not int or not 0 < cid < 10**12 or cid in seen
+                or not isinstance(name, str) or not 0 < len(name) <= 100
+                or any(ord(c) < 32 or c in "<>" for c in name)
+                or type(wine) is not int or not 0 <= wine <= 10**15
+                or type(has) is not bool
+                or (rate is not None and (type(rate) is not int or not 0 <= rate <= 10**9))):
+            raise ValueError("Invalid wine city")
+        seen.add(cid)
+        if not has:
+            status = "no tavern; skipped by low-wine alert"
+        elif rate is None:
+            status = "serving consumption unavailable"
+        elif rate == 0:
+            status = "no serving consumption"
+        else:
+            minutes = wine * 60 // rate
+            status = f"{rate:,} gross wine/hour; {minutes//60:,}h {minutes%60:02d}m at observed serving"
+        lines.append(f"{name}: {wine:,} wine; {status}.")
+    if not rows:
+        lines.append("No city observations returned.")
+    lines.append("Gross duration is not the alert trigger estimate: wine-press reductions, "
+                 "other consumption, production and incoming shipments are not included.")
+    lines.append("If enabled, the engine checks for existing wine cargo and chooses an eligible "
+                 "wine-producing donor with enough stock at execution. Donor availability is not verified here.")
+    return "\n".join(lines)

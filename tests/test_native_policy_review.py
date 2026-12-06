@@ -83,3 +83,42 @@ def test_research_preview_fixed_and_automatic_budget_is_observation_only():
     choice = {"index": 1, "name": "Study", "research_type": "science"}
     assert "Research cost and completion time are not reported" in policy_summary(
         "research", {"study_choice": choice}, {"study": choice})
+
+def test_faith_review_distinguishes_fixed_budget_recurring_and_unknown_cost():
+    miracle = policy_summary("activateMiracle", {"wonder": "1", "iterations": 2}, {"miracle": MIRACLE})
+    assert "Cooldown: 60 seconds" in miracle and "Requested activations: 2" in miracle
+    assert "Faith cost and exact completion time are not reported" in miracle
+    for mode, times in ((1, 3), (2, 0), (3, 3)):
+        draft = policy_draft("activateShrine", {"godids": [1, 2], "mode": mode, "times": times})
+        observation = {"shrine": {**SHRINE, "favor": 150}, "favor_per_cycle": 200}
+        summary = policy_summary("activateShrine", draft, observation)
+        assert "First-cycle shortfall: 50" in summary
+        assert ("600 favour" in summary) == (mode != 2)
+        assert ("current-stock shortfall: 450" in summary) == (mode != 2)
+        assert ("no fixed total spend" in summary) == (mode != 1)
+        assert "exact activation times are not verified" in summary
+
+
+def test_tavern_review_distinguishes_gross_duration_and_fixed_hourly_cost():
+    from daedalus.tavern_choices import fixed_tavern_review
+
+    ipc = Mock()
+    ipc.taverns.return_value = {"taverns": [TAVERN, {**TAVERN, "city_id": 102, "city_name": "Sparta",
+        "wine_per_hour": 0, "serving_level": 0}]}
+    draft = policy_draft("tavernManager", {"run_hours": 2, "notification_mode": 3})
+    summary = policy_summary("tavernManager", draft, observe_policy(ipc, ACCOUNT, "tavernManager", draft))
+    assert "Repeat equilibrium check every 2 hour(s)" in summary
+    assert "Notifications: none" in summary and "50h 00m" in summary
+    assert "no serving consumption" in summary and "not a depletion forecast" in summary
+    fixed = {"run_hours": 0, "fixed_servings": fixed_tavern_review([TAVERN], 100)}
+    summary = policy_summary("tavernManager", fixed, {"fixed_servings": fixed["fixed_servings"]})
+    assert "Total gross wine/hour: 10 → 15" in summary
+    assert "No recurring schedule" in summary
+    assert "net depletion" in summary
+
+
+def test_workshop_review_counts_level_increases_without_inventing_cost():
+    draft = {"jobs": [{"city_id": 101, "upgrades": [{"unitId": "301", "upgradeType": "offensive", "target": 3}]}]}
+    summary = policy_summary("UpgradeUnits", draft, {"city_id": 101, "upgrades": [{**UPGRADE, "target": 3}]})
+    assert "Total requested level increases: 2" in summary
+    assert "Upgrade costs, queue duration and future affordability are not reported" in summary

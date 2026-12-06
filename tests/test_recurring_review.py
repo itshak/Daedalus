@@ -135,3 +135,29 @@ def test_transport_snapshot_distribution_shared_stock_and_external_unknown():
         "resourceTransportManager", external, external_obs)
     with pytest.raises(ValueError):
         transport_snapshot("resourceTransportManager", draft, {**obs, "cities": ROWS})
+
+@pytest.mark.parametrize("method,amount,disabled", [(1, 80, 100), (2, 50, 0), (3, 101, 0)])
+def test_donation_review_explains_policy_and_unobserved_inputs(method, amount, disabled):
+    d = policy_draft("donationBot", {"cities_dict": {
+        "101": {"donation_type": "both", "percentage": amount},
+        "102": {"donation_type": "resource", "percentage": disabled}},
+        "waiting_time": 60, "donate_method": method})
+    summary = policy_summary("donationBot", d, {"cities": ROWS})
+    assert "donation disabled by this rule" in summary
+    assert "project remaining need" in summary
+    assert "Recurring until stopped" in summary
+    if method == 3:
+        assert "forest 51; luxury 50" in summary
+        assert "Total fixed requested wood per pass: 101" in summary
+    else:
+        assert "No fixed donation amount" in summary
+
+
+def test_monitor_and_report_review_distinguish_recurrence_and_observed_scope():
+    d = policy_draft("searchForIslandSpaces", {"time": 5, "fights": False, "islandList": ["10:20"]})
+    summary = policy_summary("searchForIslandSpaces", d, {"islands": ["10:20"]})
+    assert "Repeat every 5 minutes" in summary
+    assert "free-space alerts only" in summary and "Verified islands (1)" in summary
+    d = policy_draft("dumpWorld", {"waiting_time": 2, "shallow": False, "non_empty_islands": True})
+    summary = policy_summary("dumpWorld", d, {"scope": "world", "aggregate_only": True})
+    assert "One-time private aggregate report" in summary and "completion time" in summary

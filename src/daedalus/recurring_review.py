@@ -265,8 +265,28 @@ def recurring_summary(task, d, o):
         if task == "donationBot":
             method = ("storage percentage to keep", "production percentage to donate", "fixed donation amount")[d["donate_method"]-1]
             lines.append(f"Every {d['waiting_time']} minutes; {method}")
-            lines += [f"{by_id[int(cid)]}: {row['donation_type']} = {row['percentage']:,}"
-                      for cid, row in d["cities_dict"].items()]
+            method_id = d["donate_method"]
+            total_fixed = 0
+            for cid, row in d["cities_dict"].items():
+                amount, project = row["percentage"], row["donation_type"]
+                city = by_id[int(cid)]
+                target = {"resource": "forest", "tradegood": "luxury resource", "both": "both projects"}[project]
+                if (method_id == 1 and amount == 100) or (method_id != 1 and amount == 0):
+                    lines.append(f"{city}: {target}; donation disabled by this rule.")
+                elif method_id == 3:
+                    total_fixed += amount
+                    split = f" (forest {(amount+1)//2:,}; luxury {amount//2:,})" if project == "both" else ""
+                    lines.append(f"{city}: {target}; requested {amount:,} wood per pass{split}.")
+                else:
+                    lines.append(f"{city}: {target}; {amount}% {method}.")
+            if method_id == 3:
+                lines.append(f"Total fixed requested wood per pass: {total_fixed:,}. Actual spend may differ.")
+            else:
+                lines.append("No fixed donation amount; computed from current conditions at execution.")
+            lines.append("Both-project rules split the requested wood between projects; odd units go to the forest.")
+            lines.append("City stock excludes any unreported inventory wood. Production rate, storage capacity, "
+                         "island project remaining need and upgrade state are not verified by this preview. "
+                         "Recurring until stopped; no guaranteed next donation or completion time.")
         else:
             source, dest = route_scope(task, d)
             target_names = [by_id[c] if c in by_id else o["external"]["name"] + " — " + o["external"]["owner"] for c in dest]
@@ -302,10 +322,18 @@ def recurring_summary(task, d, o):
                          "consumption and changes before execution; the engine rechecks actual inventory.")
         return "\n".join(lines)
     if task == "searchForIslandSpaces":
-        return f"Every {d['time']} minutes; fights: {d['fights']}; " + ("explicit selection" if d["islandList"] else "all owned islands") + "\nVerified islands: " + ", ".join(o["islands"])
+        fights = "include fighting alerts" if d["fights"] == "y" else "free-space alerts only"
+        scope = "explicit selection" if d["islandList"] else "all owned islands"
+        return (f"Repeat every {d['time']} minutes; {fights}; {scope}.\n"
+                f"Verified islands ({len(o['islands'])}): " + ", ".join(o["islands"]) +
+                "\nMonitoring continues until stopped. No resources are reserved and future vacancies are not predicted.")
     if task == "dumpWorld":
         area = f"Region {d['coords']} radius {d['radius']}" if d["coords"] is not None else "Whole world"
-        return f"{area}; delay {d['waiting_time']} seconds; shallow: {d['shallow']}; occupied only: {d['non_empty_islands']}. Private aggregate report."
+        return (f"{area}; delay {d['waiting_time']} seconds between requests. "
+                f"{'Shallow scan' if d['shallow'] else 'Detailed scan'}; "
+                f"{'occupied islands only' if d['non_empty_islands'] else 'all islands in scope'}. "
+                "One-time private aggregate report. Actual island count, completion time and output availability "
+                "depend on execution; review completed report metadata before exporting.")
     r = o["fortress"]
     missions = {m["number"]: m["duration_seconds"] for m in r["missions"]}
     if d["pirateSchedule"]:

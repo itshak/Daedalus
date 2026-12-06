@@ -2352,7 +2352,7 @@ class MainWindow(FluentWindow):
 
     def _queue_taverns(self, account_id: str) -> None:
         if (self.client is None or self.tasks_page.selected_account_id() != account_id
-                or self.tasks_page.selected_task_name() != "tavernManager"):
+                or self.tasks_page.selected_task_name() not in {"tavernManager", "alertLowWine"}):
             return
         self._pending_taverns = account_id
         self._run_next_taverns()
@@ -2363,7 +2363,7 @@ class MainWindow(FluentWindow):
         account_id = self._pending_taverns
         self._pending_taverns = None
         if (account_id and self.tasks_page.selected_account_id() == account_id
-                and self.tasks_page.selected_task_name() == "tavernManager"):
+                and self.tasks_page.selected_task_name() in {"tavernManager", "alertLowWine"}):
             self._launch(self.client, "task_taverns", account_id=account_id)
 
     def _queue_miracles(self, account_id: str) -> None:
