@@ -1037,3 +1037,33 @@ def test_production_default_fallback_and_scoped_native_review(app):
         assert not page.preview_button.isEnabled()  # No verified academies.
     finally:
         _dispose(page, app)
+
+
+def test_direct_batch_durable_receipts_are_restored_without_replay(app, tmp_path):
+    from daedalus.desktop.batch_history import BatchHistory
+
+    rows = accounts(3)
+    history = BatchHistory("https://synthetic.example", rows, tmp_path / "batch.sqlite3")
+    ids = [row["id"] for row in rows]
+    calls = []
+
+    class Backend:
+        def task_preflight(self, aid, task):
+            return {"ready": True, "unresolved_request": False}
+
+        def start_task(self, aid, task, config, rid, *, confirmed):
+            calls.append(aid)
+            assert history.recent()[0]["halted"]["request_id"] == rid
+            return {"account_id": aid, "task": task, "request_id": rid,
+                    "status": "started" if aid == ids[0] else "unconfirmed"}
+
+    worker = APIWorker(Backend(), "task_start_batch", task_payload={
+        "account_ids": ids, "task": "alertAttacks", "config": {"minutes": 20}})
+    worker.batch_history = history
+    result = _run_batch(worker)
+    assert calls == ids[:2]
+    saved = history.recent()[0]
+    assert saved["batch_id"] == result["batch_id"]
+    assert saved["submitted"] == result["submitted"]
+    assert saved["halted"] == result["halted"]
+    assert calls == ids[:2]

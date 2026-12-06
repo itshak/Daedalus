@@ -1326,3 +1326,35 @@ def test_tavern_common_policy_reuses_percentage_without_account_city_selection(p
     assert not next_editor.all_cities.isChecked()
     assert next_editor.table.rowCount() == 0
     assert not page.confirm_box.isChecked()
+
+
+def test_reopened_batch_history_is_read_only_and_keeps_parent_summary(page, tmp_path):
+    from uuid import uuid4
+
+    from daedalus.desktop.batch_history import BatchHistory
+
+    rows = [{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+            for aid in ("alpha", "beta", "gamma")]
+    page.set_accounts(rows)
+    history = BatchHistory("https://example.invalid", rows, tmp_path / "batch.sqlite3")
+    entries = [{"account_id": row["id"], "task": "donate"} for row in rows]
+    batch = history.begin(entries)
+    first, second = str(uuid4()), str(uuid4())
+    history.record(batch, "alpha", "dispatching", request_id=first)
+    history.record(batch, "alpha", "queued", request_id=first)
+    history.record(batch, "beta", "dispatching", request_id=second)
+    emitted = []
+    page.reviewed_batch_requested.connect(emitted.append)
+    page.set_batch_history(history.recent())
+    assert page.batch_history_picker.count() == 1
+    assert page.batch_receipt_table.item(0, 1).text() == "Queued"
+    assert page.batch_receipt_table.item(1, 1).text() == "Unconfirmed"
+    assert page.batch_receipt_table.item(2, 1).text() == "Not attempted"
+    assert second in page.batch_receipt_table.item(1, 2).text()
+    assert "1 receipts · 0 blocked · 1 unconfirmed · 1 not attempted" in page.batch_receipt_summary.text()
+    page.set_batch_status([])
+    assert page.batch_receipt_table.rowCount() == 3
+    assert not emitted
+    page.reset_backend_context()
+    assert page.batch_history_picker.count() == 0
+    assert page.batch_receipt_table.rowCount() == 0

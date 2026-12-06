@@ -665,9 +665,19 @@ class TasksPage(QWidget):
             self.multi_table.setColumnWidth(column, 120)
         self.multi_table.setColumnWidth(3, 160)
         layout.addWidget(self.multi_table, 1)
-        self.batch_receipt_heading = SubtitleLabel("Last batch receipts")
+        self._batch_history = []
+        self.batch_receipt_heading = SubtitleLabel("Batch receipts · this device")
         self.batch_receipt_heading.hide()
         layout.addWidget(self.batch_receipt_heading)
+        self.batch_history_picker = ComboBox()
+        self.batch_history_picker.setAccessibleName("Previously confirmed batches")
+        self.batch_history_picker.currentIndexChanged.connect(self._show_history_receipts)
+        self.batch_history_picker.hide()
+        layout.addWidget(self.batch_history_picker)
+        self.batch_receipt_summary = CaptionLabel("")
+        self.batch_receipt_summary.setWordWrap(True)
+        self.batch_receipt_summary.hide()
+        layout.addWidget(self.batch_receipt_summary)
         self.batch_receipt_table = _table(["Account", "Dispatch status", "Detail"])
         self.batch_receipt_table.setAccessibleName("Independent account launch receipts")
         self.batch_receipt_table.hide()
@@ -770,9 +780,7 @@ class TasksPage(QWidget):
         self.set_accounts([])
         self.set_capabilities([], False)
         self.multi_table.setRowCount(0)
-        self.batch_receipt_table.setRowCount(0)
-        self.batch_receipt_table.hide()
-        self.batch_receipt_heading.hide()
+        self.set_batch_history([])
         self.multi_summary.setText(
             "Connect to view authoritative task status for configured accounts."
         )
@@ -2382,6 +2390,31 @@ class TasksPage(QWidget):
     def set_batch_launch_result(self, data: dict[str, object]) -> None:
         self.finish_launch()
         self._show_section(3)
+        self._render_batch_receipts(data)
+
+    def set_batch_history(self, batches):
+        self._batch_history = list(batches)
+        with QSignalBlocker(self.batch_history_picker):
+            self.batch_history_picker.clear()
+            for batch in batches:
+                stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(batch["created_at"]))
+                names = sorted(set(batch.get("tasks", {}).values()))
+                label = _friendly_task(names[0]) if len(names) == 1 else "Multiple commands"
+                self.batch_history_picker.addItem(f"{stamp} · {label} · {len(batch['account_ids'])} accounts")
+            self.batch_history_picker.setCurrentIndex(0 if batches else -1)
+        self.batch_history_picker.setVisible(bool(batches))
+        self._show_history_receipts(self.batch_history_picker.currentIndex())
+
+    def _show_history_receipts(self, index):
+        if 0 <= index < len(self._batch_history):
+            self._render_batch_receipts(self._batch_history[index], historical=True)
+        else:
+            self.batch_receipt_table.setRowCount(0)
+            self.batch_receipt_table.hide()
+            self.batch_receipt_heading.hide()
+            self.batch_receipt_summary.hide()
+
+    def _render_batch_receipts(self, data, *, historical=False):
         submitted = data.get("submitted", [])
         blocked = data.get("blocked", [])
         halted = data.get("halted")
@@ -2392,7 +2425,7 @@ class TasksPage(QWidget):
             if aid not in self._status_account_ids:
                 continue
             if aid in receipts:
-                status = {"started": "Accepted", "queued": "Queued"}.get(receipts[aid].get("status"), "Receipt received")
+                status = {"started": "Accepted", "running": "Accepted", "queued": "Queued"}.get(receipts[aid].get("status"), "Receipt received")
                 detail = "Check task history for current state"
             elif aid in blockers:
                 status = "Blocked"
@@ -2402,10 +2435,23 @@ class TasksPage(QWidget):
                 status, detail = "Unconfirmed", "Check request history before retrying"
             else:
                 status, detail = "Not attempted", "Batch blocked" if blocked else "Dispatch stopped"
+            if aid in receipts or isinstance(halted, dict) and halted.get("account_id") == aid:
+                receipt = receipts.get(aid, halted)
+                rid = receipt.get("request_id")
+                if isinstance(rid, str):
+                    detail += f" · Request {rid}"
             rows.append([self._account_names.get(aid, aid), status, detail])
         _populate(self.batch_receipt_table, rows)
         self.batch_receipt_heading.setVisible(bool(rows))
         self.batch_receipt_table.setVisible(bool(rows))
+        self.batch_receipt_summary.setVisible(bool(rows))
+        accepted = len(submitted)
+        uncertain = int(bool(halted))
+        remaining = max(0, len(data.get("account_ids", [])) - accepted - len(blocked) - uncertain)
+        self.batch_receipt_summary.setText(f"{accepted} receipts · {len(blocked)} blocked · {uncertain} unconfirmed · {remaining} not attempted. "
+                                           "Dispatch history only; check the server task ledger for current state.")
+        if historical:
+            return
         if blocked:
             details = ", ".join(
                 str(x.get("account_id") or "") for x in blocked[:8]

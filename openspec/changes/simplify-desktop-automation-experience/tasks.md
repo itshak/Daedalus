@@ -12,7 +12,7 @@
 ## 3. Resource workforce
 - [x] Replace competing generic resource worker UI with shared resource-first editor and dedicated academy/temple forms.
 - [x] Implement exactly two automatic maximum presets, extra-worker constraints and available-only option; retain default donor release, reviewed fallback and shortfall.
-- [ ] Add typed adapter and regression tests for both legacy and priority draft formats, exact API contract and build compatibility.
+- [x] Add typed adapter and regression tests for both legacy and priority draft formats, exact API contract and build compatibility (typed HTTP, worker API, native presets and packaged source compatibility; live acceptance remains separate).
 - [x] Verify inventory, preview, readback, protected journal, and reconciliation behavior using synthetic data (existing workforce and worker API regression suites).
 ## 4. Per-command completion
 - [ ] Implement each operation-specific UX improvement in audit.md; no command deemed complete from generic form rendering alone.

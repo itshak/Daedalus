@@ -33,6 +33,7 @@ from daedalus.connection_prefs import (
 )
 from daedalus.desktop.account_scope import AccountSelectionDialog
 from daedalus.desktop.appearance_page import AppearancePage
+from daedalus.desktop.batch_history import BatchHistory
 from daedalus.desktop.branding import application_icon
 from daedalus.desktop.design_system import NAV_ICONS
 from daedalus.desktop.home_page import HomePage
@@ -165,6 +166,7 @@ class APIWorker(QThread):
         self.action = action
         self.account_id = account_id
         self.task_payload = task_payload
+        self.batch_history = None
 
     def run(self) -> None:
         try:
@@ -441,7 +443,7 @@ class APIWorker(QThread):
                         result.append({"account_id": aid, "error": "Invalid production draft"})
             elif self.action == "production_start" and self.task_payload:
                 from daedalus.reviewed_batch import dispatch_reviewed_batch
-                result = dispatch_reviewed_batch(self.client, self.task_payload["entries"])
+                result = dispatch_reviewed_batch(self.client, self.task_payload["entries"], history=self.batch_history)
             elif self.action == "production_cities" and self.account_id:
                 result = self.client.cities(self.account_id)
             elif self.action == "production_inventory" and self.account_id and self.task_payload:
@@ -549,7 +551,7 @@ class APIWorker(QThread):
                         result.append({"account_id": aid, "error": True})
             elif self.action == "reviewed_batch" and self.task_payload is not None:
                 from daedalus.reviewed_batch import dispatch_reviewed_batch
-                result = dispatch_reviewed_batch(self.client, self.task_payload["entries"])
+                result = dispatch_reviewed_batch(self.client, self.task_payload["entries"], history=self.batch_history)
             elif self.action == "task_start_batch" and self.task_payload is not None:
                 import uuid
 
@@ -570,18 +572,26 @@ class APIWorker(QThread):
                     try:
                         readiness = self.client.task_preflight(aid, task)
                         if (readiness.get("ready") is not True
-                                or readiness.get("unresolved_request") is True):
+                                or readiness.get("unresolved_request") is not False):
                             blocked.append({
                                 "account_id": aid,
                                 "reason": str(readiness.get("reason") or "unavailable"),
                             })
                     except (ValueError, APIConnectionError):
                         blocked.append({"account_id": aid, "reason": "unavailable"})
+                history = self.batch_history
+                batch = history.begin([{"account_id": aid, "task": task} for aid in ids]) if history is not None else None
+                if history is not None:
+                    for row in blocked:
+                        history.record(batch, row["account_id"], "blocked",
+                                       reason="unavailable" if row["reason"] == "unavailable" else "prerequisites")
                 submitted = []
                 halted = None
                 if not blocked:
                     for aid in ids:
                         rid = str(uuid.uuid4())
+                        if history is not None:
+                            history.record(batch, aid, "dispatching", request_id=rid)
                         try:
                             receipt = self.client.start_task(
                                 aid, task, config, rid, confirmed=True,
@@ -592,8 +602,12 @@ class APIWorker(QThread):
                             # receipt as uncertain; never launch the next
                             # account or silently label it successful.
                             if (not isinstance(receipt, dict)
-                                    or receipt.get("status") not in {"started", "running"}
-                                    or receipt.get("account_id") not in {None, aid}):
+                                    or receipt.get("status") not in {"started", "running", "queued"}
+                                    or receipt.get("account_id") not in {None, aid}
+                                    or receipt.get("task") not in {None, task}
+                                    or receipt.get("request_id") not in {None, rid}
+                                    or history is not None and (receipt.get("account_id") != aid
+                                        or receipt.get("request_id") != rid or receipt.get("task") != task)):
                                 halted = {"account_id": aid, "request_id": rid,
                                           "status": "unconfirmed"}
                                 break
@@ -607,8 +621,12 @@ class APIWorker(QThread):
                             halted = {"account_id": aid, "request_id": rid,
                                       "status": "unconfirmed"}
                             break
+                        if history is not None:
+                            history.record(batch, aid, "queued" if receipt["status"] == "queued" else "started", request_id=rid)
+                    if halted and history is not None:
+                        history.record(batch, halted["account_id"], "unconfirmed", request_id=halted["request_id"])
                 result = {"submitted": submitted, "blocked": blocked,
-                          "halted": halted, "account_ids": ids}
+                          "halted": halted, "account_ids": ids, **({"batch_id": batch} if batch else {})}
             elif self.action == "task_start" and self.account_id and self.task_payload:
                 payload = self.task_payload
                 result = self.client.start_task(
@@ -1888,6 +1906,17 @@ class MainWindow(FluentWindow):
             view.set_accounts(rows)
             view.multi_table.setRowCount(0)
             view.multi_summary.setText("Refresh task status for the working scope.")
+        self._restore_batch_history()
+
+    def _restore_batch_history(self):
+        if not self._active_backend_url:
+            return
+        try:
+            history = BatchHistory(self._active_backend_url, self._scope_rows()).recent()
+        except (ValueError, OSError):
+            history = []
+        for view in self._task_views:
+            view.set_batch_history(history)
 
     def _auto_reconnect_securely(self) -> None:
         if self._closing_requested or self.client is not None or self._worker is not None:
@@ -2390,6 +2419,13 @@ class MainWindow(FluentWindow):
             client, action, account_id=account_id, task_payload=task_payload, parent=self,
         )
         worker.scope_generation = self._scope_generation
+        if action in {"production_start", "reviewed_batch", "task_start_batch"} and self._active_backend_url:
+            try:
+                worker.batch_history = BatchHistory(self._active_backend_url, self._scope_rows())
+            except (ValueError, OSError):
+                worker.deleteLater()
+                self._on_failed(action, "Batch account identity unavailable")
+                return
         self._worker = worker
         if action == "connect":
             self.connection_page.set_connecting(True)
@@ -2766,6 +2802,7 @@ class MainWindow(FluentWindow):
             self.production_page.set_reviews(payload)
         elif action == "production_start":
             self.production_page.set_launch_result(payload)
+            self._restore_batch_history()
         elif action == "production_cities":
             aid = getattr(self._worker, "account_id", None)
             if isinstance(aid, str):
@@ -2916,6 +2953,8 @@ class MainWindow(FluentWindow):
                     view.set_batch_launch_result(payload)
                 else:
                     view.finish_launch()
+            if payload.get("batch_id"):
+                self._restore_batch_history()
             ids = payload.get("account_ids", [])
             if isinstance(ids, list):
                 self._pending_batch_status = [aid for aid in ids if any(row["id"] == aid for row in self._scope_rows())]
@@ -3209,6 +3248,8 @@ class MainWindow(FluentWindow):
             generation = request.get("generation") if isinstance(request, dict) else None
             if generation is None or generation == self.tasks_page._selection_generation:
                 self.tasks_page.set_preflight_unavailable()
+        if action in {"production_start", "task_start_batch", "reviewed_batch"}:
+            self._restore_batch_history()
         if action in {"task_start_batch", "reviewed_batch", "task_start"}:
             for view in self._task_views:
                 view.finish_launch()

@@ -492,3 +492,45 @@ def test_planner_error_never_discloses_untrusted_detail():
         with pytest.raises(APIConnectionError, match="Backend task request was rejected") as error:
             client._write("accounts/alpha/cities/1/worker-plan", {})
         assert "private-session-data" not in str(error.value)
+
+
+@pytest.mark.parametrize("preset", ["legacy", "normal", "extra"])
+def test_worker_http_contract_preserves_typed_drafts_and_scope(preset):
+    from ikabot.function.productionWorkforce import plan_city_production
+
+    task = "modifyProduction"
+    if preset == "legacy":
+        draft = {"percentage": 100, "project": "resource", "overcharge": False}
+        preview = {"task": task, "city_id": 7, "city_name": "Synthetic", "percentage": 100,
+                   "project": "resource", "overcharge": False, "maximum": 700, "extra": 100,
+                   "current": 400, "target": 700, "ready": True}
+    else:
+        policy = {"resource": "crystal", "mode": "maximum", "amount": None,
+                  "overcharge": preset == "extra", "available_only": False, "allow_fallback": True}
+        draft = {"priority": [{"city_id": 7, "draft": policy}]}
+        observed = {"city_id": 7, "island_id": 2, "luxury": "crystal", "free_citizens": 200,
+                    "sites": {"resource": {"available": True, "maximum": 700, "extra": 100, "current": 600},
+                              "tradegood": {"available": True, "maximum": 750, "extra": 150, "current": 400}}}
+        preview = {"task": task, "city_id": 7, "ready": True, "plans": [plan_city_production(observed, policy)]}
+    wrong_scope = [False]
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        assert request.method == "POST"
+        assert request.url.path == "/api/v1/accounts/alpha/cities/7/worker-plan"
+        assert json.loads(request.content) == {"task": task, "draft": draft}
+        return httpx.Response(200, json={**preview, "account_id": "beta" if wrong_scope[0] else "alpha",
+                                         "preview_id": "x" * 43, "expires_in": 120})
+
+    with mock_client(handler) as client:
+        assert client.worker_preview("alpha", 7, task, draft)["account_id"] == "alpha"
+        wrong_scope[0] = True
+        with pytest.raises(APIConnectionError, match="invalid worker preview"):
+            client.worker_preview("alpha", 7, task, draft)
+        count = len(calls)
+        with pytest.raises(ValueError):
+            client.worker_preview("alpha", True, task, draft)
+        with pytest.raises(ValueError):
+            client.worker_preview("alpha", 7, task, {"percentage": "100", "project": "resource", "overcharge": False})
+        assert len(calls) == count
