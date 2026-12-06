@@ -33,7 +33,7 @@ from daedalus.account_sessions import (
 )
 from daedalus.accounts import Account, AccountConfigError, load_accounts
 from daedalus.auth_assistance import AssistanceBroker, AssistanceConflict
-from daedalus.demo import demo_accounts, demo_cities, demo_warehouses
+from daedalus.demo import demo_accounts, demo_cities, demo_engine_inventory, demo_warehouses
 from daedalus.engine_ipc import (
     EngineIPCUnavailable,
     ExistingIPCClient,
@@ -611,9 +611,9 @@ def create_app(
 
     @app.get("/api/v1/capabilities", dependencies=[Depends(authorized)])
     def capabilities() -> dict[str, object]:
-        operations = inspect_engine()
+        operations = demo_engine_inventory() if demo_mode else [item.to_dict() for item in inspect_engine()]
         return {
-            "operations": [{**item.to_dict(), "workflow": operation_workflow(item.name)}
+            "operations": [{**item, "workflow": operation_workflow(item["name"])}
                            for item in operations],
             "operation_manifest_version": MANIFEST_VERSION,
             "structured_engine_dispatch": task_controller is not None,

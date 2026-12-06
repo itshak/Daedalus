@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import os
 import platform
 import plistlib
@@ -49,6 +50,8 @@ def build_command(
         "--add-data",
         str(ROOT / "src" / "daedalus" / "desktop" / "resources")
         + os.pathsep + "daedalus/desktop/resources",
+        "--add-data",
+        str(launcher.parent / "demo_engine_inventory.json") + os.pathsep + "daedalus",
         "--distpath",
         str(output_dir),
         "--workpath",
@@ -113,9 +116,20 @@ def launcher_source(build_sha: str = "") -> str:
         "    if sys.argv[1:] == ['--selenium-child']:\n"
         "        from daedalus.desktop.selenium_child import main as selenium_main\n"
         "        sys.exit(selenium_main())\n"
+        "    if sys.argv[1:] == ['--synthetic-smoke']:\n"
+        "        from daedalus.desktop.synthetic_smoke import main as smoke_main\n"
+        "        sys.exit(smoke_main())\n"
         "    from daedalus.desktop import main\n"
         "    sys.exit(main())\n"
     )
+
+
+def write_demo_inventory(path: Path) -> None:
+    """Package public AST metadata only, never an engine or runtime directory."""
+    from daedalus.engine_registry import inspect_engine
+
+    rows = [item.to_dict() for item in inspect_engine(ROOT / "engine" / "ikabot")]
+    path.write_text(json.dumps(rows, ensure_ascii=False, sort_keys=True), encoding="utf-8")
 
 
 def stamp_bundle_metadata(bundle: Path, revision: str = "") -> None:
@@ -174,6 +188,7 @@ def build(
         if dry_run:
             print("Dry-run build: " + " ".join(command))
             return bundle
+        write_demo_inventory(workspace / "demo_engine_inventory.json")
         output_dir.mkdir(parents=True, exist_ok=True)
         subprocess.run(command, check=True, cwd=ROOT)
         if not bundle.is_dir() or not (bundle / "Contents" / "MacOS" / APP_NAME).is_file():
