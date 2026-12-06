@@ -1,15 +1,15 @@
 # Implementation checklist — active successor
 
-Historical checked tasks remain in the archived sources; the 13 transferred tasks below are all open. No prior evidence establishes final-candidate acceptance.
+Historical checked tasks remain in the archived sources; the 13 transferred tasks below preserve their original wording and track newly verified implementation. No prior evidence establishes final-candidate acceptance.
 
 ## T01 — persistent-task-scheduling
-- [ ] Show queued receipts and cancel in web Activity.
+- [x] Show queued receipts and cancel in web Activity.
 
 ## T02 — persistent-task-scheduling
-- [ ] Accept queued receipts in native clients and verify regression coverage.
+- [x] Accept queued receipts in native clients and verify regression coverage.
 
 ## T03 — persistent-task-scheduling
-- [ ] Implement queue reordering with atomic priority updates and native queue management.
+- [x] Implement queue reordering with atomic priority updates and native queue management.
 
 ## T04 — persistent-task-scheduling
 - [ ] Run full offline suite, strict OpenSpec validation and GitHub CI.

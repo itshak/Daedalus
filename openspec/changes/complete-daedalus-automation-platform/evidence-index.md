@@ -25,3 +25,20 @@ See [reconciliation](../../../docs/AUTOMATION-PLATFORM-RECONCILIATION.md) for pr
   `task-telemetry.test.mjs`, `task-queue.test.mjs`.
 - No production service restart, actual game operation, credential export,
   or live acceptance was performed. Owner/release gates stay open.
+
+### Queue implementation closure and integrated revision
+
+T01–T03 are now checked: the real local Next.js/Chromium browser suite
+passed all six scenarios, including `test_persistent_queue_receipt_and_management_browser`
+(queued multi-account receipts, lane positions, boundary controls, stale
+refresh, reorder, cancellation and account isolation) and
+`test_logical_tasks_viewer_revocation_and_responsive_details`. No real game
+traffic occurred. The build, lint and typecheck completed on the same web
+code. The independently advanced review branch was rebased without losing
+its source or acceptance evidence; at integrated revision `dae80ba`,
+**315** combined native/controller/account-scope/client/hygiene tests and
+Ruff passed on aiserver, including reviewed queue receipts, lane-specific
+atomic reordering, independent inventory mappings and stale refresh.
+The server-created revision was pushed through the existing authenticated
+development connection; no credentials were copied to aiserver. Exact
+hosted CI, full operation acceptance, live checks and rollout stay open.
