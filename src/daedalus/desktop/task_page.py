@@ -136,6 +136,17 @@ def _category(name: str) -> str:
                  if name in names), "Advanced")
 
 
+class _AutomationActionList(ListWidget):
+    """Activate the selected command consistently with a Mac keyboard."""
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter) and self.currentItem() is not None:
+            self.itemActivated.emit(self.currentItem())
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class TasksPage(QWidget):
     refresh_requested = Signal(str)
     preflight_requested = Signal(str, str)
@@ -381,7 +392,7 @@ class TasksPage(QWidget):
         self._gallery_open = False
         self.browse_button.clicked.connect(self._toggle_gallery)
         filter_row.addWidget(self.browse_button)
-        self.action_list = ListWidget(self.chooser_panel)
+        self.action_list = _AutomationActionList(self.chooser_panel)
         self.action_list.setAccessibleName("Available automation commands")
         self.action_list.setWordWrap(False)
         self.action_list.setSpacing(2)

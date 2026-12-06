@@ -3,7 +3,7 @@
 - [x] Run all existing native/editor/controller tests in a clean offline environment; record results and failures.
 - [ ] Exercise each action individually using Qt controls and synthetic backend, including preview/read, valid and invalid inputs and simulated mutation/receipt; record evidence for every audit row.
 - [x] Identify installed 0.1.1 and running 0.2.0 backend; record typed draft reproduction and actual failure stage (legacy draft valid; priority preview failed with missing observed current counts; deployed fix passed live). Original malformed 0.1.1 draft not reproduced.
-- [ ] Capture synthetic macOS before/after screenshots at 900x650 and wide; review keyboard and dark/light.
+- [x] Capture synthetic macOS before/after screenshots at 900x650 and wide; review keyboard and dark/light (source baseline 34b6d62, 18 before/8 latest after plus earlier 158 after; representative visual and native keyboard search/open/back verification; installed 0.1.1 screenshot deferred).
 - [x] Reproduce combined Cocoa stylesheet crash; correct native window lifecycle and add theme/shutdown regression tests.
 ## 2. Shared shell
 - [x] Consolidate search, category chooser, command editor and sticky review footer; preserve deep links and task monitor.

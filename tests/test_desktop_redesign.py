@@ -475,3 +475,36 @@ def test_every_catalog_operation_has_an_explicit_execution_boundary(app):
             assert label in {"Read-only view", "Protected settings"}
     finally:
         page.close()
+
+
+def test_guided_compact_chooser_keyboard_search_open_and_back(app):
+    from PySide6.QtCore import QCoreApplication, QEvent, Qt
+    from PySide6.QtTest import QTest
+
+    from daedalus.engine_registry import inspect_engine
+    from daedalus.operation_manifest import operation_workflow
+
+    page = TasksPage(guided_workspace=True)
+    try:
+        page.set_accounts(_accounts())
+        page.set_capabilities([{**item.to_dict(), "workflow": operation_workflow(item.name)}
+                               for item in inspect_engine()], True)
+        page.resize(800, 650)
+        page.show()
+        app.processEvents()
+        page.show_action_chooser()
+        QTest.keyClicks(page.search_input, "warehouse")
+        assert page.action_list.count() == 1
+        page.action_list.setFocus()
+        page.action_list.setCurrentRow(0)
+        QTest.keyClick(page.action_list, Qt.Key_Return)
+        assert page.selected_task_name() == "fillCityWarehouse"
+        assert not page.editor_panel.isHidden() and page.chooser_panel.isHidden()
+        QTest.keyClick(page.editor_back, Qt.Key_Space)
+        assert page.editor_panel.isHidden() and not page.chooser_panel.isHidden()
+        assert page.search_input.text() == "warehouse"
+    finally:
+        page.close()
+        page.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        app.processEvents()
