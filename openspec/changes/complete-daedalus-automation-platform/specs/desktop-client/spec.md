@@ -53,6 +53,14 @@ Every exposed operation and desktop screen SHALL have an auditable acceptance re
 - **WHEN** a valid-looking input is rejected by the controller
 - **THEN** the desktop identifies the affected field or prerequisite with a sanitized actionable reason and preserves the draft
 
+#### Scenario: Construction priority changes
+- **WHEN** the operator reorders selected, independently verified building targets
+- **THEN** the native editor SHALL display their order, preserve it when mapping named buildings to another account, and invalidate prior approval before requesting the existing upstream planner in that order
+
+#### Scenario: Tavern stock duration
+- **WHEN** owned-city wine stock and current serving consumption are observed
+- **THEN** the native editor SHALL show the constant-serving stock duration, distinguish missing and zero consumption, and identify the estimate as excluding production, incoming cargo and other consumption
+
 ### Requirement: Stable report and feedback state
 
 The desktop SHALL retain last successful reports during refresh and distinguish loading, partial, unavailable, empty and stale data. It SHALL not infer missing accounts or completed operations from unrelated health responses.

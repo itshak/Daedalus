@@ -1806,3 +1806,23 @@ def test_shared_workshop_targets_use_new_city_and_reject_partial_upgrade_plan(ap
     finally:
         editor.close()
         editor.deleteLater()
+
+def test_tavern_stock_duration_distinguishes_zero_unknown_and_constant_serving(app):
+    editor = TavernCitiesEditor()
+    try:
+        rows = [
+            {**TAVERNS[0], "wine": 151, "wine_per_hour": 60},
+            {**TAVERNS[0], "city_id": 202, "wine": 0, "wine_per_hour": 60},
+            {**TAVERNS[0], "city_id": 303, "wine_per_hour": 0},
+            {**TAVERNS[0], "city_id": 404, "wine_per_hour": None},
+            {**TAVERNS[1], "city_id": 505},
+        ]
+        editor.set_taverns(rows)
+        assert [editor.table.item(i, 6).text() for i in range(5)] == [
+            "2h 31m", "0h 00m", "No serving consumption", "Unavailable", "Unavailable"]
+        assert "not a depletion forecast" in editor.description.text()
+        editor.set_unavailable()
+        assert editor.table.rowCount() == 0
+    finally:
+        editor.close()
+        editor.deleteLater()
