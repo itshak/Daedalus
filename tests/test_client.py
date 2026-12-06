@@ -534,3 +534,49 @@ def test_worker_http_contract_preserves_typed_drafts_and_scope(preset):
         with pytest.raises(ValueError):
             client.worker_preview("alpha", 7, task, {"percentage": "100", "project": "resource", "overcharge": False})
         assert len(calls) == count
+
+
+def _review_route_cases():
+    from daedalus.reviewed_batch import REVIEW_ENDPOINTS
+
+    return sorted(REVIEW_ENDPOINTS.items())
+
+
+@pytest.mark.parametrize("task,endpoint", _review_route_cases())
+def test_each_reviewed_command_uses_its_scoped_route_and_receipts(task, endpoint):
+    from uuid import UUID
+
+    from daedalus.reviewed_batch import dispatch_reviewed_batch
+
+    rows = [{"account_id": aid, "task": task, "preview_id": char * 43}
+            for aid, char in (("alpha", "a"), ("beta", "b"))]
+    calls = []
+    sent = []
+
+    def handler(request):
+        assert request.method == "POST"
+        data = json.loads(request.content)
+        calls.append(request.url.path)
+        if request.url.path == "/api/v1/tasks/reviewed-batch-check":
+            assert data == {"entries": rows}
+            return httpx.Response(200, json={"account_ids": ["alpha", "beta"], "blocked": []})
+        row = rows[len(sent)]
+        aid = row["account_id"]
+        assert request.url.path == f"/api/v1/accounts/{aid}/tasks/{endpoint}"
+        rid = data["request_id"]
+        assert UUID(rid).version == 4
+        expected = {"preview_id": row["preview_id"], "request_id": rid, "confirmed": True}
+        if endpoint == "worker-start":
+            expected["task"] = task
+        assert data == expected
+        sent.append(rid)
+        return httpx.Response(200, json={"account_id": aid, "task": task, "request_id": rid,
+                                         "status": "started" if aid == "alpha" else "queued"})
+
+    with mock_client(handler) as client:
+        result = dispatch_reviewed_batch(client, rows)
+    assert len(calls) == 3 and len(set(sent)) == 2
+    assert result["account_ids"] == ["alpha", "beta"]
+    assert result["submitted"] == [{"account_id": aid, "request_id": rid, "status": status}
+                                   for aid, rid, status in zip(("alpha", "beta"), sent, ("started", "queued"), strict=True)]
+    assert result["halted"] is None and not result["blocked"]

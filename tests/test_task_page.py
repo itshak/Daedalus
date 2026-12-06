@@ -1474,3 +1474,127 @@ def test_command_scope_dialog_ignores_selection_after_context_change(page, monke
     assert page.selected_task_name() == "alertAttacks"
     assert page._bulk_account_ids == ["alpha", "beta"]
     assert "context changed" in page.bulk_note.text()
+
+
+def test_guided_validation_is_inline_and_retains_entered_settings(app, monkeypatch):
+    from daedalus.engine_registry import inspect_engine
+
+    page = TasksPage(guided_workspace=True)
+    try:
+        page.set_accounts([{"id": "alpha", "world": "s1-en", "player": "Example", "enabled": True}])
+        cap = next(c for c in inspect_engine() if c.name == "fillCityWarehouse")
+        page.set_capabilities([cap.to_dict()], True)
+        page.set_cities("alpha", [{"id": 101, "name": "Port"}])
+        page.select_task("fillCityWarehouse")
+        page._form_inputs["resource"].setCurrentIndex(2)
+        page._form_inputs["useFreighters"].setChecked(True)
+        monkeypatch.setattr(QMessageBox, "warning", lambda *_: pytest.fail("Unexpected modal"))
+        calls = []
+        page.reward_distribution_preview_requested.connect(lambda *args: calls.append(args))
+        page._request_native_preview()
+        assert not calls and not page.validation_note.isHidden()
+        assert "Destination city" in page.validation_note.text()
+        assert "destination_city" not in page.validation_note.text()
+        assert page._form_inputs["resource"].currentIndex() == 2
+        assert page._form_inputs["useFreighters"].isChecked()
+        page._form_inputs["destination_city"].setCurrentIndex(1)
+        assert page.validation_note.isHidden()
+        page._request_native_preview()
+        assert calls[0][2]["destination_city"] == 101
+        assert not page.confirm_box.isChecked()
+    finally:
+        page.close()
+        page.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        app.processEvents()
+
+
+def test_low_wine_alert_disables_inactive_transfer_and_preserves_draft(page):
+    from daedalus.engine_registry import inspect_engine
+
+    cap = next(c for c in inspect_engine() if c.name == "alertLowWine")
+    page.set_capabilities([cap.to_dict()], True)
+    page._form_inputs["hours"].setValue(6)
+    toggle = page._form_inputs["auto_transfer"]
+    amount = page._form_inputs["transfer_amount"]
+    assert not amount.isEnabled()
+    toggle.setChecked(True)
+    assert amount.isEnabled()
+    amount.setValue(500)
+    assert page._form_config()["transfer_amount"] == 500
+    toggle.setChecked(False)
+    assert not amount.isEnabled()
+    assert page._form_config()["transfer_amount"] == 0
+    toggle.setChecked(True)
+    assert amount.value() == 500
+    assert page._form_config()["transfer_amount"] == 500
+    assert not page.confirm_box.isChecked()
+
+
+@pytest.mark.parametrize("other_cities,matched", [
+    ([{"id": 201, "name": "Port"}, {"id": 202, "name": "Mine"}], True),
+    ([{"id": 201, "name": "Port"}, {"id": 202, "name": "Other"}], False),
+    ([{"id": 201, "name": "Port"}, {"id": 202, "name": "Mine"}, {"id": 203, "name": "Mine"}], False),
+])
+def test_shared_city_list_never_falls_back_to_all_or_partial(page, other_cities, matched):
+    from PySide6.QtCore import Qt
+
+    from daedalus.engine_registry import inspect_engine
+
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == "distributeResources")
+    page.set_capabilities([cap.to_dict()], True)
+    page.set_cities("alpha", [{"id": 101, "name": "Port"}, {"id": 102, "name": "Mine"}])
+    for i in range(2):
+        page._form_inputs["cities_ids"].item(i).setCheckState(Qt.Checked)
+    names = page._capture_city_names()
+    assert names == {"cities_ids": ("Port", "Mine")}
+    page.select_account("beta")
+    page._pending_city_mapping = ("beta", "distributeResources", names)
+    page.set_cities("beta", other_cities)
+    page._form_inputs["resource"].setCurrentIndex(1)
+    cities = page._form_inputs["cities_ids"]
+    if matched:
+        assert page._form_config()["cities_ids"] == ["201", "202"]
+    else:
+        assert all(cities.item(i).checkState() == Qt.Unchecked for i in range(cities.count()))
+        with pytest.raises(ValueError, match="shared city names"):
+            page._form_config()
+        cities.item(0).setCheckState(Qt.Checked)
+        cities.item(1).setCheckState(Qt.Checked)
+        assert page._form_config()["cities_ids"] == ["201", "202"]
+    assert not page.confirm_box.isChecked()
+
+
+def test_guided_city_list_refresh_retains_exact_selection_or_blocks(app):
+    from PySide6.QtCore import Qt
+
+    from daedalus.engine_registry import inspect_engine
+
+    page = TasksPage(guided_workspace=True)
+    try:
+        page.set_accounts([{"id": "alpha", "world": "s1-en", "player": "Example", "enabled": True}])
+        cap = next(c for c in inspect_engine() if c.name == "distributeResources")
+        page.set_capabilities([cap.to_dict()], True)
+        rows = [{"id": cid, "name": name} for cid, name in ((101, "A"), (102, "B"), (103, "C"))]
+        page.set_cities("alpha", rows)
+        page._form_inputs["resource"].setCurrentIndex(1)
+        cities = page._form_inputs["cities_ids"]
+        cities.item(0).setCheckState(Qt.Checked)
+        cities.item(1).setCheckState(Qt.Checked)
+        page.set_cities("alpha", list(reversed(rows)))
+        assert set(page._form_config()["cities_ids"]) == {"101", "102"}
+        page.set_cities("alpha", rows[1:])
+        with pytest.raises(ValueError, match="previous selection"):
+            page._form_config()
+        assert all(cities.item(i).checkState() == Qt.Unchecked for i in range(cities.count()))
+        cities.item(0).setCheckState(Qt.Checked)
+        cities.item(1).setCheckState(Qt.Checked)
+        assert set(page._form_config()["cities_ids"]) == {"102", "103"}
+        assert not page.confirm_box.isChecked()
+    finally:
+        page.close()
+        page.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        app.processEvents()

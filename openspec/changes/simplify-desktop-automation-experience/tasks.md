@@ -19,9 +19,9 @@
 - [ ] Implement independently reviewed common policy plus account/city overrides for each applicable command; test nonmatching cities and prerequisites.
 - [x] Explicitly classify protected/local/admin/read-only boundaries and explain unsupported execution scope in UI.
 ## 5. Batch execution and feedback
-- [ ] Reuse existing preview endpoints and reviewed batch dispatch; add bounded orchestration and exact effective scope.
-- [ ] Preserve expiration, idempotency, account isolation, queue lanes, recovery and uncertainty fences; show individual receipts and parent summary.
-- [ ] Test blocked account, explicit exclusions, expired tickets, network loss, stale responses, duplicate click, queue and reconnect.
+- [x] Reuse existing preview endpoints and reviewed batch dispatch; add bounded orchestration and exact effective scope (all 29 reviewed command routes covered by two-account mock-transport matrix; independent tickets, no implicit scope reduction).
+- [x] Preserve expiration, idempotency, account isolation, queue lanes, recovery and uncertainty fences; show individual receipts and parent summary (controller per-account ledger plus durable device-local parent receipt history; no server-synchronized parent history claimed).
+- [x] Test blocked account, explicit exclusions, expired tickets, network loss, stale responses, duplicate click, queue and reconnect (reviewed batch, worker presets, desktop batch history, account scopes, task control and reconnect regressions; live reconnect verified).
 - [x] Ensure warehouse table survives unrelated refresh, preserve export format, and verify read-only multi-account reports (synthetic native regression plus actual native combined 65-row report preserved through real account refresh; export format covered offline).
 - [x] Reject incomplete production account/city review and recheck approval after modal confirmation; report individual account failures.
 ## 6. Acceptance
