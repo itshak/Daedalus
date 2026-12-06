@@ -777,12 +777,15 @@ class WorkshopUpgradesEditor(QWidget):
         self.description = QLabel("Choose an account city to read its actual workshop upgrades.")
         self.description.setWordWrap(True)
         layout.addWidget(self.description)
+        self._pending_shared_upgrades = None
         self._scope_city_id: int | None = None
         self._loaded_city_id: int | None = None
         self._units: list[dict[str, object]] = []
         self.set_cities([])
 
     def set_cities(self, cities: list[dict[str, object]]) -> None:
+        self._cities = list(cities)
+        self._pending_shared_upgrades = None
         self._scope_city_id = None
         self._loaded_city_id = None
         self._units = []
@@ -802,6 +805,7 @@ class WorkshopUpgradesEditor(QWidget):
         self.changed.emit()
 
     def _select_city(self, *_args: object) -> None:
+        self._pending_shared_upgrades = None
         self.table.setRowCount(0)
         self._units = []
         self._loaded_city_id = None
@@ -853,11 +857,63 @@ class WorkshopUpgradesEditor(QWidget):
             f"{len(choices)} actual upgrade options loaded. Workshop level {workshop_level}. "
             "Select units and target levels. IkaBot checks workshop eligibility again at launch."
         )
+        self._apply_shared_upgrades()
+        self.changed.emit()
+
+    def shared_target(self):
+        """Capture named city and unit-type targets, never foreign city IDs."""
+        try:
+            job = self.to_config()[0]
+        except ValueError:
+            return None
+        names = [c["name"] for c in self._cities if c["id"] == job["city_id"]]
+        if len(names) != 1 or _unique_owned_city(self._cities, names[0]) != job["city_id"]:
+            return None
+        return (names[0], tuple((r["unitId"], r["upgradeType"], r["target"])
+                               for r in job["upgrades"]))
+
+    def restore_shared_target(self, intent):
+        name, upgrades = intent
+        city_id = _unique_owned_city(self._cities, name)
+        if city_id is None:
+            self.city_picker.setCurrentIndex(0)
+            self.description.setText("Shared workshop city is missing or ambiguous. Choose an owned city.")
+            return
+        self.city_picker.setCurrentIndex(next(i for i in range(1, self.city_picker.count())
+                                              if self.city_picker.itemData(i) == city_id))
+        self._pending_shared_upgrades = (city_id, upgrades)
+        if self._loaded_city_id == city_id:
+            self._apply_shared_upgrades()
+
+    def _apply_shared_upgrades(self):
+        pending = self._pending_shared_upgrades
+        if pending is None or pending[0] != self._loaded_city_id:
+            return
+        self._pending_shared_upgrades = None
+        matches = []
+        for unit_id, kind, target in pending[1]:
+            rows = [i for i, unit in enumerate(self._units)
+                    if unit["unit_id"] == unit_id and unit["upgrade_type"] == kind
+                    and unit["current_level"] < target <= unit["max_level"]]
+            if len(rows) != 1:
+                self.description.setText(
+                    "Shared upgrade targets are not all available at these levels. "
+                    "Select all intended upgrades manually; no partial plan was selected.")
+                self.changed.emit()
+                return
+            matches.append((rows[0], target))
+        for row, target in matches:
+            self.table.cellWidget(row, 4).setValue(target)
+            self.table.item(row, 0).setCheckState(Qt.Checked)
+        self.description.setText(
+            "Suggested upgrades use this account's verified workshop levels. "
+            "Review or override before preparing a fresh preview.")
         self.changed.emit()
 
     def set_unavailable(self, city_id: int) -> None:
         if city_id != self._scope_city_id:
             return
+        self._pending_shared_upgrades = None
         self._loaded_city_id = None
         self._units = []
         self.table.setRowCount(0)
@@ -954,6 +1010,7 @@ class TrainableUnitsEditor(QWidget):
         )
         self.description.setWordWrap(True)
         layout.addWidget(self.description)
+        self._pending_shared_training = None
         self._selected: tuple[int, bool] | None = None
         self._loaded: tuple[int, bool] | None = None
         self._snapshot: dict[str, object] | None = None
@@ -961,6 +1018,7 @@ class TrainableUnitsEditor(QWidget):
 
     def set_cities(self, cities: list[dict[str, object]]) -> None:
         self._cities = list(cities)
+        self._pending_shared_training = None
         self._reset_rounds()
         self._selected = None
         self._loaded = None
@@ -1053,6 +1111,7 @@ class TrainableUnitsEditor(QWidget):
         self.add_round.setEnabled(True)
 
     def _reset_selection(self, *_args: object) -> None:
+        self._pending_shared_training = None
         self._reset_rounds()
         self._populate_additional()
         self._loaded = None
@@ -1102,11 +1161,75 @@ class TrainableUnitsEditor(QWidget):
             f"Free citizens: {snapshot['free_citizens']:,}. "
             "Costs are from this game's unit catalog and revalidated at launch."
         )
+        self._apply_shared_training()
+        self.changed.emit()
+
+    def shared_target(self):
+        try:
+            draft = self.reviewed_draft()
+        except ValueError:
+            return None
+        names = {c["id"]: c["name"] for c in self._cities}
+        if any(cid not in names or _unique_owned_city(self._cities, names[cid]) != cid
+               for cid in draft["city_ids"]):
+            return None
+        return (tuple(names[cid] for cid in draft["city_ids"]),
+                draft["train_troops"], draft["cycles"],
+                tuple(tuple((unit["unit_type_id"], unit["cantidad"]) for unit in group)
+                      for group in draft["rounds"]))
+
+    def restore_shared_target(self, intent):
+        names, troops, cycles, rounds = intent
+        cities = [_unique_owned_city(self._cities, name) for name in names]
+        if any(cid is None for cid in cities) or len(set(cities)) != len(cities):
+            self.city_picker.setCurrentIndex(0)
+            self.description.setText(
+                "Shared recruitment cities are missing or ambiguous. Select all intended cities manually.")
+            return
+        self.mode.setCurrentIndex(0 if troops else 1)
+        self.cycles.setValue(cycles)
+        self.city_picker.setCurrentIndex(next(i for i in range(1, self.city_picker.count())
+                                              if self.city_picker.itemData(i) == cities[0]))
+        self._pending_shared_training = ((cities[0], troops), tuple(cities[1:]), rounds)
+        if self._loaded == self._selected:
+            self._apply_shared_training()
+
+    def _apply_shared_training(self):
+        pending = self._pending_shared_training
+        if pending is None or pending[0] != self._loaded or not self._snapshot:
+            return
+        self._pending_shared_training = None
+        _, additional, rounds = pending
+        available = [unit["unit_type_id"] for unit in self._snapshot["units"]]
+        if any(available.count(uid) != 1 or not 1 <= amount <= 100000
+               for group in rounds for uid, amount in group):
+            self.description.setText(
+                "Not all shared unit types or quantities are available. "
+                "Choose all recruitment rounds manually; no partial plan was selected.")
+            self.changed.emit()
+            return
+        self._rounds = [dict(group) for group in rounds]
+        self._round_index = 0
+        with QSignalBlocker(self.round_picker):
+            self.round_picker.clear()
+            for i in range(len(rounds)):
+                self.round_picker.addItem(f"Round {i+1}")
+            self.round_picker.setCurrentIndex(0)
+        self.add_round.setEnabled(len(rounds) < 10)
+        self.remove_round.setEnabled(len(rounds) > 1)
+        for i in range(self.additional.count()):
+            item = self.additional.item(i)
+            item.setCheckState(Qt.Checked if item.data(Qt.UserRole) in additional else Qt.Unchecked)
+        self._load_round()
+        self.description.setText(
+            "Suggested rounds use this account's actual recruitable unit types. "
+            "Review or override; the fresh preview verifies every selected city's eligibility and cost.")
         self.changed.emit()
 
     def set_unavailable(self, city_id: int, train_troops: bool) -> None:
         if self._selected != (city_id, train_troops):
             return
+        self._pending_shared_training = None
         self._reset_rounds()
         self._loaded = None
         self._snapshot = None

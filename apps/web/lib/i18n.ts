@@ -125,6 +125,7 @@ export const RU: Readonly<Record<string, string>> = {
 
   "Task queue": "Очередь задач",
   "Approved tasks wait for conflicts to clear and fresh server validation.": "Подтверждённые задачи ожидают завершения конфликтующих операций и новой проверки сервером.",
+  "Queue data is stale. Refresh before changing it.": "Данные очереди устарели. Обновите их перед изменением.",
   "Task queue unavailable.": "Очередь задач недоступна.",
   "No waiting tasks.": "Нет ожидающих задач.",
   "Queue order updated.": "Порядок задач обновлён.",

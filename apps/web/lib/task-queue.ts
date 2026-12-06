@@ -9,3 +9,14 @@ export function scopedQueue(value:unknown,account:string):QueueEntry[]{
   }
   return value.entries as QueueEntry[];
 }
+
+/** Entries are already ordered by the authoritative scheduler within each lane. */
+export function queuePositions(entries:readonly QueueEntry[]):Map<string,{position:number,total:number}>{
+  const totals=new Map<QueueEntry["lane"],number>(), seen=new Map<QueueEntry["lane"],number>();
+  for(const entry of entries)totals.set(entry.lane,(totals.get(entry.lane)??0)+1);
+  return new Map(entries.map(entry=>{
+    const position=(seen.get(entry.lane)??0)+1;
+    seen.set(entry.lane,position);
+    return [entry.request_id,{position,total:totals.get(entry.lane)!}];
+  }));
+}

@@ -1,0 +1,67 @@
+## MODIFIED Requirements
+
+### Requirement: Native task monitor parity
+The native application SHALL offer the same logical task summaries, account scope, activity detail, statistics and recovery/receipt access through the versioned controller API, with accessible Qt/Fluent layouts.
+
+#### Scenario: Operator reviews a recovered task on Mac
+- **WHEN** the task is selected
+- **THEN** the client presents the same observed cumulative statistics and execution runs as the website
+- **AND** legacy controllers retain compatible limited-history presentation
+
+### Requirement: Single guided automation workspace
+
+The desktop SHALL expose one searchable categorized action chooser, one command-specific editor, and one review/start flow. Technical details and optional fields SHALL be progressively disclosed. Task management SHALL remain accessible through the Tasks view.
+
+#### Scenario: Choose a command on a compact Mac window
+- **GIVEN** a 900x650 native window
+- **WHEN** the user searches and opens a resource automation
+- **THEN** one editor shows only applicable fields and an accessible preview action without horizontal clipping or duplicated action selectors
+
+### Requirement: Command-local account targeting
+
+Every applicable command SHALL offer All, Selected and One account scope, inherited from the global scope unless overridden, and SHALL clearly display its effective targets, excluded accounts and per-account city selection.
+
+#### Scenario: Shared policy for several accounts
+- **GIVEN** three eligible accounts with different city IDs
+- **WHEN** the user chooses All and configures a common policy once
+- **THEN** the editor produces independent account-bound targets without requiring duplicate configuration or reusing foreign IDs
+
+#### Scenario: Unavailable account
+- **GIVEN** one selected account cannot be reviewed
+- **WHEN** the batch preview completes
+- **THEN** the unavailable account is named with a reason and the user must fix it or explicitly exclude it before confirming the remaining scope
+
+### Requirement: Resource-first workforce editing
+
+Production and Automations SHALL use a shared resource-first worker editor with named resources, two automatic capacity choices (Maximum normal workers and Maximum including extra workers), without requiring numeric worker input, and donor impact preview. The default SHALL use available citizens followed by reviewed donor reallocation; available-only SHALL prohibit donor changes.
+
+#### Scenario: Maximize crystal across accounts
+- **GIVEN** selected cities producing crystal with insufficient free citizens
+- **WHEN** the user selects Maximum including extra workers
+- **THEN** each preview shows target and donor assignments, approved release/restoration and shortfall before dispatch
+
+#### Scenario: Invalid worker value
+- **GIVEN** percentage is below 100
+- **WHEN** extra workers are requested
+- **THEN** the form explains the constraint beside the field and prevents an invalid draft without losing the other settings
+
+### Requirement: Verified command acceptance
+
+Every exposed operation and desktop screen SHALL have an auditable acceptance record covering discovery, valid and invalid input, account scope, preview or read behavior, feedback, and applicable recovery. Tests SHALL distinguish source inspection, synthetic GUI/API exercise, packaged macOS exercise and live acceptance.
+
+#### Scenario: Command fails validation
+- **WHEN** a valid-looking input is rejected by the controller
+- **THEN** the desktop identifies the affected field or prerequisite with a sanitized actionable reason and preserves the draft
+
+### Requirement: Stable report and feedback state
+
+The desktop SHALL retain last successful reports during refresh and distinguish loading, partial, unavailable, empty and stale data. It SHALL not infer missing accounts or completed operations from unrelated health responses.
+
+#### Scenario: Background health poll during warehouse results
+- **GIVEN** a populated combined warehouse report
+- **WHEN** a connection health refresh completes without a warehouse snapshot
+- **THEN** the report remains visible and its freshness is represented accurately
+
+#### Scenario: Independent complete command acceptance
+- **WHEN** a supported command is reviewed for multiple accounts
+- **THEN** independent owned targets, overrides, stale and unavailable data, cancellation, launch and receipts SHALL be exercised through actual synthetic controls before release
