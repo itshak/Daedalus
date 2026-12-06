@@ -444,3 +444,35 @@ def test_unchanged_worker_poll_preserves_command_draft_and_inventory(qt_app, mon
         assert not page.start_button.isEnabled()
     finally:
         _dispose(window, qt_app)
+
+
+def test_overview_refresh_failure_labels_previous_report_without_discarding_rows(qt_app, monkeypatch):
+    import daedalus.desktop.app as module
+    from daedalus.gui_preferences import GuiPreferences
+
+    monkeypatch.setattr(module, "load_gui_preferences", lambda: GuiPreferences())
+    monkeypatch.setattr(module, "save_gui_preferences", lambda _: None)
+    window = MainWindow()
+    try:
+        monkeypatch.setattr(window, "_notice", lambda *args: None)
+        window._active_backend_url = "https://synthetic.example"
+        window.home_page.set_connected(True)
+        window._show_accounts([{"id": "alpha", "world": "s1-en", "player": "A",
+                                "enabled": True, "session_status": "authenticated"}])
+        window._on_completed("warehouses_all", [
+            {"account_id": "alpha", "cities": [{"city_name": "City", "island": "12:34",
+                "resources": {"unsecured": {"wood": 250000}}}]}
+        ])
+        assert window.warehouses_page.table.rowCount() == 1
+        window.home_page.set_task_report(1)
+        window._on_failed("warehouses_all", "synthetic unavailable")
+        assert "stale" in window.home_page.report_metric.text()
+        assert window.warehouses_page.table.rowCount() == 1
+        assert window.home_page.task_metric.text() == "1 accounts"
+        window._on_failed("task_list_batch", "synthetic unavailable")
+        assert "stale" in window.home_page.task_metric.text()
+        window._on_failed("accounts", "synthetic unavailable")
+        assert "unknown" in window.home_page.selected_status.text().lower()
+        assert not window.home_page.automation_card.open_button.isEnabled()
+    finally:
+        _dispose(window, qt_app)

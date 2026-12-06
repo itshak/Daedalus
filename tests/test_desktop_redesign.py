@@ -508,3 +508,40 @@ def test_guided_compact_chooser_keyboard_search_open_and_back(app):
         page.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         app.processEvents()
+
+
+def test_overview_reports_never_claim_current_data_after_failure_or_scope_change(app):
+    page = HomePage()
+    try:
+        page.set_connected(True)
+        page.set_accounts(_accounts())
+        page.set_warehouse_report(1, 1)
+        page.set_task_report(2)
+        assert "1 unavailable" in page.report_metric.text()
+        page.mark_reports_stale(tasks=False)
+        assert "stale" in page.report_metric.text()
+        assert page.task_metric.text() == "2 accounts"
+        page.mark_reports_stale(warehouses=False)
+        assert "stale" in page.task_metric.text()
+        page.set_warehouse_report(0, 2)
+        assert page.report_metric.text() == "No verified reports · 2 unavailable"
+        page.set_task_report(0, 2)
+        assert page.task_metric.text() == "No verified task status · 2 unavailable"
+        page.set_warehouse_report(2)
+        page.set_task_report(2)
+        page.set_accounts([dict(a, session_status="unknown") for a in _accounts()])
+        assert "stale" in page.report_metric.text()
+        assert "stale" in page.task_metric.text()
+        assert "2 unknown" in page.session_metric.text()
+        assert not page.automation_card.open_button.isEnabled()
+        page.set_accounts(_accounts())
+        page.set_warehouse_report(2)
+        page.set_task_report(2)
+        page.set_accounts([_accounts()[1]])
+        assert page.report_metric.text() == "Not loaded"
+        assert page.task_metric.text() == "Not checked"
+        page.set_connected(False)
+        assert "unknown" in page.selected_status.text().lower()
+        assert not page.warehouse_card.open_button.isEnabled()
+    finally:
+        page.close()

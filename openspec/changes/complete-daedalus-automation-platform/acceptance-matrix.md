@@ -23,7 +23,7 @@ This is a traceability record, not a complete acceptance certificate. All 33 nat
 | donationBot | Native gate + reviewed route | `test_native_task_editors.py::test_donation_policies_use_actual_account_city_rows` | Shared per-city rules use unique owned names and current method bounds (`test_shared_donation_policies_use_new_city_ids_and_method_bounds`); full schedule/preview/receipt and live mutation acceptance open. |
 | dumpWorld | Native gate + reviewed route | `test_world_reports.py::test_managed_dump_uses_aggregate_projection_and_zero_radius` | Report projection and bounded-map shared intent require fresh receiving-world confirmation (`test_shared_bounded_map_preserves_scope_but_requires_world_specific_confirmation`); progress/redundant scan UX open. |
 | fillCityWarehouse | Native gate + reviewed route | `test_native_task_editors.py::test_fill_preview_unlocks_reviewed_start_and_failure_is_visible` | Synthetic fill preview and start signal; additional source/reserve/fill-target controls and live shipment open. |
-| getStatus | Catalog boundary | `test_desktop_account_scopes.py::test_multi_account_status_partial_result_is_not_fabricated` | Partial status handling; full overview freshness acceptance open. |
+| getStatus | Catalog boundary | `test_desktop_account_scopes.py::test_multi_account_status_partial_result_is_not_fabricated` | Partial status handling; synthetic overview and MainWindow regressions verify failed reads, lost authentication, disconnected state, all-unavailable results and identity changes without dropping existing warehouse rows (test_overview_reports_never_claim_current_data_after_failure_or_scope_change, test_overview_refresh_failure_labels_previous_report_without_discarding_rows); physical and live freshness acceptance remains open. |
 | importExportCookie | Catalog boundary | `test_native_browser_handoff.py::test_busy_worker_and_cancelled_native_browser_never_force_session_recovery` | Protected handoff/recovery; no credential export or live login in this run. |
 | killTasks | Catalog boundary | `test_task_page.py::test_task_listing_stop_only_selected_managed_id` | Individual managed stop; unified cross-account monitor and cancel/stop UX open. |
 | loadCustomModule | Catalog boundary | `test_desktop_parity.py::test_protected_admin_settings_scope` | Protected boundary; arbitrary module execution intentionally not exposed. |
@@ -58,7 +58,7 @@ This is a traceability record, not a complete acceptance certificate. All 33 nat
 
 | Screen | Specific evidence | Outstanding |
 | --- | --- | --- |
-| Overview | `test_desktop_redesign.py::test_home_prioritizes_live_account_and_navigation_has_real_actions` | Full visual freshness acceptance |
+| Overview | `test_desktop_redesign.py::test_home_prioritizes_live_account_and_navigation_has_real_actions` | Synthetic stale/unavailable and scope-reset acceptance verified; physical visual review remains open. |
 | Accounts | `test_desktop_account_scopes.py::test_compact_accounts_recovery_actions_fit_without_overlap` | Baseline and recovery UX review |
 | Warehouses | `test_desktop_parity.py::test_warehouse_report_survives_same_backend_health_refresh` | Real 65-row native refresh passed; owner export comparison remains |
 | Production | `test_desktop_worker_presets.py::test_maximum_presets_are_automatic_and_account_bound` | Both ten-account live previews passed; real mutations and temple deferred |

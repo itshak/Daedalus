@@ -1902,9 +1902,7 @@ class MainWindow(FluentWindow):
         self.production_page.set_accounts(rows)
         self.log_page.invalidate_server_activity()
         self.log_page.set_accounts(rows)
-        if warehouse_changed:
-            self.home_page._warehouse_report_note = "Not loaded"
-        self.home_page._task_report_note = "Not checked"
+        self.home_page.reset_reports(warehouses=warehouse_changed, tasks=True)
         self.home_page.set_accounts(rows)
         for view in self._task_views:
             view.set_accounts(rows)
@@ -3076,6 +3074,7 @@ class MainWindow(FluentWindow):
             self.accounts_page.set_connected_ids(None)
             rows = [dict(row, session_status="unknown") for row in self._authorized_accounts]
             self._show_accounts(rows)
+            self.home_page.mark_reports_stale()
         if action == "proxy_profiles":
             self.appearance_page.set_proxy_unavailable(getattr(self._worker, "account_id", None))
         if action == "world_reports":
@@ -3284,7 +3283,10 @@ class MainWindow(FluentWindow):
             account_id = getattr(self._worker, "account_id", None)
             if isinstance(account_id, str) and any(row["id"] == account_id for row in self._scope_rows()):
                 self._pending_task_refresh = account_id
+        if action == "task_list_batch":
+            self.home_page.mark_reports_stale(warehouses=False)
         if action in {"warehouses", "warehouses_batch", "warehouses_all"}:
+            self.home_page.mark_reports_stale(tasks=False)
             self.warehouses_page.status_label.setText(
                 "Warehouse refresh unavailable: no independently authenticated "
                 "game workers. If the game world is unreachable from the server, "

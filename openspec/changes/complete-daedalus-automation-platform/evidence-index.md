@@ -117,3 +117,21 @@ Physical Mac visual and live receipt acceptance remain open.
   status was active; no production restart, credential read, journal migration,
   real task execution or rollout was performed. Physical staging/live
   acceptance remains open.
+
+### T09/T10 — Overview and getStatus freshness
+
+The Overview distinguishes absent, partial, unavailable and stale reports.
+Failed warehouse/task reads do not present earlier success as current;
+warehouse rows are retained for inspection. Loss of a previously authenticated
+session marks existing summaries stale and disables the unverified account's
+automation action. Unknown session observations and a disconnected backend
+cannot display a live-ready session. Account identity/scope changes reset
+summary state, while synthetic preview sessions are explicitly labelled.
+No new backend requests or game operations were added.
+
+Six focused native Overview, navigation and warehouse-retention tests passed
+on aiserver (Linux offscreen). Added
+`test_overview_reports_never_claim_current_data_after_failure_or_scope_change`
+and `test_overview_refresh_failure_labels_previous_report_without_discarding_rows`.
+Ruff and whitespace checks passed. T09/T10 remain open for the remaining
+per-operation evidence and physical acceptance.
