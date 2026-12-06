@@ -121,6 +121,13 @@ The desktop SHALL retain last successful reports during refresh and distinguish 
 - **AND** the approved limits SHALL survive queueing and recovery and be checked again before loading
 - **AND** missing controls on an older controller SHALL not imply support for these limits
 
+#### Scenario: Manage a selected task from the unified monitor
+- **WHEN** a dispatch-capable client operator selects a current queued or running logical task
+- **THEN** management SHALL obtain a fresh account-scoped managed-task and queue observation before offering an action
+- **AND** cancellation and reordering SHALL use the exact queued request in its current scheduler lane, while stop SHALL use only an exactly mapped running managed-task identifier
+- **AND** scope, selection, permission and request generation SHALL still match after confirmation; missing, ambiguous or stale mappings SHALL remain read-only
+- **AND** the client SHALL report the receipt without asserting a terminal execution state until refreshed
+
 #### Scenario: Independent complete command acceptance
 - **WHEN** a supported command is reviewed for multiple accounts
 - **THEN** independent owned targets, overrides, stale and unavailable data, cancellation, launch and receipts SHALL be exercised through actual synthetic controls before release

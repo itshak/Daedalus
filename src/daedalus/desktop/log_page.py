@@ -297,6 +297,7 @@ class LogPage(QWidget):
 
     def reset_backend_context(self):
         """Discard receipts even if a replacement connection uses identical account IDs."""
+        self.monitor.reset_backend_context()
         self._server_clear()
         self._server_controls()
 

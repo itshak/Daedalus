@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 from datetime import datetime, timedelta
 
 from PySide6.QtCore import QSignalBlocker, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
+    QMessageBox,
     QProgressBar,
     QTabWidget,
     QTreeWidget,
@@ -65,6 +67,8 @@ class LogicalTaskMonitor(QWidget):
         self._scope_key = None
         self._request_action = None
         self._refresh_failed = False
+        self._management_enabled = False
+        self._management_busy = False
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         controls = QHBoxLayout()
@@ -108,6 +112,10 @@ class LogicalTaskMonitor(QWidget):
         self.export.setEnabled(False)
         pagination.addWidget(self.older)
         pagination.addWidget(self.export)
+        self.manage = PushButton("Manage selected task")
+        self.manage.setAccessibleName("Manage selected task in its account")
+        self.manage.setEnabled(False)
+        pagination.addWidget(self.manage)
         pagination.addStretch()
         root.addLayout(pagination)
         self.tabs = QTabWidget()
@@ -133,6 +141,7 @@ class LogicalTaskMonitor(QWidget):
         self.refresh.clicked.connect(self._reload)
         self.older.clicked.connect(self._load_older)
         self.export.clicked.connect(self._export)
+        self.manage.clicked.connect(self._manage_selected)
         self.table.itemSelectionChanged.connect(self._select)
         self.more_events.clicked.connect(lambda: self._detail(self._event_cursor))
         self.timer = QTimer(self)
@@ -146,8 +155,133 @@ class LogicalTaskMonitor(QWidget):
         if not enabled:
             self._invalidate()
 
+    def set_management_enabled(self, enabled):
+        self._management_enabled = bool(enabled)
+        self._update_management()
+
+    def reset_backend_context(self):
+        self._management_enabled = False
+        self._invalidate()
+
+    def invalidate_scope(self):
+        self._invalidate()
+
+    def _management_target(self):
+        if (not self._enabled or not self._management_enabled or self._refresh_failed
+                or self._busy or self._management_busy or self._selected is None):
+            return None
+        if self._selected[0] in self._unavailable or self._selected[0] not in self._scope():
+            return None
+        if not any(a["id"] == self._selected[0] and a.get("enabled") is not False for a in self._accounts):
+            return None
+        row = next((row for aid, row in self._rows
+                    if (aid, row["logical_task_id"]) == self._selected), None)
+        if row is None or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", row["logical_task_id"]):
+            return None
+        if row["receipt_status"] == "queued" and row.get("queue"):
+            return (*self._selected, row["operation"], "queued")
+        if row["receipt_status"] == "started" and row["execution_status"] == "running":
+            return (*self._selected, row["operation"], "running")
+        return None
+
+    def _update_management(self):
+        self.manage.setEnabled(self._management_target() is not None)
+
+    def management_dispatch_current(self, request):
+        return (self._enabled and self._management_enabled and self._management_busy
+                and self._request_action == "logical_task_manage_action"
+                and self._nonce == request["nonce"]
+                and self._selected == (request["account_id"], request["logical_id"])
+                and request["account_id"] in self._scope()
+                and request["account_id"] not in self._unavailable
+                and any(a["id"] == request["account_id"] and a.get("enabled") is not False for a in self._accounts))
+
+    def _manage_selected(self):
+        target = self._management_target()
+        if target is None:
+            return
+        aid, logical_id, operation, status = target
+        self._management_busy = True
+        self._send("logical_task_management", account_id=aid, logical_id=logical_id,
+                   operation=operation, status=status)
+        self._update_management()
+
+    def _management_result(self, request, result):
+        self._management_busy = False
+        target = self._management_target()
+        expected = tuple(request[k] for k in ("account_id", "logical_id", "operation", "status"))
+        if target != expected or result.get("account_id") != expected[0]:
+            self._update_management()
+            return
+        aid, logical_id, operation, status = expected
+        names = account_player_names(self._accounts)
+        account = next(r for r in self._accounts if r["id"] == aid)
+        description = f"{names[aid]} · {account.get('world', '')} — {operation}"
+        self._management_busy = True
+        self._update_management()
+        verified = False
+        try:
+            action, identifier = None, None
+            if status == "queued":
+                entries = result.get("queue_entries")
+                if not isinstance(entries, list):
+                    return
+                matches = [r for r in entries if isinstance(r, dict) and r.get("request_id") == logical_id]
+                if len(matches) != 1 or matches[0].get("task") != operation or matches[0].get("lane") not in {"transport", "production"}:
+                    return
+                lane = matches[0]["lane"]
+                lane_rows = [r for r in entries if isinstance(r, dict) and r.get("lane") == lane]
+                if len({r.get("request_id") for r in lane_rows}) != len(lane_rows):
+                    return
+                index = lane_rows.index(matches[0])
+                verified = True
+                dialog = QMessageBox(self)
+                dialog.setWindowTitle("Manage queued task")
+                dialog.setText(f"{description}\n{lane.capitalize()} queue · {index + 1}/{len(lane_rows)}")
+                cancel = dialog.addButton("Cancel queued task", QMessageBox.DestructiveRole)
+                earlier = dialog.addButton("Move earlier", QMessageBox.ActionRole)
+                later = dialog.addButton("Move later", QMessageBox.ActionRole)
+                dismiss = dialog.addButton(QMessageBox.Close)
+                dialog.setDefaultButton(dismiss)
+                earlier.setEnabled(index > 0)
+                later.setEnabled(index + 1 < len(lane_rows))
+                dialog.exec()
+                chosen = dialog.clickedButton()
+                action = "cancel" if chosen == cancel else "up" if chosen == earlier and index > 0 else "down" if chosen == later and index + 1 < len(lane_rows) else None
+                identifier = logical_id
+            else:
+                requests, tasks = result.get("requests"), result.get("engine_tasks")
+                if not isinstance(requests, list) or not isinstance(tasks, list):
+                    return
+                matches = [r for r in requests if isinstance(r, dict) and r.get("request_id") == logical_id
+                           and r.get("account_id") == aid and r.get("task") == operation and r.get("status") == "started"]
+                if len(matches) != 1:
+                    return
+                identifier = matches[0].get("task_id")
+                if not isinstance(identifier, str) or not re.fullmatch(r"[0-9a-f]{24}", identifier):
+                    return
+                active = [r for r in tasks if isinstance(r, dict) and r.get("task_id") == identifier]
+                if len(active) != 1 or active[0].get("task") != operation or active[0].get("status") != "running":
+                    return
+                verified = True
+                if QMessageBox.question(self, "Stop managed task", f"{description}\nStop this running task?",
+                                        QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
+                    action = "stop"
+        finally:
+            self._management_busy = False
+            if not verified and request["nonce"] == self._nonce:
+                self._refresh_failed = True
+                self.summary.setText("No matching current managed task or queue entry. Refresh before trying again.")
+            self._update_management()
+        if action is None or self._management_target() != expected or request["nonce"] != self._nonce:
+            return
+        self._management_busy = True
+        self._send("logical_task_manage_action", account_id=aid, logical_id=logical_id,
+                   operation=operation, status=status, management_action=action, identifier=identifier)
+        self._update_management()
+
     def set_accounts(self, accounts):
-        rows = [{k: a[k] for k in ("id", "player", "world", "label") if k in a}
+        rows = [{k: a[k] for k in ("id", "player", "world", "label", "enabled") if k in a}
                 for a in accounts if isinstance(a, dict) and isinstance(a.get("id"), str)]
         if rows == self._accounts:
             return
@@ -173,6 +307,7 @@ class LogicalTaskMonitor(QWidget):
     def _invalidate(self):
         self._nonce += 1
         self._busy = False
+        self._management_busy = False
         self._pages = []
         self._unavailable = []
         self._selected = None
@@ -207,6 +342,7 @@ class LogicalTaskMonitor(QWidget):
         self._request_action = action
         self.older.setEnabled(False)
         self.more_events.setEnabled(False)
+        self._update_management()
         self.requested.emit(action, {"nonce": self._nonce, **payload})
 
     def _reload(self, *_):
@@ -218,11 +354,11 @@ class LogicalTaskMonitor(QWidget):
             self._scope_key = key
         if filters is None:
             self.summary.setText("Enter a valid date range (YYYY-MM-DD).")
-        elif self._enabled and scope and not self._busy:
+        elif self._enabled and scope and not self._busy and not self._management_busy:
             self._send("logical_tasks_scope", account_ids=scope, **filters)
 
     def _poll(self):
-        if self._enabled and self.isVisible() and not self._busy and not self._older and self._scope():
+        if self._enabled and self.isVisible() and not self._management_busy and not self._busy and not self._older and self._scope():
             if self._selected and self._detail_next:
                 self._detail_next = False
                 self._detail()
@@ -231,7 +367,7 @@ class LogicalTaskMonitor(QWidget):
                 self._reload()
 
     def _load_older(self):
-        if self._busy:
+        if self._busy or self._management_busy:
             return
         page = next((p for p in self._pages if p["next_cursor"]
                      and p["account_id"] not in self._unavailable), None)
@@ -282,6 +418,7 @@ class LogicalTaskMonitor(QWidget):
                                    and self._selected is not None
                                    and self._selected[0] not in self._unavailable)
         self.export.setEnabled(bool(rows) and not self._unavailable)
+        self._update_management()
 
     def _clear_detail(self):
         for view in self.views.values():
@@ -291,7 +428,10 @@ class LogicalTaskMonitor(QWidget):
 
     def _select(self):
         index = self.table.currentRow()
-        if not 0 <= index < len(self._rows):
+        if not self.table.selectedItems() or not 0 <= index < len(self._rows):
+            self._selected = None
+            self._clear_detail()
+            self._update_management()
             return
         account, row = self._rows[index]
         self._selected = (account, row["logical_task_id"])
@@ -299,7 +439,7 @@ class LogicalTaskMonitor(QWidget):
         self._detail()
 
     def _detail(self, cursor=None):
-        if self._selected and self._selected[0] not in self._unavailable:
+        if self._selected and not self._management_busy and self._selected[0] not in self._unavailable:
             self._send("logical_task_detail", account_id=self._selected[0], logical_id=self._selected[1], cursor=cursor)
 
     def accept(self, action, request, result):
@@ -309,7 +449,14 @@ class LogicalTaskMonitor(QWidget):
         self._older = False
         self._request_action = None
         self._refresh_failed = False
-        if action == "logical_tasks_scope":
+        if action == "logical_task_management":
+            self._management_result(request, result)
+        elif action == "logical_task_manage_action":
+            self._management_busy = False
+            # Never optimistically mark execution stopped or a request canceled.
+            self._invalidate()
+            self.summary.setText("Management receipt received. Refresh to verify the current task state.")
+        elif action == "logical_tasks_scope":
             scope = set(self._scope())
             self._unavailable = [aid for aid in result["unavailable"] if aid in scope]
             retainable = set(result.get("retainable", [])) & set(self._unavailable)
@@ -373,6 +520,7 @@ class LogicalTaskMonitor(QWidget):
             self._older = False
             action, self._request_action = self._request_action, None
             self._refresh_failed = True
+            self._management_busy = False
             # The caller cannot distinguish authorization failure from a
             # transport error here. Do not retain unverified account data.
             if not skipped and action == "logical_tasks_scope":
@@ -389,6 +537,8 @@ class LogicalTaskMonitor(QWidget):
                         self._selected = None
                         self._clear_detail()
             self._render()
+            if action in {"logical_task_management", "logical_task_manage_action"}:
+                self.summary.setText("Task management unavailable or outcome unconfirmed. Refresh before any retry.")
 
     def _export(self):
         if self._unavailable:

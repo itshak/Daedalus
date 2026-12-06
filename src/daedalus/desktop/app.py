@@ -333,6 +333,18 @@ class APIWorker(QThread):
                 result = self.client.capabilities()
             elif self.action == "logical_tasks_scope" and self.task_payload:
                 result = self.client.logical_tasks_scope(self.task_payload["account_ids"], status=self.task_payload["status"], since=self.task_payload.get("since"), until=self.task_payload.get("until"))
+            elif self.action == "logical_task_management" and self.task_payload:
+                result = self.client.tasks(self.task_payload["account_id"])
+            elif self.action == "logical_task_manage_action" and self.task_payload:
+                payload = self.task_payload
+                aid, identifier = payload["account_id"], payload["identifier"]
+                if payload["management_action"] == "stop":
+                    result = self.client.stop_task(aid, identifier)
+                    if (result.get("account_id") != aid or result.get("task_id") != identifier
+                            or result.get("status") not in {"running", "stopping", "stopped", "finished"}):
+                        raise ValueError("Invalid stop receipt")
+                else:
+                    result = self.client.change_queued_task(aid, identifier, payload["management_action"])
             elif self.action == "logical_task_page" and self.task_payload:
                 result = self.client.logical_task_page(self.task_payload["account_id"], status=self.task_payload["status"], cursor=self.task_payload["cursor"], since=self.task_payload.get("since"), until=self.task_payload.get("until"))
             elif self.action == "logical_task_detail" and self.task_payload:
@@ -1902,6 +1914,7 @@ class MainWindow(FluentWindow):
         self.production_page.set_accounts(rows)
         self.log_page.invalidate_server_activity()
         self.log_page.set_accounts(rows)
+        self.log_page.monitor.invalidate_scope()
         self.home_page.reset_reports(warehouses=warehouse_changed, tasks=True)
         self.home_page.set_accounts(rows)
         for view in self._task_views:
@@ -2077,6 +2090,15 @@ class MainWindow(FluentWindow):
             self._launch(self.client, "assistance_pending")
 
     def _request_task_monitor(self, action, request):
+        if action == "logical_task_manage_action" and not self.log_page.monitor.management_dispatch_current(request):
+            self.log_page.monitor.unavailable(request, skipped=True)
+            return
+        if (action == "logical_task_manage_action" and self._worker is not None
+                and getattr(self._worker, "action", None) == "logical_task_management"):
+            # Management confirmation is issued inside the read completion
+            # callback. Queue exactly one write for that same connection/scope.
+            self._pending_monitor_action = (self.client, self._scope_generation, request)
+            return
         if self.client is None or self._worker is not None:
             self.log_page.monitor.unavailable(request, skipped=self.client is not None)
             return
@@ -3069,6 +3091,7 @@ class MainWindow(FluentWindow):
             )
         self.accounts_page.set_monitoring_enabled(bool(data.get("session_monitoring", False)))
         self.log_page.set_telemetry_enabled(data.get("task_telemetry_version") == 2)
+        self.log_page.monitor.set_management_enabled(bool(data.get("structured_engine_dispatch", False)))
 
     def _on_failed(self, action: str, error: str) -> None:
         if self._stale_scope_read(action):
@@ -3359,6 +3382,16 @@ class MainWindow(FluentWindow):
         self.connection_page.set_connecting(False)
         if self._closing_requested:
             return
+        pending = getattr(self, "_pending_monitor_action", None)
+        self._pending_monitor_action = None
+        if pending is not None:
+            client, generation, request = pending
+            monitor = self.log_page.monitor
+            if (client is self.client and generation == self._scope_generation
+                    and monitor.management_dispatch_current(request)):
+                self._request_task_monitor("logical_task_manage_action", request)
+                return
+            monitor.unavailable(request, skipped=True)
         if self._retry_rejected_handoff_visibly():
             return
         pending_cancel, self._pending_selenium_cancel = self._pending_selenium_cancel, None
