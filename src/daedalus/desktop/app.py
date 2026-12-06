@@ -1184,7 +1184,7 @@ class MainWindow(FluentWindow):
             aid for aid in ids
             if (record := self.accounts_page.account_record(aid))
             and record.get("enabled") is True
-            and record.get("session_status") != "authenticated"
+            and record.get("session_status") not in {"authenticated", "verification_unavailable"}
         ]
         if (pending and isinstance(self._active_backend_url, str)
                 and self._active_backend_url.startswith("https://")
@@ -1228,7 +1228,7 @@ class MainWindow(FluentWindow):
         for aid in dict.fromkeys(ids):
             record = self.accounts_page.account_record(aid) if isinstance(aid, str) else None
             if (record and record.get("enabled") is True
-                    and record.get("session_status") != "authenticated"
+                    and record.get("session_status") not in {"authenticated", "verification_unavailable"}
                     and isinstance(record.get("world"), str)
                     and isinstance(record.get("player"), str)):
                 self._automatic_login_queue.append(aid)
@@ -2679,10 +2679,15 @@ class MainWindow(FluentWindow):
             self.warehouses_page.set_batch_snapshots(payload)
             successful = sum(
                 isinstance(item, dict) and isinstance(item.get("cities"), list)
-                and not item.get("error") for item in payload
+                and bool(item["cities"]) and not item.get("error") for item in payload
             )
             self.home_page.set_warehouse_report(successful, len(payload) - successful)
-            logger.info("Multi-account warehouse report updated")
+            if successful == len(payload) and successful:
+                logger.info("Multi-account warehouse report updated")
+            elif successful:
+                logger.warning("Multi-account warehouse report partial")
+            else:
+                logger.warning("Multi-account warehouse report unavailable")
         elif action in {"production_history", "production_reconcile_plan"}:
             generation = self._scope_generation
             handler = self.production_page.set_history if action == "production_history" else self.production_page.set_reconciliation

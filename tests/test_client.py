@@ -48,7 +48,8 @@ def test_client_supports_capability_and_warehouse_calls():
 
     client = mock_client(handler)
     assert client.capabilities()["structured_engine_dispatch"] is False
-    assert client.warehouses("alpha") == []
+    with pytest.raises(APIConnectionError, match="invalid warehouse"):
+        client.warehouses("alpha")
     assert client.account_session("alpha")["session_status"] == "paused"
     client.close()
 
