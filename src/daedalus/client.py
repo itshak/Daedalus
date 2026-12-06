@@ -1356,7 +1356,9 @@ class DaedalusClient:
     def warehouses(self, account_id: str) -> list[dict[str, object]]:
         if not _ACCOUNT_ID.fullmatch(account_id):
             raise ValueError("Invalid account ID")
-        data = self._read(f"warehouses/{account_id}").get("cities")
-        if not isinstance(data, list) or not all(isinstance(item, dict) for item in data):
+        report = self._read(f"warehouses/{account_id}")
+        data = report.get("cities")
+        if (report.get("account_id") != account_id or not isinstance(data, list)
+                or not data or not all(isinstance(item, dict) for item in data)):
             raise APIConnectionError("Backend returned invalid warehouse snapshots")
         return data

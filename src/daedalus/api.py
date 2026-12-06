@@ -573,6 +573,16 @@ def create_app(
                 EngineIPCUnavailable, SessionBusyError) as exc:
             raise HTTPException(status_code=409, detail="Verified recovery or safe task dispatch unavailable") from exc
 
+    def verified_game_status(account: Account) -> str:
+        """Report current evidence, without changing ownership or triggering recovery."""
+        phase = owner.status(account.id)
+        if not account.enabled or phase != SessionPhase.AUTHENTICATED.value or ipc_client is None:
+            return phase
+        try:
+            return phase if ipc_client.validate_account(account) is True else "needs_assistance"
+        except (EngineIPCUnavailable, ValueError, OSError, AttributeError):
+            return "verification_unavailable"
+
     @app.get("/api/v1/accounts", dependencies=[Depends(authorized)])
     def accounts() -> dict[str, object]:
         if browser_cookie_workers is not None:
@@ -580,7 +590,7 @@ def create_app(
         entries = []
         for account in configured_accounts:
             entry = account.to_dict()
-            entry["session_status"] = owner.status(account.id)
+            entry["session_status"] = verified_game_status(account)
             if not demo_mode:
                 # Only the already-bound email is exposed to authenticated
                 # clients for identity display and login prefill; no password.
@@ -602,7 +612,7 @@ def create_app(
     def account_session(account_id: str) -> dict[str, str]:
         if account_id not in account_by_id:
             raise HTTPException(status_code=404, detail="Account not found")
-        return {"account_id": account_id, "session_status": owner.status(account_id)}
+        return {"account_id": account_id, "session_status": verified_game_status(account_by_id[account_id])}
 
     @app.get("/api/v1/capabilities", dependencies=[Depends(authorized)])
     def capabilities() -> dict[str, object]:
@@ -640,7 +650,15 @@ def create_app(
                 for item in live
             ) == 1
         ]
-        return {"connected_account_ids": attached, "engine_mode": "existing_session_only"}
+        verified = []
+        for aid in attached:
+            try:
+                if ipc_client.validate_account(account_by_id[aid]) is True:
+                    verified.append(aid)
+            except (EngineIPCUnavailable, ValueError, OSError, AttributeError):
+                # Inconclusive probes never become positive connection claims.
+                pass
+        return {"connected_account_ids": verified, "engine_mode": "existing_session_only"}
 
     @app.get("/api/v1/accounts/{account_id}/cities", dependencies=[Depends(authorized)])
     def account_cities(account_id: str) -> dict[str, object]:
@@ -2232,7 +2250,15 @@ def create_app(
             if snapshot_provider is not None:
                 snapshots = snapshot_provider(account_id)
             else:
-                snapshots = ipc_client.warehouses(account_by_id[account_id])
+                account = account_by_id[account_id]
+                if not account.enabled or (owner.active_lease(account_id) is not None
+                        and owner.status(account_id) != SessionPhase.AUTHENTICATED.value):
+                    raise EngineIPCUnavailable("Account session unavailable")
+                if ipc_client.validate_account(account) is not True:
+                    raise EngineIPCUnavailable("Current game authentication not verified")
+                snapshots = ipc_client.warehouses(account)
+            if not snapshots or any(snapshot.account_id != account_id for snapshot in snapshots):
+                raise EngineIPCUnavailable("Empty or mismatched warehouse report")
         except Exception as exc:
             # Do not expose session internals or authentication material to clients.
             raise HTTPException(status_code=503, detail="Warehouse snapshots unavailable") from exc
