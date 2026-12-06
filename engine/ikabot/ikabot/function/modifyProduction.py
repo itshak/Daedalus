@@ -1,3 +1,5 @@
+import re
+
 from ikabot.helpers.previewReads import preview_reads
 from ikabot.helpers.decorators import configurator, task
 from ikabot.helpers import pedirInfo
@@ -36,6 +38,26 @@ def _read_worker_slider(session, city, kind):
         key = "js_AcademySlider" if kind == "academy" else "js_TempleSlider"
     response = json.loads(session.post(url), strict=False)
     return response[2][1][key]["slider"], position
+
+
+def _current_worker_count(slider):
+    """Read the initial allocation, not the slider's maximum capacity.
+
+    The game's slider convention uses ini_value (also used for priests in
+    public client integrations). Retain the legacy value projection. An
+    ambiguous or malformed observation is never used to release workers.
+    """
+    observed = []
+    for key in ("ini_value", "value"):
+        if key not in slider:
+            continue
+        value = slider[key]
+        if type(value) is str and re.fullmatch(r"[0-9]{1,7}", value):
+            value = int(value)
+        if type(value) is not int or not 0 <= value <= 2_000_000:
+            return None
+        observed.append(value)
+    return observed[0] if observed and all(n == observed[0] for n in observed) else None
 
 
 def _submit_worker_assignment(session, city_id, island_id, kind, position, target, *, reviewed=False):
@@ -130,10 +152,8 @@ def preview_native_workers(session, task_name, city_id, percentage, project=None
             or type(extra) is not int or not 0 <= extra <= 10**6
             or (position is not None and not 0 <= position <= 80)):
         raise ValueError("Invalid worker capacity")
-    # The upstream module only establishes max_value/overcharge. A current
-    # count is optional and must never be inferred from a capacity.
-    current = slider.get("value")
-    if type(current) is not int or not 0 <= current <= 2*10**6:
+    current = _current_worker_count(slider)
+    if current is not None and current > maximum + extra:
         current = None
     target = maximum * percentage // 100 + (extra if overcharge else 0)
     expected = {"island_id": island_id, "position": position, "maximum": maximum,

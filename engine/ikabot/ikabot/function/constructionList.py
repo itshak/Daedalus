@@ -44,11 +44,20 @@ def _parseConstructionTime(row):
 
     values = re.findall(r'title=["\']([^"\']+)', cell)
     values.append(re.sub(r"<[^>]+>", " ", html.unescape(cell)))
-    units = {"d": 86400, "h": 3600, "m": 60, "s": 1}
+    units = {"d": 86400, "h": 3600, "m": 60, "s": 1,
+             "д": 86400, "ч": 3600, "м": 60, "с": 1,
+             "дн": 86400, "час": 3600, "мин": 60, "сек": 1}
+    token = r"([0-9]+)\s*(дн|час|мин|сек|[dhmsдчмс])\.?"
     for value in values:
-        parts = re.findall(r"(\d+)\s*([dhms])", value.lower())
-        if parts:
-            return sum(int(amount) * units[unit] for amount, unit in parts)
+        value = html.unescape(value).strip().casefold()
+        # Partial matches are not authoritative construction durations.
+        if not re.fullmatch(r"(?:" + token + r"\s*)+", value):
+            continue
+        parts = re.findall(token, value)
+        multipliers = [units[unit] for _, unit in parts]
+        if len(set(multipliers)) != len(multipliers):
+            continue
+        return sum(int(amount) * units[unit] for amount, unit in parts)
     return None
 
 
@@ -396,7 +405,9 @@ def getResourcesNeeded(session, city, building, current_level, final_level, simu
         + r'"\s*onmouseover="\$\(this\)\.addClass\(\'hover\'\);" onmouseout="\$\(this\)\.removeClass\(\'hover\'\);"\s*onclick="ajaxHandlerCall\(\'\?(.*?)\'\);'
     )
     match = re.search(regex_building_detail, building_html)
-    building_costs_url = match.group(1)
+    if match is None:
+        raise ValueError("Building reference is unavailable")
+    building_costs_url = match.group(1).rstrip("&") + "&"
     building_costs_url += "backgroundView=city&currentCityId={}&templateView=buildingDetail&actionRequest={}&ajax=1".format(
         city["id"], actionRequest
     )
@@ -463,6 +474,8 @@ def getResourcesNeeded(session, city, building, current_level, final_level, simu
     construction_time = 0
     construction_times = []
     levels_to_upgrade = 0
+    if noninteractive and not 1 <= len(resources_types) <= 5:
+        raise ValueError("Building resource columns unavailable")
     for match in matches:
         lv = re.search(r'"level">(\d+)</td>', match).group(1)
         lv = int(lv)
@@ -472,6 +485,8 @@ def getResourcesNeeded(session, city, building, current_level, final_level, simu
         if lv > final_level:
             break
 
+        if noninteractive and lv != current_level + levels_to_upgrade + 1:
+            raise ValueError("Building level reference is incomplete")
         levels_to_upgrade += 1
         level_time = _parseConstructionTime(match)
         if level_time is not None:
@@ -482,16 +497,16 @@ def getResourcesNeeded(session, city, building, current_level, final_level, simu
         costs = re.findall(r'<td class="costs"><div.*>([\d,\.\s\xa0]*)</div></div></td>', match)
         # delete blank spaces (\xa0) in costs
         costs = [value.replace('\xa0', '').replace(' ', '') for value in costs]
+        if noninteractive and len(costs) != len(resources_types):
+            raise ValueError("Building resource costs are incomplete")
 
         for i in range(len(costs)):
             # get hash from CDN images to identify the resource type
             resource_type = checkhash("https:" + resources_types[i] + ".png")
 
-            for j in range(len(materials_names_tec)):
-                name = materials_names_tec[j]
-                if resource_type == name:
-                    resource_index = j
-                    break
+            if resource_type not in materials_names_tec:
+                raise ValueError("Building resource type unavailable")
+            resource_index = materials_names_tec.index(resource_type)
 
             # get the cost of the current resource type
             cost = costs[i]
@@ -790,22 +805,19 @@ def getBuildingsToExpand(session, cityId):
 @cache
 def checkhash(url):
     m = hashlib.md5()
-    r = requests.get(url)
-    for data in r.iter_content(8192):
-        m.update(data)
-        if m.hexdigest() == config.material_img_hash[0]:
-            material = "wood"
-        elif m.hexdigest() == config.material_img_hash[1]:
-            material = "wine"
-        elif m.hexdigest() == config.material_img_hash[2]:
-            material = "marble"
-        elif m.hexdigest() == config.material_img_hash[3]:
-            material = "glass"
-        elif m.hexdigest() == config.material_img_hash[4]:
-            material = "sulfur"
-        else:
-            continue
-    return material
+    # Preserve upstream icon identification, but hash the complete response.
+    with requests.get(url, timeout=10, stream=True) as response:
+        response.raise_for_status()
+        size = 0
+        for data in response.iter_content(8192):
+            size += len(data)
+            if size > 1_000_000:
+                raise ValueError("Building resource icon unavailable")
+            m.update(data)
+    digest = m.hexdigest()
+    if digest not in config.material_img_hash:
+        raise ValueError("Building resource icon unavailable")
+    return materials_names_tec[config.material_img_hash.index(digest)]
 
 
 @preview_reads

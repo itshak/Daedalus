@@ -7,7 +7,7 @@ assignment and is not evidence of an independently configurable extra pool.
 
 from ikabot.helpers.previewReads import preview_reads
 from ikabot.config import island_url
-from ikabot.function.modifyProduction import _read_worker_slider, _submit_worker_assignment
+from ikabot.function.modifyProduction import _current_worker_count, _read_worker_slider, _submit_worker_assignment
 from ikabot.helpers.varios import wait
 from ikabot.helpers.nativeMutationForms import ReviewedMutationNotSubmitted
 from ikabot.helpers import pedirInfo
@@ -26,7 +26,7 @@ def _count(value, *, maximum=MAX_COUNT):
 def _site(slider, kind):
     normal = _count(slider.get("max_value"), maximum=1_000_000)
     extra = _count(slider.get("overcharge"), maximum=1_000_000) if kind in SITES else 0
-    current = _count(slider.get("value"))
+    current = _current_worker_count(slider)
     if normal is not None and extra is not None and current is not None and current > normal + extra:
         # A changed capacity can leave existing assignments above the new cap.
         # Do not offer a potentially invalid reallocation.
