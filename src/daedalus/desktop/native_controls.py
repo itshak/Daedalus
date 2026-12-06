@@ -1821,7 +1821,7 @@ class TavernCitiesEditor(QWidget):
         layout.addWidget(self.all_cities)
         self.table = _table((
             "Manage", "City", "Current wine", "Wine / hour",
-            "Population", "Satisfaction",
+            "Population", "Satisfaction", "Stock at current serving",
         ))
         self.table.setMinimumHeight(200)
         self.table.setAccessibleName("Account cities with real tavern and wine state")
@@ -1882,6 +1882,14 @@ class TavernCitiesEditor(QWidget):
                     if city["population"] is not None and city["capacity"] is not None
                     else "Unavailable"
                 )
+                rate = city["wine_per_hour"]
+                if not city["has_tavern"] or rate is None:
+                    endurance = "Unavailable"
+                elif rate == 0:
+                    endurance = "No serving consumption"
+                else:
+                    minutes = city["wine"] * 60 // rate
+                    endurance = f"{minutes // 60:,}h {minutes % 60:02d}m"
                 for col, value in (
                     (1, city["city_name"]),
                     (2, f'{city["wine"]:,}'),
@@ -1890,6 +1898,7 @@ class TavernCitiesEditor(QWidget):
                     (4, population),
                     (5, city["satisfaction"] if city["satisfaction"] is not None
                      else "Unavailable"),
+                    (6, endurance),
                 ):
                     item = QTableWidgetItem(str(value))
                     item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
@@ -1897,7 +1906,9 @@ class TavernCitiesEditor(QWidget):
         self.description.setText(
             f"{len(rows)} owned cities inspected. "
             "Tavern equilibrium changes wine servings according to current population "
-            "and satisfaction; check before approving recurring game changes."
+            "and satisfaction. Stock duration assumes constant serving and no "
+            "production, shipments or other consumption; it is not a depletion forecast. "
+            "Check before approving recurring game changes."
         )
         self._scope_changed()
 

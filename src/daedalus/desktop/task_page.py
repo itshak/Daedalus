@@ -239,6 +239,7 @@ class TasksPage(QWidget):
         self._city_review_plan: dict[str, object] | None = None
         self._city_review_expires = 0.0
         self._building_rows: list[dict[str, object]] = []
+        self._building_order: list[int] = []
 
         # Large native forms must scroll instead of clipping at 900x650.
         outer = QVBoxLayout(self)
@@ -478,13 +479,30 @@ class TasksPage(QWidget):
         self.building_header = SubtitleLabel("Buildings in this city")
         layout.addWidget(self.building_header)
         self.building_table = _table([
-            "Choose", "Building", "Slot", "Current level", "Target level", "Status"
+            "Choose", "Building", "Slot", "Current level", "Target level", "Status", "Order"
         ])
         self.building_table.setAccessibleName("Read-only verified city building levels and draft targets")
         self.building_table.setMinimumHeight(180)
         self.building_table.setMaximumHeight(320)
-        self.building_table.itemChanged.connect(self._mark_form_dirty)
+        self.building_table.itemChanged.connect(self._building_choice_changed)
+        self.building_table.currentCellChanged.connect(self._update_building_order_controls)
         layout.addWidget(self.building_table)
+        self.building_order_panel = QWidget()
+        order_layout = QHBoxLayout(self.building_order_panel)
+        order_layout.setContentsMargins(0, 0, 0, 0)
+        self.building_up = PushButton("Move earlier")
+        self.building_down = PushButton("Move later")
+        self.building_up.setAccessibleName("Move selected building earlier in construction queue")
+        self.building_down.setAccessibleName("Move selected building later in construction queue")
+        self.building_up.clicked.connect(lambda: self._move_building(-1))
+        self.building_down.clicked.connect(lambda: self._move_building(1))
+        order_layout.addWidget(self.building_up)
+        order_layout.addWidget(self.building_down)
+        order_layout.addStretch(1)
+        self.building_up.setEnabled(False)
+        self.building_down.setEnabled(False)
+        layout.addWidget(self.building_order_panel)
+        self.building_order_panel.hide()
         self.construction_supply_panel = QWidget()
         supply_layout = QVBoxLayout(self.construction_supply_panel)
         supply_layout.setContentsMargins(0, 0, 0, 0)
@@ -831,11 +849,13 @@ class TasksPage(QWidget):
         self._cities_by_account.clear()
         self._buildings_scope = None
         self._building_rows = []
+        self._building_order.clear()
         self._construction_ticket = None
         self._construction_prepared = None
         self._construction_preview_ready = False
         self._pending_preview_key = None
         self.building_table.setRowCount(0)
+        self._update_building_order_controls()
         self._account_metadata = [
             a for a in self._all_account_metadata if a.get("enabled") is True
         ]
@@ -1060,9 +1080,11 @@ class TasksPage(QWidget):
         self._pending_building_mapping = None
         self._mark_form_dirty()
         self._building_rows = []
+        self._building_order.clear()
         self._buildings_scope = None
         self._reset_construction_preview()
         self.building_table.setRowCount(0)
+        self._update_building_order_controls()
         self.construction_preview_button.setEnabled(False)
         city_id = self._selected_construction_city()
         account_id = self.selected_account_id()
@@ -1115,6 +1137,8 @@ class TasksPage(QWidget):
         self._reset_construction_preview()
         self._buildings_scope = (account_id, city_id)
         self._building_rows = [dict(item) for item in buildings]
+        self._building_order.clear()
+        self.building_table.clearContents()
         self.building_table.setRowCount(len(self._building_rows))
         for row_index, item in enumerate(self._building_rows):
             position, level = item["position"], item["level"]
@@ -1148,6 +1172,50 @@ class TasksPage(QWidget):
         self.construction_preview_button.setEnabled(bool(self._building_rows))
         self._invalidate_review()
         self._apply_building_suggestions()
+        self._update_building_order_controls()
+
+    def _building_choice_changed(self, item):
+        if item.column() == 0:
+            self._update_building_order_controls()
+            self._mark_form_dirty()
+
+    def _update_building_order_controls(self, *_):
+        chosen = []
+        for i, row in enumerate(self._building_rows):
+            item = self.building_table.item(i, 0)
+            if item is not None and item.checkState() == Qt.Checked:
+                chosen.append(row["position"])
+        self._building_order = [pos for pos in self._building_order if pos in chosen]
+        self._building_order.extend(pos for pos in chosen if pos not in self._building_order)
+        with QSignalBlocker(self.building_table):
+            for i, row in enumerate(self._building_rows):
+                pos = row["position"]
+                label = QTableWidgetItem(str(self._building_order.index(pos) + 1)
+                                         if pos in self._building_order else "—")
+                label.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                self.building_table.setItem(i, 6, label)
+        index = self.building_table.currentRow()
+        slot = self._building_rows[index]["position"] if 0 <= index < len(self._building_rows) else None
+        order = self._building_order.index(slot) if slot in self._building_order else -1
+        self.building_up.setEnabled(order > 0)
+        self.building_down.setEnabled(0 <= order < len(self._building_order) - 1)
+
+    def _move_building(self, direction):
+        self._update_building_order_controls()
+        row = self.building_table.currentRow()
+        if not 0 <= row < len(self._building_rows):
+            return
+        slot = self._building_rows[row]["position"]
+        if slot not in self._building_order or direction not in (-1, 1):
+            return
+        index = self._building_order.index(slot)
+        other = index + direction
+        if not 0 <= other < len(self._building_order):
+            return
+        self._building_order[index], self._building_order[other] = (
+            self._building_order[other], self._building_order[index])
+        self._update_building_order_controls()
+        self._mark_form_dirty()
 
     def _reset_construction_preview(self) -> None:
         self._construction_ticket = None
@@ -1173,7 +1241,9 @@ class TasksPage(QWidget):
             upgrades.append({"position": building["position"], "target_level": desired})
         if not 0 < len(upgrades) <= 12:
             raise ValueError("Select 1 to 12 real buildings before preview")
-        return upgrades
+        self._update_building_order_controls()
+        by_slot = {row["position"]: row for row in upgrades}
+        return [by_slot[slot] for slot in self._building_order]
 
     def _settings_error(self, title: str, detail: str) -> None:
         """Report local validation inline, retaining the draft for correction."""
@@ -1988,8 +2058,10 @@ class TasksPage(QWidget):
         if account_id == self.selected_account_id() and city_id == self._selected_construction_city():
             self._buildings_scope = None
             self._building_rows.clear()
+            self._building_order.clear()
             self._reset_construction_preview()
             self.building_table.setRowCount(0)
+            self._update_building_order_controls()
             self.construction_preview_button.setEnabled(False)
             self.building_note.setText(
                 "Building information is unavailable for this city. "
@@ -2564,16 +2636,15 @@ class TasksPage(QWidget):
             upgrades = self._selected_building_upgrades()
         except ValueError:
             return None
-        selected = {row["position"]: row["target_level"] for row in upgrades}
+        by_slot = {row["position"]: row for row in self._building_rows}
         targets = []
-        for row in self._building_rows:
-            if row["position"] not in selected:
-                continue
+        for upgrade in upgrades:
+            row = by_slot[upgrade["position"]]
             kind = row.get("building")
             if not isinstance(kind, str) or sum(b.get("building") == kind for b in self._building_rows) != 1:
                 return None
-            targets.append((kind, selected[row["position"]]))
-        return tuple(targets) if len(targets) == len(selected) else None
+            targets.append((kind, upgrade["target_level"]))
+        return tuple(targets)
 
     def _apply_building_suggestions(self):
         pending = self._pending_building_mapping
@@ -2595,7 +2666,9 @@ class TasksPage(QWidget):
         for i, target in selected:
             self.building_table.cellWidget(i, 4).setValue(target)
             self.building_table.item(i, 0).setCheckState(Qt.Checked)
-        self.building_note.setText("Suggested building targets use this city's actual slots and levels. Review or override, then calculate the actual costs.")
+        self._building_order = [self._building_rows[i]["position"] for i, _ in selected]
+        self._update_building_order_controls()
+        self.building_note.setText("Suggested building targets use this city's actual slots and levels. Review or override the order, then calculate the actual costs.")
 
     def _queue_review(self):
         ticket = self._current_review_ticket()
@@ -3026,11 +3099,13 @@ class TasksPage(QWidget):
         self._form_inputs.clear()
         self._buildings_scope = None
         self._building_rows = []
+        self._building_order.clear()
         self._construction_ticket = None
         self._construction_prepared = None
         self._construction_preview_ready = False
         self._pending_preview_key = None
         self.building_table.setRowCount(0)
+        self._update_building_order_controls()
         name = self.selected_task_name()
         if self.shared_production_editor and self._scope_task != name:
             self._scope_task = name
@@ -3047,6 +3122,7 @@ class TasksPage(QWidget):
         show_buildings = name == "constructionList"
         self.building_header.setVisible(show_buildings)
         self.building_table.setVisible(show_buildings)
+        self.building_order_panel.setVisible(show_buildings)
         self.construction_supply_panel.setVisible(show_buildings)
         if show_buildings:
             self._populate_construction_suppliers()

@@ -1966,3 +1966,47 @@ def test_native_queue_positions_are_lane_scoped_and_boundary_controls(page, monk
     monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.Yes)
     page._change_queue("cancel")
     assert emitted[-1] == ("alpha", c, "cancel")
+
+def test_construction_priority_preserves_upstream_order_and_revokes_preview(page):
+    from PySide6.QtCore import Qt
+
+    from daedalus.engine_registry import inspect_engine
+
+    cap = next(c for c in inspect_engine() if c.name == "constructionList")
+    page.set_capabilities([cap.to_dict()], True)
+    page.set_cities("alpha", [{"id": 101, "name": "Port"}])
+    page._form_inputs["city_id"].setCurrentIndex(1)
+    page.set_buildings("alpha", 101, [
+        {"position": 2, "building": "townHall", "level": 10, "name": "Town Hall",
+         "busy": False, "can_upgrade": True},
+        {"position": 4, "building": "academy", "level": 5, "name": "Academy",
+         "busy": False, "can_upgrade": True},
+    ])
+    for i, target in enumerate((11, 6)):
+        page.building_table.cellWidget(i, 4).setValue(target)
+        page.building_table.item(i, 0).setCheckState(Qt.Checked)
+    page.building_table.selectRow(1)
+    assert page.building_up.isEnabled()
+    assert not page.building_down.isEnabled()
+    page._construction_preview_ready = True
+    page._construction_ticket = ("ticket", 99999999)
+    page.confirm_box.setChecked(True)
+    page.building_up.click()
+    assert not page._construction_preview_ready
+    assert page._construction_ticket is None
+    assert not page.confirm_box.isChecked()
+    assert page.building_table.item(1, 6).text() == "1"
+    assert page.building_table.item(0, 6).text() == "2"
+    assert not page.building_up.isEnabled()
+    assert page.building_down.isEnabled()
+    requests = []
+    page.construction_preview_requested.connect(lambda *args: requests.append(args))
+    page._request_construction_preview()
+    assert requests == [("alpha", 101, [
+        {"position": 4, "target_level": 6}, {"position": 2, "target_level": 11}])]
+    assert page._capture_building_targets() == (("academy", 6), ("townHall", 11))
+    page.building_table.item(1, 0).setCheckState(Qt.Unchecked)
+    assert page.building_table.item(0, 6).text() == "1"
+    page.set_buildings_unavailable("alpha", 101)
+    assert not page.building_up.isEnabled()
+    assert not page.building_down.isEnabled()
