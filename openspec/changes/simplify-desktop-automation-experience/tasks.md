@@ -26,6 +26,6 @@
 - [x] Reject incomplete production account/city review and recheck approval after modal confirmation; report individual account failures.
 ## 6. Acceptance
 - [ ] Full synthetic GUI/API acceptance matrix with zero unexplained gaps; run pytest, ruff and strict OpenSpec validation.
-- [x] Test packaged macOS app and version compatibility against isolated backend; document reproducible evidence (0.2.0 package at 21e08e2; actual executable smoke and mounted DMG verification).
+- [x] Test packaged macOS app and version compatibility against isolated backend; document reproducible evidence (0.2.0 package at 98024b9; actual executable smoke and DMG verification).
 - [ ] Run approved live read-only checks and explicitly authorized controlled mutation tests, or track deferred owner acceptance without claiming pass.
 - [ ] Review with owner before merge/release; archive only after verified implementation and canonical spec reconciliation.
