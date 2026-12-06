@@ -63,8 +63,36 @@ def fill_summary(d, o):
              f"Current stock: {o['stock']:,}; free space: {o['free_space']:,}; incoming: {o['incoming']:,}",
              f"Available budget: {o['budget']:,}; planned transfer: {o['amount']:,}",
              f"{o['available_ships']:,}/{o['total_ships']:,} vessels free; {o['capacity']:,} per vessel."]
-    lines += [f"{r['city_name']}: {r['amount']:,} of {r['stock']:,}" for r in o["sources"]]
+    accepted_incoming = min(o["incoming"], o["free_space"])
+    projected = o["stock"] + accepted_incoming + o["amount"]
+    unfilled = o["budget"] - o["amount"]
+    lines.append(f"Projected destination stock: {projected:,}; remaining free space: {unfilled:,} "
+                 "if reviewed cargo and incoming cargo fit and arrive.")
+    if o["incoming"] > o["free_space"]:
+        lines.append(f"Incoming cargo exceeds observed free space by {o['incoming'] - o['free_space']:,}; "
+                     "no additional transfer is planned.")
+    elif unfilled:
+        lines.append(f"Unfilled storage: {unfilled:,} (insufficient available source stock).")
+    elif not o["amount"]:
+        lines.append("No additional cargo needed within the observed storage budget.")
+    else:
+        lines.append("Reviewed cargo covers the remaining observed storage budget.")
+    lines.append("Source balances (stock → projected remaining after reviewed transfer):")
+    lines += [f"{r['city_name']}: {r['stock']:,} → {r['stock'] - r['amount']:,} (send {r['amount']:,})"
+              for r in o["sources"]]
     sources = sum(r["amount"] > 0 for r in o["sources"])
+    free_capacity = o["available_ships"] * o["capacity"]
+    full_capacity = o["total_ships"] * o["capacity"]
+    if o["amount"]:
+        first_source = next(r for r in o["sources"] if r["amount"])
+        first_load = min(first_source["amount"], free_capacity)
+        minimum_loads = sum((r["amount"] + full_capacity - 1) // full_capacity
+                            for r in o["sources"] if r["amount"])
+        lines.append(f"First source load at observed availability: up to {first_load:,}; "
+                     f"minimum loads with full fleet: {minimum_loads:,} (separate source cities).")
+        if not free_capacity:
+            lines.append("Fleet busy: transfer may queue or wait for available vessels.")
+    lines.append("Stock and fleet estimates only; excludes later production, consumption and other changes. No ETA.")
     lines.append("One-time transfer. Current storage and incoming cargo rechecked before every load.")
     lines.append("Recovery requires an enabled server policy and verified checkpoints. Ambiguous receipts require review."
                  if 0 < sources <= 40 else "Recovery: manual review (no checkpointable positive allocation or too many sources).")

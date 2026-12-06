@@ -9,7 +9,7 @@ from ikabot.helpers import planRoutes as routes
 
 from daedalus.accounts import Account
 from daedalus.engine_ipc import ControlledIPCClient, EngineIPCUnavailable
-from daedalus.fill_warehouse_review import draft_fill, validate_fill
+from daedalus.fill_warehouse_review import draft_fill, fill_summary, validate_fill
 from daedalus.recovery_reconcile import restart_class_for
 
 REAL_WAIT_FOR_ARRIVAL = routes.waitForArrival
@@ -830,3 +830,32 @@ def test_uncertain_warehouse_not_advertised_as_restartable(checkpointed_fill):
     assert result["manual_review"] == 1
     assert result["desired_jobs"] == 1
     assert db.fixed_transfer_progress(account, config, task="fillCityWarehouse")["uncertain"]
+
+def test_fill_review_projects_stock_and_separate_source_loads(offline):
+    observation = worker.preview_fill(offline, DRAFT)
+    summary = fill_summary(DRAFT, observation)
+    assert "Projected destination stock: 500; remaining free space: 0" in summary
+    assert "Athens: 100 → 0 (send 100)" in summary
+    assert "Sparta: 200 → 170 (send 30)" in summary
+    assert "First source load at observed availability: up to 100" in summary
+    assert "minimum loads with full fleet: 2" in summary
+    assert "No ETA" in summary
+    offline.post.assert_not_called()
+
+
+def test_fill_review_distinguishes_busy_fleet_shortfall_and_incoming_overflow(offline, monkeypatch):
+    monkeypatch.setattr(worker, "getAvailableShips", lambda _s: 0)
+    summary = fill_summary(DRAFT, worker.preview_fill(offline, DRAFT))
+    assert "up to 0" in summary
+    assert "Fleet busy" in summary
+    monkeypatch.setattr(worker, "incoming_amount", lambda *_: 160)
+    summary = fill_summary(DRAFT, worker.preview_fill(offline, DRAFT))
+    assert "Incoming cargo exceeds observed free space by 10" in summary
+    assert "Projected destination stock: 500" in summary
+    assert "First source load" not in summary
+    monkeypatch.setattr(worker, "incoming_amount", lambda *_: 20)
+    monkeypatch.setitem(CITIES, 102, {**CITIES[102], "availableResources": [0, 0, 10, 0, 0]})
+    summary = fill_summary(DRAFT, worker.preview_fill(offline, DRAFT))
+    assert "Projected destination stock: 480; remaining free space: 20" in summary
+    assert "Unfilled storage: 20" in summary
+    offline.post.assert_not_called()

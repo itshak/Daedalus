@@ -1177,6 +1177,9 @@ def test_fill_preview_unlocks_reviewed_start_and_failure_is_visible(page, monkey
                        {"city_id":103,"city_name":"Olympia","stock":200,"amount":30}],
         }}, nonce)
     assert "planned transfer: 130" in page.building_note.text()
+    assert "Projected destination stock: 500" in page.building_note.text()
+    assert "Olympia: 200 → 170 (send 30)" in page.building_note.text()
+    assert "minimum loads with full fleet: 2" in page.building_note.text()
     assert page.start_button.isEnabled()
     page.confirm_box.setChecked(True)
     monkeypatch.setattr(QMessageBox,"question",lambda *_args: QMessageBox.Yes)
