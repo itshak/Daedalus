@@ -85,6 +85,12 @@ The desktop SHALL retain last successful reports during refresh and distinguish 
 - **THEN** its previous observations SHALL remain visible with an explicit refreshing state and UTC observation time until a verified response arrives
 - **AND** failed or identity-invalidated observations SHALL be removed, unavailable accounts SHALL not count as zero, and movement countdowns SHALL be identified as values at observation time
 
+#### Scenario: Review resource distribution balances
+- **WHEN** a verified distribution preview includes complete per-city inventory observations
+- **THEN** the editor SHALL show observed stock, outgoing and incoming reviewed cargo, and projected stock for each selected city, including unchanged cities
+- **AND** projections SHALL exclude future production, consumption and unrelated cargo; older controllers without these observations SHALL explicitly indicate the unavailable balances
+- **AND** changing the draft SHALL invalidate its preview and approval
+
 #### Scenario: Independent complete command acceptance
 - **WHEN** a supported command is reviewed for multiple accounts
 - **THEN** independent owned targets, overrides, stale and unavailable data, cancellation, launch and receipts SHALL be exercised through actual synthetic controls before release

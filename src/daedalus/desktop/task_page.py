@@ -1359,6 +1359,7 @@ class TasksPage(QWidget):
     def set_reward_distribution_preview(self, result, nonce):
         from daedalus.daily_distribution_review import (
             daily_draft,
+            distribution_balances,
             distribution_draft,
             validate_ticket,
         )
@@ -1392,6 +1393,13 @@ class TasksPage(QWidget):
             for row in observation["routes"]:
                 lines.append(f"{row['origin_name']} → {row['destination_name']}: {sum(row['resources']):,}; "
                              f"first load ≤ {row['first_load_limit']:,}; minimum loads {row['minimum_loads']}.")
+            balances = distribution_balances(clean, observation)
+            if balances:
+                lines.append("City balances if all reviewed cargo arrives (excluding production, consumption and other cargo):")
+                lines.extend(f"{row['name']}: {row['stock']:,} − {row['sent']:,} + {row['received']:,} → {row['after']:,}"
+                             for row in balances)
+            else:
+                lines.append("Per-city stock balances unavailable from this controller; only reviewed routes are shown.")
             lines.append("Exact allocation; a changed plan requires a new review. No combined ETA.")
         elif task in POLICY_TASKS:
             lines = [configuration_summary(original), policy_summary(task, clean, observation),

@@ -2080,3 +2080,43 @@ def test_layout_swap_table_is_scoped_and_cleared_when_draft_changes(page):
     assert page._city_review_plan is None
     page.set_layout_preview(result, nonce)
     assert page.layout_moves.rowCount() == 0
+
+def test_distribution_preview_displays_verified_balances_and_invalidates_review(page):
+    from PySide6.QtCore import Qt
+
+    from daedalus.daily_distribution_review import distribution_draft
+    from daedalus.engine_registry import inspect_engine
+
+    task = "distributeResources"
+    capability = next(c for c in inspect_engine() if c.name == task)
+    page.set_capabilities([capability.to_dict()], enabled=True)
+    page.set_cities("alpha", [{"id": 101, "name": "Athens"}, {"id": 102, "name": "Sparta"}])
+    page.set_preflight({"account_id": "alpha", "task": task, "ready": True, "reason": "none"})
+    page._form_inputs["resource"].setCurrentIndex(0)
+    for i in range(2):
+        page._form_inputs["cities_ids"].item(i).setCheckState(Qt.Checked)
+    calls = []
+    page.reward_distribution_preview_requested.connect(lambda *args: calls.append(args))
+    page._request_native_preview()
+    account, _, draft, nonce = calls[-1]
+    result = {"account_id": account, "task": task, "draft": distribution_draft(draft),
+              "preview_id": "a" * 43, "expires_in": 120, "observation": {
+                  "useFreighters": False, "capacity": 100, "available_ships": 1,
+                  "total_ships": 1, "ready": True, "routes": [
+                      {"from": 101, "to": 102, "origin_name": "Athens", "destination_name": "Sparta",
+                       "stock": [400, 0, 0, 0, 0], "destination_space": [500, 0, 0, 0, 0],
+                       "resources": [200, 0, 0, 0, 0], "first_load_limit": 100, "minimum_loads": 2}],
+                  "city_balances": [{"city_id": 101, "name": "Athens", "stock": 400, "space": 100},
+                                    {"city_id": 102, "name": "Sparta", "stock": 25, "space": 500}]}}
+    page.set_reward_distribution_preview(result, nonce)
+    assert "Athens: 400 − 200 + 0 → 200" in page.building_note.text()
+    assert "Sparta: 25 − 0 + 200 → 225" in page.building_note.text()
+    assert "excluding production" in page.building_note.text()
+    assert page.start_button.isEnabled()
+    page.confirm_box.setChecked(True)
+    page._form_inputs["resource"].setCurrentIndex(1)
+    assert not page.start_button.isEnabled()
+    assert not page.confirm_box.isChecked()
+    assert "Sparta: 25" not in page.building_note.text()
+    page.set_reward_distribution_preview(result, nonce)
+    assert not page.start_button.isEnabled()
