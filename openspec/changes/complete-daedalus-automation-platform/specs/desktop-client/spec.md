@@ -128,6 +128,18 @@ The desktop SHALL retain last successful reports during refresh and distinguish 
 - **AND** scope, selection, permission and request generation SHALL still match after confirmation; missing, ambiguous or stale mappings SHALL remain read-only
 - **AND** the client SHALL report the receipt without asserting a terminal execution state until refreshed
 
+#### Scenario: Revise an independently approved account
+- **WHEN** the operator reopens a selected account's review from the batch
+- **THEN** the old approval SHALL be removed immediately, while all other account approvals and the original common policy remain unchanged
+- **AND** prior account-specific policy values SHALL be restored only as editable suggestions; owned names SHALL require current independent resolution, and construction targets SHALL require manual reselection
+- **AND** no batch SHALL start until a fresh independent review for that account is approved again
+
+#### Scenario: Share optional warehouse stock limits
+- **WHEN** the operator approves the first warehouse-fill account in a batch
+- **THEN** the common policy SHALL retain the selected reserve and optional stock target, distinguishing blank from explicit zero
+- **AND** independent overrides SHALL NOT change the common values for subsequent accounts
+- **AND** city identifiers, cargo observations and tickets SHALL NOT be copied
+
 #### Scenario: Independent complete command acceptance
 - **WHEN** a supported command is reviewed for multiple accounts
 - **THEN** independent owned targets, overrides, stale and unavailable data, cancellation, launch and receipts SHALL be exercised through actual synthetic controls before release

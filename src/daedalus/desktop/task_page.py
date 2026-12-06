@@ -744,13 +744,17 @@ class TasksPage(QWidget):
         self.review_queue_table.setMinimumHeight(110)
         layout.addWidget(self.review_queue_table, 1)
         queue_actions = QHBoxLayout()
+        self.review_queue_edit = PushButton("Revise selected review")
+        self.review_queue_edit.setAccessibleName("Reopen selected account for independent review")
+        self.review_queue_edit.clicked.connect(self._revise_review)
+        self.review_queue_table.itemSelectionChanged.connect(self._update_review_queue_controls)
         self.review_queue_remove = PushButton("Remove selected review")
         self.review_queue_remove.clicked.connect(self._remove_review)
         self.review_queue_clear = PushButton("Clear reviews")
         self.review_queue_clear.clicked.connect(self._clear_review_queue)
         self.review_queue_start = PrimaryPushButton("Review and start batch…")
         self.review_queue_start.clicked.connect(self._start_reviewed_batch)
-        for button in (self.review_queue_remove, self.review_queue_clear, self.review_queue_start):
+        for button in (self.review_queue_edit, self.review_queue_remove, self.review_queue_clear, self.review_queue_start):
             queue_actions.addWidget(button)
         layout.addLayout(queue_actions)
 
@@ -2379,6 +2383,12 @@ class TasksPage(QWidget):
             and self.start_button.isEnabled() and self._reviewed and self.confirm_box.isChecked()
             and (scope is None or (account in scope and len(scope) <= 32 and scope <= set(self._account_ids)))
             and (account in self._review_queue or len(self._review_queue) < 32)))
+        selected = self._selected_review_account()
+        self.review_queue_edit.setEnabled(bool(selected and selected in self._account_ids
+                                              and self._review_queue[selected]["task"] == task
+                                              and (scope is None or selected in scope)
+                                              and self._dispatch_enabled
+                                              and not self._pending_launch and not self._confirming_launch))
         self.review_queue_remove.setEnabled(bool(self._review_queue) and not self._pending_launch)
         self.review_queue_clear.setEnabled(bool(self._review_queue) and not self._pending_launch)
         self.review_queue_start.setEnabled(bool(self._review_queue) and self._batch_scope_complete()
@@ -2414,6 +2424,45 @@ class TasksPage(QWidget):
         self.match_city_names.setChecked(False)
         self._render_review_queue()
 
+    def _selected_review_account(self):
+        if not self.review_queue_table.selectedItems():
+            return None
+        index = self.review_queue_table.currentRow()
+        return list(self._review_queue)[index] if 0 <= index < len(self._review_queue) else None
+
+    def _open_independent_review(self, account, task, policy, city_names):
+        self.select_account(account)
+        if self.selected_account_id() != account or self.selected_task_name() != task:
+            return
+        self._restore_shared_policy(policy)
+        self._invalidate_review()
+        self._show_section(0)
+        self.building_note.setText("Independent review: suggested settings only. Choose or override targets and prepare a fresh preview.")
+        if city_names:
+            self._pending_city_mapping = (account, task, dict(city_names))
+            self._apply_city_name_suggestions()
+
+    def _revise_review(self):
+        account = self._selected_review_account()
+        if (not self.review_queue_edit.isEnabled() or account is None
+                or self._pending_launch or self._confirming_launch):
+            return
+        row = self._review_queue[account]
+        task = self.selected_task_name()
+        scope = self._explicit_review_scope()
+        if (row["task"] != task or account not in self._account_ids
+                or (scope is not None and account not in scope)):
+            return
+        # Drop the old consent before reopening the editor. Keep other account
+        # tickets and the original common settings unchanged.
+        self._review_queue.pop(account)
+        policy = row.get("policy", self._shared_batch_policy or {})
+        names = row.get("city_names", self._shared_city_names)
+        self._render_review_queue()
+        if account == self.selected_account_id():
+            self._selected_task_changed()
+        self._open_independent_review(account, task, policy, names if task != "constructionList" else {})
+
     def _remove_review(self):
         index = self.review_queue_table.currentRow()
         if 0 <= index < len(self._review_queue):
@@ -2427,7 +2476,7 @@ class TasksPage(QWidget):
     # All live city IDs, offers, slots, coordinates, observed quantities and
     # selections in inventory tables must be chosen afresh per account.
     _SHARED_POLICY_FIELDS: ClassVar[dict[str, set[str]]] = {
-        "fillCityWarehouse": {"resource", "useFreighters", "selected_sources_only"},
+        "fillCityWarehouse": {"resource", "useFreighters", "selected_sources_only", "source_reserve", "target_stock"},
         "sendResources": {"useFreighters"},
         "consolidateResources": {"shipType", "intervalInHours", "limits"},
         "donate": {"project", "amount"},
@@ -2493,7 +2542,14 @@ class TasksPage(QWidget):
         task = self.selected_task_name()
         values = {}
         for key in self._SHARED_POLICY_FIELDS.get(task, set()):
-            snapshot = self._policy_value(self._form_inputs.get(key))
+            widget = self._form_inputs.get(key)
+            snapshot = self._policy_value(widget)
+            if task == "fillCityWarehouse" and key == "target_stock" and isinstance(widget, LineEdit):
+                raw = widget.text().strip()
+                if not raw:
+                    snapshot = ("optional_stock", None)
+                elif re.fullmatch(r"[0-9]{1,13}", raw) and int(raw) <= 10**12:
+                    snapshot = ("optional_stock", int(raw))
             if snapshot is not None:
                 values[key] = snapshot
         compound = self._SHARED_COMPOUND_FIELDS.get(task)
@@ -2513,7 +2569,10 @@ class TasksPage(QWidget):
         for key, snapshot in values.items():
             widget = self._form_inputs.get(key)
             if key in self._SHARED_POLICY_FIELDS.get(task, set()):
-                self._apply_policy_value(widget, snapshot)
+                if task == "fillCityWarehouse" and key == "target_stock" and isinstance(widget, LineEdit) and snapshot[0] == "optional_stock":
+                    widget.setText("" if snapshot[1] is None else str(snapshot[1]))
+                else:
+                    self._apply_policy_value(widget, snapshot)
             elif (snapshot[0] == "compound" and compound is not None
                   and isinstance(widget, compound[0])):
                 for field, value in snapshot[1]:
@@ -2765,7 +2824,9 @@ class TasksPage(QWidget):
             self._shared_city_names = self._capture_city_names() if self.match_city_names.isChecked() else {}
             if task == "constructionList" and self.match_city_names.isChecked():
                 self._shared_building_targets = self._capture_building_targets()
-        self._review_queue[account] = {**row, "summary": summary, "expires": ticket[1]}
+        self._review_queue[account] = {**row, "summary": summary, "expires": ticket[1],
+                                       "policy": self._shared_policy_values(),
+                                       "city_names": self._capture_city_names() if self.match_city_names.isChecked() else {}}
         self._city_review_plan = None
         self._construction_ticket = None
         self._construction_prepared = None
@@ -2777,14 +2838,7 @@ class TasksPage(QWidget):
             remaining = [aid for aid in self._bulk_account_ids
                          if aid not in self._review_queue and aid in self._account_ids]
             if remaining:
-                common = self._shared_batch_policy
-                self.select_account(remaining[0])
-                self._restore_shared_policy(common)
-                self._show_section(0)
-                self.building_note.setText("Next account: initial shared settings retained. Choose its own targets and prepare a fresh preview.")
-                if self._shared_city_names:
-                    self._pending_city_mapping = (remaining[0], task, dict(self._shared_city_names))
-                    self._apply_city_name_suggestions()
+                self._open_independent_review(remaining[0], task, self._shared_batch_policy, self._shared_city_names)
                 return
         self._show_section(3)
 

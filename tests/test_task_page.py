@@ -1274,7 +1274,9 @@ def test_common_warehouse_policy_never_copies_city_selection(page):
     page._form_inputs["resource"].setCurrentIndex(3)
     page._form_inputs["useFreighters"].setChecked(True)
     common = page._shared_policy_values()
-    assert set(common) == {"resource", "useFreighters", "selected_sources_only"}
+    assert set(common) == {"resource", "useFreighters", "selected_sources_only", "source_reserve", "target_stock"}
+    assert common["source_reserve"] == ("number", 0)
+    assert common["target_stock"] == ("optional_stock", None)
     assert common["selected_sources_only"] == ("check", False)
     page.select_account("beta")
     page._restore_shared_policy(common)
@@ -1416,16 +1418,24 @@ def test_three_account_review_keeps_first_shared_policy_after_override(page):
         assert page.queue_review_button.isEnabled()
         page._queue_review()
 
+    page._form_inputs["source_reserve"].setValue(12345)
+    page._form_inputs["target_stock"].setText("3000000000")
     approve("alpha")
     assert page.selected_account_id() == "beta"
+    assert page._form_config()["source_reserve"] == 12345
+    assert page._form_config()["target_stock"] == 3000000000
     assert page._form_config()["destination_city"] == 202
     assert page._form_inputs["resource"].currentIndex() == 3
     assert not page.confirm_box.isChecked()
     page._form_inputs["destination_city"].setCurrentIndex(2)
     page._form_inputs["resource"].setCurrentIndex(1)
     page._form_inputs["useFreighters"].setChecked(False)
+    page._form_inputs["source_reserve"].setValue(54321)
+    page._form_inputs["target_stock"].setText("0")
     approve("beta")
     assert page.selected_account_id() == "gamma"
+    assert page._form_config()["source_reserve"] == 12345
+    assert page._form_config()["target_stock"] == 3000000000
     assert page._form_config()["destination_city"] == 303
     assert page._form_inputs["resource"].currentIndex() == 3
     assert page._form_inputs["useFreighters"].isChecked()
@@ -1433,6 +1443,22 @@ def test_three_account_review_keeps_first_shared_policy_after_override(page):
     assert set(page._review_queue) == {"alpha", "beta"}
     assert not page.review_queue_start.isEnabled()
 
+
+    # Revisit beta's approved override without touching alpha's ticket or
+    # retaining beta's old consent. The original baseline remains frozen.
+    baseline = dict(page._shared_batch_policy)
+    first = dict(page._review_queue["alpha"])
+    page.review_queue_table.selectRow(1)
+    assert page.review_queue_edit.isEnabled()
+    page._revise_review()
+    assert page.selected_account_id() == "beta"
+    assert page._form_config()["destination_city"] == 203
+    assert page._form_config()["source_reserve"] == 54321
+    assert page._form_config()["target_stock"] == 0
+    assert not page.confirm_box.isChecked()
+    assert not page.review_queue_start.isEnabled()
+    assert page._review_queue == {"alpha": first}
+    assert page._shared_batch_policy == baseline
 
 def test_shared_shipment_route_reviews_use_independent_account_ids_and_stable_amounts(page, monkeypatch):
     import json
