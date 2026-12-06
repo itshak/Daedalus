@@ -235,6 +235,11 @@ class ResourceLimitsEditor(QWidget):
         return result
 
 
+def _unique_owned_city(cities, name):
+    matches = [city["id"] for city in cities if city["name"] == name]
+    return matches[0] if len(matches) == 1 else None
+
+
 class ShipmentRoutesEditor(QWidget):
     """Owned origins and verified owned or external destination choices."""
 
@@ -359,6 +364,35 @@ class ShipmentRoutesEditor(QWidget):
                 route.update(island=external[target]["island"], recipient=external[target]["recipient"])
             routes.append(route)
         return routes
+
+    def shared_target(self):
+        names = {city["id"]: city["name"] for city in self._cities}
+        routes = self.to_config()
+        if any(route["to"] not in names for route in routes):
+            return ("manual", ())
+        return ("owned", tuple((names[route["from"]], names[route["to"]], tuple(route["resources"]))
+                               for route in routes))
+
+    def restore_shared_target(self, intent):
+        self.table.setRowCount(0)
+        self._rows.clear()
+        if intent[0] == "manual":
+            self.lookup_note.setText("External routes require a fresh lookup and manual configuration for this account.")
+        else:
+            routes = [(_unique_owned_city(self._cities, origin), _unique_owned_city(self._cities, target), amounts)
+                      for origin, target, amounts in intent[1]]
+            if any(origin is None or target is None or origin == target for origin, target, _ in routes):
+                self.lookup_note.setText("Shared route cities missing or ambiguous; configure every route manually.")
+            else:
+                for origin, target, amounts in routes:
+                    self.add_route()
+                    source, destination, fields = self._rows[-1]
+                    source.setCurrentIndex(next(i for i in range(source.count()) if source.itemData(i) == origin))
+                    destination.setCurrentIndex(next(i for i in range(destination.count()) if destination.itemData(i) == target))
+                    for field, amount in zip(fields, amounts, strict=True):
+                        field.setValue(amount)
+        self._controls()
+        self.changed.emit()
 
     def _destination_choices(self):
         return self._cities + [
@@ -551,11 +585,14 @@ class DonationPoliciesEditor(QWidget):
         note.setWordWrap(True)
         layout.addWidget(note)
         self._rows: list[tuple[int, ComboBox, SpinBox]] = []
+        self._cities = []
+        self._method = 1
 
     def set_cities(self, cities: list[dict[str, object]]) -> None:
         self.table.setRowCount(0)
         self._rows.clear()
-        for index, city in enumerate(cities[:100]):
+        self._cities = list(cities[:100])
+        for index, city in enumerate(self._cities):
             self.table.insertRow(index)
             city_label = QLabel(str(city["name"]))
             city_label.setAccessibleName(f"Donation city {city['name']}")
@@ -574,18 +611,43 @@ class DonationPoliciesEditor(QWidget):
             self.table.setCellWidget(index, 1, kind)
             self.table.setCellWidget(index, 2, amount)
             self._rows.append((city["id"], kind, amount))
-        self.changed.emit()
+        self.update_method(self._method)
 
     def _donation_choice_changed(self, kind: ComboBox, amount: SpinBox) -> None:
         amount.setEnabled(kind.currentIndex() != 0)
         self.changed.emit()
 
     def update_method(self, method: int) -> None:
+        self._method = method
         default = {1: 80, 2: 50, 3: 10000}.get(method, 80)
         upper = 100 if method in (1, 2) else _MAX_AMOUNT
         for _city_id, _kind, amount in self._rows:
             amount.setRange(0, upper)
             amount.setValue(default)
+        self.changed.emit()
+
+    def shared_target(self):
+        names = {city["id"]: city["name"] for city in self._cities}
+        return tuple((names[city_id], kind.currentData(), amount.value())
+                     for city_id, kind, amount in self._rows if kind.currentData() is not None)
+
+    def restore_shared_target(self, intent):
+        matches = [(_unique_owned_city(self._cities, name), project, amount)
+                   for name, project, amount in intent]
+        for _, kind, _ in self._rows:
+            kind.setCurrentIndex(0)
+        if any(city_id is None for city_id, _, _ in matches) or len({row[0] for row in matches}) != len(matches):
+            self.table.setToolTip("Shared donation cities missing or ambiguous; select all intended policies manually.")
+            self.changed.emit()
+            return
+        self.table.setToolTip("")
+        by_id = {city_id: (project, amount) for city_id, project, amount in matches}
+        for city_id, kind, amount_field in self._rows:
+            if city_id not in by_id:
+                continue
+            project, amount = by_id[city_id]
+            kind.setCurrentIndex(next(i for i in range(kind.count()) if kind.itemData(i) == project))
+            amount_field.setValue(amount)
         self.changed.emit()
 
     def to_config(self, method: int) -> dict[str, dict[str, object]]:
@@ -1296,6 +1358,24 @@ class MarketOffersEditor(QWidget):
         }
 
 
+def _selected_city_names(table, rows):
+    return tuple(str(row["city_name"]) for i, row in enumerate(rows or [])
+                 if table.item(i, 0).checkState() == Qt.Checked)
+
+
+def _restore_named_cities(table, rows, names, eligible=lambda row: True):
+    """Resolve all names uniquely in fresh inventory or select nothing."""
+    matches = [[i for i, row in enumerate(rows) if row["city_name"] == name]
+               for name in names]
+    valid = (len(set(names)) == len(names)
+             and all(len(indices) == 1 and eligible(rows[indices[0]]) for indices in matches))
+    indices = {group[0] for group in matches} if valid else set()
+    with QSignalBlocker(table):
+        for i in range(table.rowCount()):
+            table.item(i, 0).setCheckState(Qt.Checked if i in indices else Qt.Unchecked)
+    return valid
+
+
 class AcademyResearchEditor(QWidget):
     """Owned academies, current crystal/cooldown and experiment mode controls."""
 
@@ -1308,7 +1388,7 @@ class AcademyResearchEditor(QWidget):
         self.study_picker = ComboBox()
         self.study_picker.setAccessibleName("Available research advisor study")
         self.study_picker.addItem("Academy experiments")
-        self.study_picker.currentIndexChanged.connect(self.changed.emit)
+        self.study_picker.currentIndexChanged.connect(self._study_changed)
         layout.addWidget(self.study_picker)
         self.table = _table((
             "Use", "Academy city", "Crystal on hand", "Cooldown", "Ready now",
@@ -1318,7 +1398,8 @@ class AcademyResearchEditor(QWidget):
         self.table.itemChanged.connect(self.changed.emit)
         layout.addWidget(self.table)
         row = QHBoxLayout()
-        row.addWidget(QLabel("Experiments"))
+        self.count_label = QLabel("Experiments")
+        row.addWidget(self.count_label)
         self.count = _amount(label="Number of crystal experiments in one city")
         self.count.setRange(0, 10000)
         self.count.setValue(0)
@@ -1333,6 +1414,34 @@ class AcademyResearchEditor(QWidget):
         self.description.setWordWrap(True)
         layout.addWidget(self.description)
         self._academies: list[dict[str, object]] | None = None
+        self._study_changed()
+
+    def _study_changed(self, *_args):
+        experiments = self.study_picker.currentIndex() == 0
+        self.table.setEnabled(experiments)
+        self.count.setEnabled(experiments)
+        self.count_label.setEnabled(experiments)
+        self.changed.emit()
+
+    def shared_target(self):
+        choice = self.study_picker.currentData()
+        if isinstance(choice, dict):
+            return ("study", choice["research_type"], choice["name"])
+        return ("cities", _selected_city_names(self.table, self._academies))
+
+    def restore_shared_target(self, target):
+        if self._academies is None:
+            return
+        if target[0] == "study":
+            matches = [i for i in range(1, self.study_picker.count())
+                       if (row := self.study_picker.itemData(i))["research_type"] == target[1]
+                       and row["name"] == target[2]]
+            self.study_picker.setCurrentIndex(matches[0] if len(matches) == 1 else 0)
+            if len(matches) != 1:
+                self.description.setText("Shared study unavailable; choose a current study or academies manually.")
+        elif not _restore_named_cities(self.table, self._academies, target[1]):
+            self.description.setText("Shared academy cities missing or ambiguous; select the complete target manually.")
+        self._study_changed()
 
     def set_academies(self, academies: list[dict[str, object]], studies=None) -> None:
         from daedalus.research_choices import validate_studies
@@ -1366,7 +1475,7 @@ class AcademyResearchEditor(QWidget):
             "least 300,000 crystal and has an approximately four-hour cooldown. "
             "Manual experiments use exactly one city; automatic can use several."
         )
-        self.changed.emit()
+        self._study_changed()
 
     def set_unavailable(self) -> None:
         self._academies = None
@@ -1512,6 +1621,17 @@ class TavernCitiesEditor(QWidget):
         )
         self._scope_changed()
 
+    def shared_target(self):
+        return None if self.all_cities.isChecked() else _selected_city_names(self.table, self._taverns)
+
+    def restore_shared_target(self, names):
+        if self._taverns is None or names is None:
+            return
+        self.all_cities.setChecked(False)
+        if not _restore_named_cities(self.table, self._taverns, names, lambda row: row["has_tavern"]):
+            self.description.setText("Shared tavern cities missing, ambiguous or ineligible; select targets manually.")
+        self.changed.emit()
+
     def set_unavailable(self) -> None:
         self._taverns = None
         self.table.setRowCount(0)
@@ -1599,12 +1719,31 @@ class MiracleTempleEditor(QWidget):
                     cell = QTableWidgetItem(str(value))
                     cell.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
                     self.table.setItem(row, column, cell)
+            self.table.setCurrentCell(-1, -1)
             self.table.clearSelection()
         self.description.setText(
             f"{len(wonders)} real miracle types from your own temples. "
             "Select one row. IkaBot will check wonder eligibility again at launch "
             "and wait for cooldown before each later activation."
         )
+        self.changed.emit()
+
+    def shared_target(self):
+        row = self.table.currentRow()
+        if self._wonders is not None and self.table.selectedItems() and 0 <= row < len(self._wonders):
+            return self._wonders[row]["wonder_name"]
+        return None
+
+    def restore_shared_target(self, name):
+        if self._wonders is None or name is None:
+            return
+        matches = [i for i, row in enumerate(self._wonders) if row["wonder_name"] == name]
+        if len(matches) == 1:
+            self.table.setCurrentCell(matches[0], 0)
+        else:
+            self.table.setCurrentCell(-1, -1)
+            self.table.clearSelection()
+            self.description.setText("Shared wonder missing or ambiguous; choose an owned wonder manually.")
         self.changed.emit()
 
     def set_unavailable(self) -> None:
@@ -1619,7 +1758,7 @@ class MiracleTempleEditor(QWidget):
         if self._wonders is None:
             raise ValueError("Load actual owned miracles before selecting")
         row = self.table.currentRow()
-        if row < 0 or row >= len(self._wonders):
+        if not self.table.selectedItems() or row < 0 or row >= len(self._wonders):
             raise ValueError("Select one real wonder temple from the table")
         return {
             "wonder": self._wonders[row]["wonder"],
@@ -1674,7 +1813,7 @@ class OlympusShrineEditor(QWidget):
         schedule.addWidget(self.mode, 2)
         self.count = _amount(minimum=1, value=1, label="Number of initial activations")
         self.count.setMaximum(10)
-        self.count.valueChanged.connect(self.changed.emit)
+        self.count.valueChanged.connect(self._selection_changed)
         schedule.addWidget(self.count, 1)
         layout.addLayout(schedule)
         self.summary = QLabel("No gods selected.")
@@ -1682,6 +1821,7 @@ class OlympusShrineEditor(QWidget):
         layout.addWidget(self.summary)
         self._shrine: dict[str, object] | None = None
         self._loaded = False
+        self._selection_changed()
 
     def _selection_changed(self, *_args: object) -> None:
         chosen = [
@@ -1699,6 +1839,17 @@ class OlympusShrineEditor(QWidget):
         )
         self.count.setEnabled(self.mode.currentIndex() != 1)
         self.changed.emit()
+
+    def shared_target(self):
+        return tuple(self.table.item(i, 0).data(Qt.UserRole) for i in range(self.table.rowCount())
+                     if self.table.item(i, 0).checkState() == Qt.Checked)
+
+    def restore_shared_target(self, gods):
+        with QSignalBlocker(self.table):
+            for i in range(self.table.rowCount()):
+                item = self.table.item(i, 0)
+                item.setCheckState(Qt.Checked if item.data(Qt.UserRole) in gods else Qt.Unchecked)
+        self._selection_changed()
 
     def set_shrine(self, shrine: dict[str, object] | None) -> None:
         self._loaded = True

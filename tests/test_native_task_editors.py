@@ -1123,3 +1123,231 @@ def test_fill_preview_unlocks_reviewed_start_and_failure_is_visible(page, monkey
     page._start()
     assert len(launches) == 1
     assert launches[0][:3] == ("alpha","fillCityWarehouse",{"preview_id":"a"*43})
+
+
+@pytest.mark.parametrize("missing", [False, True, "ambiguous"])
+def test_shared_academy_city_names_resolve_all_or_none(app, missing):
+    editor = AcademyResearchEditor()
+    try:
+        editor.set_academies(ACADEMIES)
+        for i in range(2):
+            editor.table.item(i, 0).setCheckState(Qt.Checked)
+        intent = editor.shared_target()
+        rows = [{**row, "city_id": row["city_id"] + 900} for row in ACADEMIES]
+        if missing is True:
+            rows.pop()
+        elif missing == "ambiguous":
+            rows.append({**rows[0], "city_id": 9999})
+        editor.set_academies(rows)
+        editor.restore_shared_target(intent)
+        if missing:
+            with pytest.raises(ValueError, match="Choose at least"):
+                editor.to_config()
+            assert "missing or ambiguous" in editor.description.text()
+        else:
+            assert editor.to_config() == {"cities_ids": ["1001", "1002"], "qty": None}
+    finally:
+        editor.deleteLater()
+
+
+def test_shared_study_uses_new_verified_index_and_not_previous_choice(app):
+    editor = AcademyResearchEditor()
+    try:
+        study = {"index": 0, "name": "Navigation", "research_type": "seafaring"}
+        editor.set_academies(ACADEMIES, [study])
+        editor.study_picker.setCurrentIndex(1)
+        assert not editor.count.isEnabled() and not editor.table.isEnabled()
+        intent = editor.shared_target()
+        newer = {**study, "index": 3}
+        editor.set_academies(ACADEMIES, [newer])
+        editor.restore_shared_target(intent)
+        assert editor.to_config() == {"study_choice": newer}
+        editor.set_academies(ACADEMIES, [{**newer, "name": "Different study"}])
+        editor.restore_shared_target(intent)
+        assert editor.table.isEnabled() and editor.count.isEnabled()
+        with pytest.raises(ValueError, match="Choose at least"):
+            editor.to_config()
+    finally:
+        editor.deleteLater()
+
+
+@pytest.mark.parametrize("ineligible", [False, True])
+def test_shared_tavern_city_never_expands_to_all(app, ineligible):
+    editor = TavernCitiesEditor()
+    try:
+        editor.set_taverns(TAVERNS)
+        editor.all_cities.setChecked(False)
+        editor.table.item(0, 0).setCheckState(Qt.Checked)
+        intent = editor.shared_target()
+        rows = [{**row, "city_id": row["city_id"] + 900} for row in TAVERNS]
+        if ineligible:
+            rows[0]["has_tavern"] = False
+        editor.set_taverns(rows)
+        editor.restore_shared_target(intent)
+        assert not editor.all_cities.isChecked()
+        if ineligible:
+            with pytest.raises(ValueError, match="Choose at least"):
+                editor.to_config()
+        else:
+            assert editor.to_config()["cities_ids"] == ["1001"]
+    finally:
+        editor.deleteLater()
+
+
+def test_shared_miracle_name_resolves_fresh_row_and_rejects_ambiguity(app):
+    editor = MiracleTempleEditor()
+    try:
+        editor.set_miracles(MIRACLES)
+        editor.table.setCurrentCell(0, 0)
+        intent = editor.shared_target()
+        rows = [{**row, "city_id": row["city_id"] + 900} for row in reversed(MIRACLES)]
+        editor.set_miracles(rows)
+        editor.restore_shared_target(intent)
+        assert editor.table.currentRow() == 1
+        assert editor.to_config()["wonder"] == "5"
+        editor.set_miracles(rows + [dict(rows[1], city_id=9999)])
+        editor.restore_shared_target(intent)
+        with pytest.raises(ValueError, match="Select one real wonder"):
+            editor.to_config()
+    finally:
+        editor.deleteLater()
+
+
+def test_shared_shrine_gods_still_require_owned_shrine(app):
+    editor = OlympusShrineEditor()
+    try:
+        editor.set_shrine({"city_id": 101, "city_name": "Athens", "position": 4, "favor": 200})
+        editor.table.item(2, 0).setCheckState(Qt.Checked)
+        intent = editor.shared_target()
+        editor.set_shrine(None)
+        editor.restore_shared_target(intent)
+        with pytest.raises(ValueError, match="actual owned Shrine"):
+            editor.to_config()
+        editor.set_shrine({"city_id": 202, "city_name": "Sparta", "position": 8, "favor": 50})
+        assert editor.to_config()["godids"] == [3]
+        assert "Current favour: 50" in editor.summary.text()
+    finally:
+        editor.deleteLater()
+
+
+def test_shared_research_target_waits_for_correct_account_and_applies_once(page):
+    page.set_accounts([{"id": aid, "world": "s301-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    set_native(page, "research", [field("cities_ids"), field("qty"), field("mode")])
+    page.select_account("alpha")
+    page.set_academies({"account_id": "alpha", "academies": ACADEMIES})
+    page._form_inputs["cities_ids"].table.item(0, 0).setCheckState(Qt.Checked)
+    page.match_city_names.setChecked(True)
+    common = page._shared_policy_values()
+    page.select_account("beta")
+    page._restore_shared_policy(common)
+    page.set_academies({"account_id": "alpha", "academies": ACADEMIES})
+    with pytest.raises(ValueError, match="Load actual"):
+        page._form_config()
+    rows = [{**row, "city_id": row["city_id"] + 900} for row in ACADEMIES]
+    page.set_academies({"account_id": "beta", "academies": rows})
+    assert page._form_config()["cities_ids"] == ["1001"]
+    assert not page.confirm_box.isChecked()
+    page.set_academies({"account_id": "beta", "academies": rows})
+    with pytest.raises(ValueError, match="Choose at least"):
+        page._form_config()
+
+
+@pytest.mark.parametrize("missing", [False, True, "ambiguous"])
+def test_owned_shipment_policy_maps_every_route_or_none(app, missing):
+    editor = ShipmentRoutesEditor()
+    try:
+        editor.set_cities(CITIES)
+        editor.add_route()
+        editor.table.cellWidget(0, 0).setCurrentIndex(1)
+        editor.table.cellWidget(0, 1).setCurrentIndex(2)
+        editor.table.cellWidget(0, 2).setValue(500)
+        editor.add_route()
+        editor.table.cellWidget(1, 0).setCurrentIndex(2)
+        editor.table.cellWidget(1, 1).setCurrentIndex(3)
+        editor.table.cellWidget(1, 3).setValue(200)
+        intent = editor.shared_target()
+        rows = [{**row, "id": row["id"] + 900} for row in CITIES]
+        if missing is True:
+            rows.pop()
+        elif missing == "ambiguous":
+            rows.append({**rows[0], "id": 9999})
+        editor.set_cities(rows)
+        editor.restore_shared_target(intent)
+        if missing:
+            assert editor.table.rowCount() == 0
+            with pytest.raises(ValueError, match="Add at least one"):
+                editor.to_config()
+        else:
+            assert editor.to_config() == [
+                {"from": 1001, "to": 1002, "resources": [500, 0, 0, 0, 0]},
+                {"from": 1002, "to": 1003, "resources": [0, 200, 0, 0, 0]},
+            ]
+    finally:
+        editor.deleteLater()
+
+
+def test_external_route_intent_requires_manual_configuration(app):
+    editor = ShipmentRoutesEditor()
+    try:
+        editor.set_cities(CITIES)
+        editor.restore_shared_target(("manual", ()))
+        assert "fresh lookup" in editor.lookup_note.text()
+        with pytest.raises(ValueError, match="Add at least one"):
+            editor.to_config()
+    finally:
+        editor.deleteLater()
+
+
+@pytest.mark.parametrize("missing", [False, True, "ambiguous"])
+def test_shared_donation_policies_use_new_city_ids_and_method_bounds(app, missing):
+    editor = DonationPoliciesEditor()
+    try:
+        editor.set_cities(CITIES)
+        editor.update_method(2)
+        for i, value in enumerate((25, 40)):
+            editor.table.cellWidget(i, 1).setCurrentIndex(i + 1)
+            editor.table.cellWidget(i, 2).setValue(value)
+        intent = editor.shared_target()
+        rows = [{**row, "id": row["id"] + 900} for row in CITIES]
+        if missing is True:
+            rows.pop(1)
+        elif missing == "ambiguous":
+            rows.append({**rows[0], "id": 9999})
+        editor.set_cities(rows)
+        assert editor.table.cellWidget(0, 2).maximum() == 100
+        editor.restore_shared_target(intent)
+        if missing:
+            with pytest.raises(ValueError, match="Choose at least one"):
+                editor.to_config(2)
+        else:
+            assert editor.to_config(2) == {
+                "1001": {"donation_type": "resource", "percentage": 25},
+                "1002": {"donation_type": "tradegood", "percentage": 40},
+            }
+    finally:
+        editor.deleteLater()
+
+
+def test_shared_shipment_form_resolves_late_inventory_without_foreign_ids(page):
+    page.set_accounts([{"id": aid, "world": "s301-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    set_native(page, "sendResources", [field("routes", required=True),
+               field("useFreighters", "boolean", default=False)])
+    page.select_account("alpha")
+    editor = page._form_inputs["routes"]
+    editor.add_route()
+    editor.table.cellWidget(0, 0).setCurrentIndex(1)
+    editor.table.cellWidget(0, 1).setCurrentIndex(2)
+    editor.table.cellWidget(0, 2).setValue(500)
+    page.match_city_names.setChecked(True)
+    common = page._shared_policy_values()
+    page.select_account("beta")
+    page._restore_shared_policy(common)
+    page.set_cities("alpha", CITIES)
+    with pytest.raises(ValueError, match="Add at least one"):
+        page._form_config()
+    page.set_cities("beta", [{**row, "id": row["id"] + 900} for row in CITIES])
+    assert page._form_config()["routes"] == [{"from": 1001, "to": 1002,
+                                              "resources": [500, 0, 0, 0, 0]}]
+    assert not page.confirm_box.isChecked()

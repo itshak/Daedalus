@@ -216,6 +216,7 @@ class TasksPage(QWidget):
         self._shared_building_targets = None
         self._pending_building_mapping = None
         self._pending_city_mapping = None
+        self._pending_compound_target = None
         self._unmatched_city_fields = set()
         self._construction_ticket = None
         self._bulk_account_ids: list[str] = []
@@ -565,7 +566,7 @@ class TasksPage(QWidget):
         footer_layout.addLayout(batch_row)
         footer_layout.addWidget(self.bulk_note)
         self.match_city_names = CheckBox("Suggest matching owned city names")
-        self.match_city_names.setToolTip("Use unique exact names in each account’s own city inventory; review or override each suggestion. Missing or duplicate names require manual selection. Never copy city IDs.")
+        self.match_city_names.setToolTip("Resolve named targets in each account’s verified inventory; review or override each suggestion. Missing or duplicate names require manual selection. Never copy account-specific IDs.")
         self.match_city_names.hide()
         footer_layout.addWidget(self.match_city_names)
         configure_layout.addWidget(self.configure_footer)
@@ -1037,6 +1038,8 @@ class TasksPage(QWidget):
                 )):
                     # Account-scoped read data are never portable between cities/worlds.
                     input_widget.set_cities(self._cities_by_account.get(account_id, []))
+                    if isinstance(input_widget, (ShipmentRoutesEditor, DonationPoliciesEditor)):
+                        self._restore_pending_compound_target(input_widget)
                     self._invalidate_review()
             self._apply_city_name_suggestions()
 
@@ -1905,6 +1908,7 @@ class TasksPage(QWidget):
         editor = self._form_inputs.get("cities_ids")
         if isinstance(editor, AcademyResearchEditor):
             editor.set_academies(result["academies"], result.get("studies"))
+            self._restore_pending_compound_target(editor)
 
     def set_academies_unavailable(self, account_id: str) -> None:
         if account_id != self.selected_account_id():
@@ -1920,6 +1924,7 @@ class TasksPage(QWidget):
         editor = self._form_inputs.get("cities_ids")
         if isinstance(editor, TavernCitiesEditor):
             editor.set_taverns(result["taverns"])
+            self._restore_pending_compound_target(editor)
 
     def set_taverns_unavailable(self, account_id: str) -> None:
         if account_id != self.selected_account_id():
@@ -1935,6 +1940,7 @@ class TasksPage(QWidget):
         editor = self._form_inputs.get("wonder")
         if isinstance(editor, MiracleTempleEditor):
             editor.set_miracles(result["miracles"])
+            self._restore_pending_compound_target(editor)
 
     def set_miracles_unavailable(self, account_id: str) -> None:
         if account_id != self.selected_account_id():
@@ -1950,6 +1956,7 @@ class TasksPage(QWidget):
         editor = self._form_inputs.get("godids")
         if isinstance(editor, OlympusShrineEditor):
             editor.set_shrine(result["shrine"])
+            self._restore_pending_compound_target(editor)
 
     def set_pirate_fortresses(self, result: dict[str, object]) -> None:
         if (result.get("account_id") != self.selected_account_id()
@@ -2092,8 +2099,13 @@ class TasksPage(QWidget):
                 self._config_fields_by_task.get(self.selected_task_name() or "", [])):
             can_start = False
         task = self.selected_task_name()
-        self.match_city_names.setText("Suggest matching cities and building target levels" if task == "constructionList" else "Suggest matching owned city names")
-        self.match_city_names.setVisible(self.shared_production_editor and task in self._CITY_NAME_FIELDS and count > 1)
+        compound_targets = {"research", "tavernManager", "activateMiracle", "activateShrine", "sendResources", "donationBot"}
+        caption = ("Suggest matching cities and building target levels" if task == "constructionList"
+                   else "Suggest matching named targets" if task in compound_targets
+                   else "Suggest matching owned city names")
+        self.match_city_names.setText(caption)
+        self.match_city_names.setVisible(self.shared_production_editor and count > 1
+                                         and (task in self._CITY_NAME_FIELDS or task in compound_targets))
         self.match_city_names.setEnabled(not self._review_queue and not self._pending_launch)
         if self.shared_production_editor:
             self.choose_bulk_button.setVisible(task in BATCH_TASKS | BATCH_REVIEW_TASKS and task != "vacationMode")
@@ -2263,6 +2275,7 @@ class TasksPage(QWidget):
         self._shared_building_targets = None
         self._pending_building_mapping = None
         self._pending_city_mapping = None
+        self._pending_compound_target = None
         self._unmatched_city_fields.clear()
         self.match_city_names.setChecked(False)
         self._render_review_queue()
@@ -2290,14 +2303,17 @@ class TasksPage(QWidget):
         "dumpWorld": {"waiting_time", "shallow"},
         "loginDaily": {"favour_tasks", "collect_ambrosia"},
         "stationArmy": {"ground", "all_origins", "both"},
+        "sendResources": {"useFreighters"},
     }
     _SHARED_COMPOUND_FIELDS: ClassVar[dict[str, tuple[type, tuple[str, ...]]]] = {
+        "sendResources": (ShipmentRoutesEditor, ()),
+        "donationBot": (DonationPoliciesEditor, ()),
         "research": (AcademyResearchEditor, ("count",)),
         "tavernManager": (TavernCitiesEditor, ("mode", "percentage", "interval", "notifications", "all_cities")),
         "activateMiracle": (MiracleTempleEditor, ("iterations",)),
         "activateShrine": (OlympusShrineEditor, ("mode", "count")),
-        "buyResources": (MarketOffersEditor, ("resource", "mode")),
-        "sellResources": (MarketOffersEditor, ("resource", "mode")),
+        "buyResources": (MarketOffersEditor, ("resource", "mode", "amount")),
+        "sellResources": (MarketOffersEditor, ("resource", "mode", "amount")),
         "trainArmy": (TrainableUnitsEditor, ("mode", "cycles")),
     }
 
@@ -2351,6 +2367,8 @@ class TasksPage(QWidget):
                 if isinstance(widget, editor_type):
                     values[key] = ("compound", tuple((field, snapshot) for field in fields
                         if (snapshot := self._policy_value(getattr(widget, field))) is not None))
+                    if self.match_city_names.isChecked() and hasattr(widget, "shared_target"):
+                        values[key] = ("compound", values[key][1], widget.shared_target())
         return values
 
     def _restore_shared_policy(self, values):
@@ -2365,6 +2383,17 @@ class TasksPage(QWidget):
                 for field, value in snapshot[1]:
                     if field in compound[1]:
                         self._apply_policy_value(getattr(widget, field), value)
+                if len(snapshot) == 3 and snapshot[2] is not None:
+                    self._pending_compound_target = (self.selected_account_id(), task, snapshot[2])
+                    if isinstance(widget, (ShipmentRoutesEditor, DonationPoliciesEditor)) and widget._cities:
+                        self._restore_pending_compound_target(widget)
+
+    def _restore_pending_compound_target(self, editor):
+        pending = self._pending_compound_target
+        if pending is None or pending[:2] != (self.selected_account_id(), self.selected_task_name()):
+            return
+        self._pending_compound_target = None
+        editor.restore_shared_target(pending[2])
 
     _CITY_NAME_FIELDS: ClassVar[dict[str, tuple[str, ...]]] = {
         "fillCityWarehouse": ("destination_city",),
@@ -2924,6 +2953,7 @@ class TasksPage(QWidget):
         self._approval_revision += 1
         self.validation_note.hide()
         self._pending_city_mapping = None
+        self._pending_compound_target = None
         self._pending_building_mapping = None
         self._unmatched_city_fields.clear()
         self._city_review_plan = None
