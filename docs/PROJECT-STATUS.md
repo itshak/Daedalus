@@ -4,6 +4,8 @@ Last reviewed: **2026-11-28**. Published coordinated beta **0.1.1** at `e122bf4`
 
 ## Current engineering backlog
 
+**Active warehouse correctness change:** `verify-live-warehouse-account-status` requires independent game-session verification and rejects empty or foreign reports. Full integrated CI, live production verification, and deployment remain outstanding.
+
 **Active OpenSpec implementation change:** `complete-daedalus-automation-platform` supersedes the three previous scheduling, telemetry and native UX proposals. All 13 unfinished source tasks transfer to the successor; the original 42 checked tasks and evidence remain historical. See [reconciliation](AUTOMATION-PLATFORM-RECONCILIATION.md). Owner-only acceptance remains NOT TESTED / NOT APPROVED (issues/60 and issues/124).
 
 Coordinated v0.1.1 is published and deployed: exact main `e122bf4`, seven successful workflows, checksum-verified DMG, Vercel production READY and active backend. A subsequent native-only fix `d10cd6d` passed six applicable workflows; its matching preview DMG was checksum-verified. Read-only backend health reported ten authenticated workers. The backend and web remain at the compatible coordinated release. Real game effects, full reboot and physical Mac acceptance remain unverified.
