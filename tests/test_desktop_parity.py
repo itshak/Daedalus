@@ -310,7 +310,9 @@ def test_protected_admin_settings_scope(qt_app):
         calls = []
         page.administrative_status_requested.connect(calls.append)
         page._request_admin_status()
+        page._request_admin_status()
         assert calls == ["a"]
+        assert not page.admin_refresh.isEnabled()
         settings = {"telegram": "configured", "discord": "not_configured",
                     "proxy_enabled": True, "proxy_protocol": "socks5", "proxy_port": 9050,
                     "proxy_auth": True, "challenge_provider": "default", "registered_extensions": 1}
@@ -318,6 +320,22 @@ def test_protected_admin_settings_scope(qt_app):
         assert not page.admin_rows.text()
         page.set_admin_status({"account_id": "a", "settings": settings})
         assert "Telegram: configured" in page.admin_rows.text()
+        assert page.admin_refresh.isEnabled()
+        assert "connectivity has not been tested" in page.admin_note.text()
+        page.admin_refresh.click()
+        page.set_admin_status({"account_id": "a", "settings": dict(settings, secret="private-fixture")})
+        assert not page.admin_rows.text()
+        assert "unavailable" in page.admin_note.text()
+        assert page.admin_refresh.isEnabled()
+        page.admin_refresh.click()
+        page.admin_account.setCurrentIndex(2)
+        page.admin_account.setCurrentIndex(1)
+        page.set_admin_status({"account_id": "a", "settings": settings})
+        assert not page.admin_rows.text()
+        page.admin_refresh.click()
+        page.set_admin_unavailable("a")
+        assert page.admin_refresh.isEnabled()
+        assert not page.admin_rows.text()
         page.admin_account.setCurrentIndex(2)
         assert not page.admin_rows.text()
     finally:

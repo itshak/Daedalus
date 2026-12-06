@@ -162,3 +162,15 @@ cannot save. Six focused native Settings and world-report tests passed on
 aiserver. Tests used synthetic report data and a temporary local CSV.
 No new game reads, scan methods, or execution capabilities were introduced.
 Physical visual and remaining report workflow acceptance remain open.
+
+### T09/T10 — Protected read-only status
+
+Protected status reads now require a pending request for the selected
+account. Duplicate reads are disabled; changing selection invalidates the
+pending display, malformed settings are rejected, and failure restores
+the refresh action without showing prior values. The status text explicitly
+distinguishes saved configuration from verified connectivity and confirms
+the read-only boundary. Six focused native and administrative status tests,
+Ruff and whitespace checks passed on aiserver. Tests use synthetic values;
+no credentials, protected configuration changes or live worker operations.
+Physical acceptance remains open.

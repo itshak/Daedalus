@@ -159,6 +159,7 @@ class AppearancePage(QWidget):
         self.admin_note = CaptionLabel("Select an enabled account. No credentials will be displayed.")
         self.admin_note.setWordWrap(True)
         layout.addWidget(self.admin_note)
+        self._admin_pending = None
         self.admin_rows = BodyLabel()
         self.admin_rows.setWordWrap(True)
         layout.addWidget(self.admin_rows)
@@ -406,6 +407,7 @@ class AppearancePage(QWidget):
         self._admin_selection_changed()
 
     def _admin_selection_changed(self, *_args) -> None:
+        self._admin_pending = None
         self.admin_rows.clear()
         self.admin_note.setText("Select an enabled account and refresh. No credentials will be displayed.")
         self.admin_refresh.setEnabled(isinstance(self.admin_account.currentData(), str))
@@ -779,26 +781,35 @@ class AppearancePage(QWidget):
 
     def _request_admin_status(self) -> None:
         account = self.admin_account.currentData()
-        if isinstance(account, str):
+        if isinstance(account, str) and self._admin_pending is None:
+            self._admin_pending = account
+            self.admin_refresh.setEnabled(False)
             self.admin_rows.clear()
             self.admin_note.setText("Reading protected settings…")
             self.administrative_status_requested.emit(account)
 
     def set_admin_unavailable(self, account_id: str) -> None:
         if self.admin_account.currentData() == account_id:
+            self._admin_pending = None
+            self.admin_refresh.setEnabled(isinstance(account_id, str))
             self.admin_rows.clear()
             self.admin_note.setText("Protected settings unavailable for this account.")
 
     def set_admin_status(self, data: dict[str, object]) -> None:
         from daedalus.admin_status import validate_admin_status
 
-        if data.get("account_id") != self.admin_account.currentData():
+        account = self.admin_account.currentData()
+        if self._admin_pending is None or self._admin_pending != account:
+            return
+        if not isinstance(data, dict) or data.get("account_id") != account:
             return
         try:
             value = validate_admin_status(data.get("settings"))
         except ValueError:
             self.set_admin_unavailable(str(data.get("account_id")))
             return
+        self._admin_pending = None
+        self.admin_refresh.setEnabled(True)
         proxy = "Disabled"
         if value["proxy_enabled"]:
             proxy = (f"Enabled · {value['proxy_protocol'] or 'Unknown protocol'} · "
@@ -806,7 +817,7 @@ class AppearancePage(QWidget):
                      + ("unknown" if value["proxy_auth"] is None else
                         "configured" if value["proxy_auth"] else "not configured"))
         count = value["registered_extensions"]
-        self.admin_note.setText("Observed saved configuration; connectivity has not been tested.")
+        self.admin_note.setText("Observed saved configuration; connectivity has not been tested. Read-only diagnostics, not a command or credential editor.")
         self.admin_rows.setText(
             f"Telegram: {value['telegram'].replace('_', ' ')}\n"
             f"Discord: {value['discord'].replace('_', ' ')}\n"
