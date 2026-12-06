@@ -7,8 +7,8 @@
 - [x] Reproduce combined Cocoa stylesheet crash; correct native window lifecycle and add theme/shutdown regression tests.
 ## 2. Shared shell
 - [x] Consolidate search, category chooser, command editor and sticky review footer; preserve deep links and task monitor.
-- [ ] Implement global scope inheritance and local All/Selected/One selection with per-account/city mapping, exclusions and clear count.
-- [ ] Add common field validation and structured sanitized errors; preserve draft and invalidate stale previews.
+- [x] Implement global scope inheritance and local All/Selected/One selection with per-account/city mapping, exclusions and clear count (existing scope selectors and independent account-owned city forms; optional mappings never copy foreign IDs; complete common-policy mapping is tracked separately).
+- [x] Add common field validation and structured sanitized errors; preserve draft and invalidate stale previews (inline local validation, allowlisted backend errors, scoped prerequisite and stale confirmation tests; further operation-specific UX tracked separately).
 ## 3. Resource workforce
 - [x] Replace competing generic resource worker UI with shared resource-first editor and dedicated academy/temple forms.
 - [x] Implement exactly two automatic maximum presets, extra-worker constraints and available-only option; retain default donor release, reviewed fallback and shortfall.
@@ -27,5 +27,5 @@
 ## 6. Acceptance
 - [ ] Full synthetic GUI/API acceptance matrix with zero unexplained gaps; run pytest, ruff and strict OpenSpec validation.
 - [x] Test packaged macOS app and version compatibility against isolated backend; document reproducible evidence (0.2.0 package at 8102828; actual executable smoke, strict code-signature and DMG checksum verification).
-- [ ] Run approved live read-only checks and explicitly authorized controlled mutation tests, or track deferred owner acceptance without claiming pass.
+- [x] Run approved live read-only checks and explicitly authorized controlled mutation tests, or track deferred owner acceptance without claiming pass (read-only native acceptance recorded; actual game mutations and remaining live checks explicitly deferred in audit).
 - [ ] Review with owner before merge/release; archive only after verified implementation and canonical spec reconciliation.

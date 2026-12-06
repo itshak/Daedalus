@@ -1598,3 +1598,130 @@ def test_guided_city_list_refresh_retains_exact_selection_or_blocks(app):
         page.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         app.processEvents()
+
+
+@pytest.mark.parametrize("strategy", ["consolidate", "distribute"])
+def test_transport_policy_maps_only_owned_targets_in_active_strategy(page, strategy):
+    from PySide6.QtCore import Qt
+
+    from daedalus.engine_registry import inspect_engine
+
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == "resourceTransportManager")
+    page.set_capabilities([cap.to_dict()], True)
+    for aid, offset in (("alpha", 100), ("beta", 200)):
+        page.set_cities(aid, [{"id": offset + 1, "name": "Port"}, {"id": offset + 2, "name": "Mine"}])
+    fields = page._form_inputs
+    fields["mode"].setCurrentIndex(0 if strategy == "consolidate" else 1)
+    # Populate both modes; only the selected mode may contribute suggestions.
+    fields["origin_cities"].item(0).setCheckState(Qt.Checked)
+    fields["destination_city"].picker.setCurrentIndex(2)
+    fields["origin_city"].setCurrentIndex(1)
+    fields["destination_cities"].item(1).setCheckState(Qt.Checked)
+    names = page._capture_city_names()
+    expected = ({"origin_cities": ("Port",), "destination_city": "Mine"}
+                if strategy == "consolidate" else {"origin_city": "Port", "destination_cities": ("Mine",)})
+    assert names == expected
+    common = page._shared_policy_values()
+    page.select_account("beta")
+    page._restore_shared_policy(common)
+    page._pending_city_mapping = ("beta", "resourceTransportManager", names)
+    page._apply_city_name_suggestions()
+    fields = page._form_inputs
+    if strategy == "consolidate":
+        assert fields["destination_city"].to_config() == {"destination_city": 202}
+        assert fields["origin_cities"].item(0).checkState() == Qt.Checked
+    else:
+        assert fields["origin_city"].currentIndex() == 1
+        assert fields["destination_cities"].item(1).checkState() == Qt.Checked
+    assert not page._unmatched_city_fields
+    assert not page.confirm_box.isChecked()
+
+
+def test_readiness_failure_inside_final_confirmation_revokes_consent(page, monkeypatch):
+    page.set_capabilities([{"name": "alertAttacks", "kind": "background_task", "config_fields": [
+        {"name": "minutes", "type": "integer", "default": 20}]}], True)
+    page.set_preflight({"account_id": "alpha", "task": "alertAttacks", "ready": True})
+    page.confirm_box.setChecked(True)
+    launches = []
+    page.launch_requested.connect(lambda *args: launches.append(args))
+
+    def lost_readiness(*_):
+        page.set_preflight_unavailable()
+        return QMessageBox.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", lost_readiness)
+    page._start()
+    assert not launches
+    assert not page.confirm_box.isChecked()
+    assert not page.start_button.isEnabled()
+    page.set_preflight({"account_id": "alpha", "task": "alertAttacks", "ready": True})
+    assert page.start_button.isEnabled()
+    assert not page.confirm_box.isChecked()
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_construction_suggests_absolute_levels_on_owned_slots_or_no_partial_plan(page, missing):
+    from PySide6.QtCore import Qt
+
+    from daedalus.engine_registry import inspect_engine
+
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == "constructionList")
+    page.set_capabilities([cap.to_dict()], True)
+    page.set_cities("alpha", [{"id": 101, "name": "Port"}])
+    page._form_inputs["city_id"].setCurrentIndex(1)
+    def building(pos, kind, level):
+        return {"position": pos, "building": kind, "level": level, "name": kind,
+                "busy": False, "can_upgrade": True}
+    page.set_buildings("alpha", 101, [building(2, "townHall", 10), building(4, "academy", 5)])
+    for i, level in enumerate((12, 7)):
+        page.building_table.item(i, 0).setCheckState(Qt.Checked)
+        page.building_table.cellWidget(i, 4).setValue(level)
+    names = page._capture_city_names()
+    page._shared_building_targets = page._capture_building_targets()
+    assert page._shared_building_targets == (("townHall", 12), ("academy", 7))
+    page.select_account("beta")
+    page._pending_city_mapping = ("beta", "constructionList", names)
+    page.set_cities("beta", [{"id": 202, "name": "Port"}])
+    rows = [building(9, "townHall", 11)]
+    if not missing:
+        rows.append(building(7, "academy", 6))
+    page.set_buildings("beta", 202, rows)
+    if missing:
+        assert all(page.building_table.item(i, 0).checkState() == Qt.Unchecked for i in range(len(rows)))
+        assert "no partial plan" in page.building_note.text()
+    else:
+        assert page._selected_building_upgrades() == [{"position": 9, "target_level": 12}, {"position": 7, "target_level": 7}]
+    assert not page.confirm_box.isChecked()
+    assert not page.start_button.isEnabled()
+
+
+def test_shared_daily_rewards_map_selected_owned_cities_and_static_options(page):
+    from PySide6.QtCore import Qt
+
+    from daedalus.engine_registry import inspect_engine
+
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == "loginDaily")
+    page.set_capabilities([cap.to_dict()], True)
+    page.set_cities("alpha", [{"id": 101, "name": "Wine"}, {"id": 102, "name": "Wood"}])
+    page._form_inputs["wine_city"].setCurrentIndex(1)
+    page._form_inputs["wood_city"].setCurrentIndex(2)
+    page._form_inputs["favour_tasks"].item(0).setCheckState(Qt.Checked)
+    page._form_inputs["collect_ambrosia"].setChecked(True)
+    common = page._shared_policy_values()
+    names = page._capture_city_names()
+    page.select_account("beta")
+    page._restore_shared_policy(common)
+    page._pending_city_mapping = ("beta", "loginDaily", names)
+    page.set_cities("beta", [{"id": 202, "name": "Wood"}, {"id": 201, "name": "Wine"}])
+    config = page._form_config()
+    assert config["wine_city"] == 201 and config["wood_city"] == 202
+    assert config["favour_tasks"] == ["resource"]
+    assert config["collect_ambrosia"] is True
+    assert "luxury_city" not in config
+    assert not page.confirm_box.isChecked()
