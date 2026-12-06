@@ -57,3 +57,72 @@ def validate_fixed_tavern(value):
             raise ValueError("Invalid reviewed tavern row")
         seen.add(row["city_id"])
     return value
+
+def validate_wine_alert_inputs(value):
+    if (not isinstance(value, dict) or set(value) != {"wine_spendings", "wine_press_level", "wine_producer"}
+            or any(value[k] is not None and (type(value[k]) is not int or not 0 <= value[k] <= bound)
+                   for k, bound in (("wine_spendings", 10**9), ("wine_press_level", 100)))
+            or (value["wine_producer"] is not None and type(value["wine_producer"]) is not bool)):
+        raise ValueError("Invalid wine alert inputs")
+    return dict(value)
+
+
+def wine_alert_snapshot(rows):
+    """Render only the existing verified gross serving observations.
+
+    Optional alert inputs expose the current wine-spendings observation and
+    press level used by the alert. They are not a shipment allocation.
+    """
+    if not isinstance(rows, list) or len(rows) > 100:
+        raise ValueError("Invalid wine observation")
+    seen = set()
+    lines = ["Selected account · current wine snapshot (read only)."]
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("Invalid wine city")  # noqa: TRY004 - malformed remote observation
+        cid, name = row.get("city_id"), row.get("city_name")
+        wine, rate, has = row.get("wine"), row.get("wine_per_hour"), row.get("has_tavern")
+        if (type(cid) is not int or not 0 < cid < 10**12 or cid in seen
+                or not isinstance(name, str) or not 0 < len(name) <= 100
+                or any(ord(c) < 32 or c in "<>" for c in name)
+                or type(wine) is not int or not 0 <= wine <= 10**15
+                or type(has) is not bool
+                or (rate is not None and (type(rate) is not int or not 0 <= rate <= 10**9))):
+            raise ValueError("Invalid wine city")
+        seen.add(cid)
+        if not has:
+            status = "no tavern; skipped by low-wine alert"
+        elif rate is None:
+            status = "serving consumption unavailable"
+        elif rate == 0:
+            status = "no serving consumption"
+        else:
+            minutes = wine * 60 // rate
+            status = f"{rate:,} gross wine/hour; {minutes//60:,}h {minutes%60:02d}m at observed serving"
+        lines.append(f"{name}: {wine:,} wine; {status}.")
+        if "alert_inputs" in row:
+            inputs = validate_wine_alert_inputs(row["alert_inputs"])
+            spend, press = inputs["wine_spendings"], inputs["wine_press_level"]
+            if has and spend is not None and press is not None:
+                adjusted = spend * (100 - press)
+                if adjusted:
+                    minutes = wine * 6000 // adjusted
+                    lines.append(f"  Alert-model stock duration: {minutes//60:,}h {minutes%60:02d}m "
+                                 f"(wine spendings {spend:,}/h; press level {press}).")
+                else:
+                    lines.append("  Alert model: no adjusted consumption.")
+            elif has:
+                lines.append("  Alert-model duration unavailable.")
+            producer = inputs["wine_producer"]
+            if producer is True:
+                lines.append("  Observed wine-producing island; donor candidate only, not verified transfer availability.")
+            elif producer is None:
+                lines.append("  Island resource type unavailable.")
+    if not rows:
+        lines.append("No city observations returned.")
+    lines.append("Gross duration is not the alert trigger estimate. When available, the separate alert-model "
+                 "duration applies the observed press reduction; it is a constant-stock snapshot, "
+                 "not a prediction of future production, consumption or incoming shipments.")
+    lines.append("If enabled, the engine checks for existing wine cargo and chooses an eligible "
+                 "wine-producing donor with enough stock at execution. Donor availability is not verified here.")
+    return "\n".join(lines)

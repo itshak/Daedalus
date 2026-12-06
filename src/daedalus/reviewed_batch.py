@@ -63,21 +63,27 @@ def validated_batch_entries(entries: object) -> list[dict[str, str]]:
     return [dict(row) for row in entries]
 
 
-def dispatch_reviewed_batch(client, entries: object) -> dict[str, object]:
+def dispatch_reviewed_batch(client, entries: object, *, history=None) -> dict[str, object]:
     """Precheck every ticket before starting any job; stop on first uncertainty.
 
     Each launch remains an independently durable request. No retries are made.
     A failed precheck does not consume any tickets or dispatch anything.
     """
     rows = validated_batch_entries(entries)
-    checked = client.reviewed_batch_check(rows)
+    checked = validate_batch_check(client.reviewed_batch_check(rows), rows)
     blocked = checked["blocked"]
+    batch = history.begin(rows) if history is not None else None
+    if history is not None:
+        for blocker in blocked:
+            history.record(batch, blocker["account_id"], "blocked", reason=blocker["reason"])
     ids = [r["account_id"] for r in rows]
     submitted = []
     halted = None
     if not blocked:
         for row in rows:
             rid = str(uuid4())
+            if history is not None:
+                history.record(batch, row["account_id"], "dispatching", request_id=rid)
             try:
                 receipt = client.start_reviewed_task(row["account_id"], row["task"],
                                                      row["preview_id"], rid)
@@ -88,9 +94,13 @@ def dispatch_reviewed_batch(client, entries: object) -> dict[str, object]:
                     raise ValueError("Unconfirmed receipt")
             except Exception:  # noqa: BLE001 - any ambiguous dispatch must halt the remaining batch
                 halted = {"account_id": row["account_id"], "request_id": rid, "status": "unconfirmed"}
+                if history is not None:
+                    history.record(batch, row["account_id"], "unconfirmed", request_id=rid)
                 break
+            if history is not None:
+                history.record(batch, row["account_id"], receipt["status"], request_id=rid)
             submitted.append({"account_id": row["account_id"], "request_id": rid, "status": receipt["status"]})
-    return {"account_ids": ids, "submitted": submitted, "blocked": blocked, "halted": halted}
+    return {"account_ids": ids, "submitted": submitted, "blocked": blocked, "halted": halted, **({"batch_id": batch} if batch else {})}
 
 
 def validate_batch_check(result: object, entries: list[dict[str, str]]) -> dict[str, object]:

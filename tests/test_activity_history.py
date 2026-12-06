@@ -74,3 +74,42 @@ def test_bounded_account_scoped_activity_without_worker(tmp_path):
             validate_activity_page(first, "beta", None, 2, "all")
     finally:
         controller.close()
+
+
+def test_disabled_telemetry_stage_preserves_existing_journal_and_receipt_reads(tmp_path):
+    """Feature-off rollback must not migrate, truncate or expose a prior journal."""
+    from daedalus.task_telemetry import TaskTelemetry
+
+    config = tmp_path / "accounts.toml"
+    config.write_text('schema = 1\n[[accounts]]\nid = "alpha"\nworld = "s1-en"\n'
+                      'player = "Example"\nenabled = false\n', encoding="utf-8")
+    rows = load_accounts(config)
+    owner = AccountSessionCoordinator(rows, state_dir=tmp_path / "locks")
+    ledger_path = tmp_path / "ledger.sqlite"
+    rid = str(uuid.uuid4())
+    ledger = TaskLedger(ledger_path)
+    ledger.reserve("alpha", rid, "getStatus", "synthetic")
+    ledger.finish("alpha", rid, status="started")
+    journal = TaskTelemetry(tmp_path / "telemetry" / "tasks.sqlite")
+    journal.observe("alpha", "a" * 64, rid, "getStatus", "started")
+    original_bytes = journal.path.read_bytes()
+    controller = TaskController(rows, owner, ControlledIPCClient(), ledger_path=ledger_path)
+    token = "synthetic-only-" * 4
+    auth = {"Authorization": f"Bearer {token}"}
+    try:
+        with TestClient(create_app(accounts_path=config, api_token=token,
+                                   task_controller=controller, session_coordinator=owner)) as client:
+            assert not controller.telemetry_enabled
+            assert client.get("/api/v1/capabilities", headers=auth).json()["task_telemetry_version"] is None
+            response = client.get("/api/v1/accounts/alpha/logical-tasks", headers=auth)
+            assert response.status_code == 503
+            group = client.get("/api/v1/logical-tasks?accounts=alpha", headers=auth).json()
+            assert group["pages"] == []
+            assert group["unavailable_account_ids"] == ["alpha"]
+            page = client.get("/api/v1/accounts/alpha/activity", headers=auth).json()
+            assert page["events"][0]["request_id"] == rid
+            assert page["events"][0]["status"] == "started"
+            assert client.get("/api/v1/accounts/alpha/activity").status_code == 401
+    finally:
+        controller.close()
+    assert journal.path.read_bytes() == original_bytes

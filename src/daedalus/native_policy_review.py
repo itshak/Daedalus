@@ -10,7 +10,7 @@ from daedalus.recurring_review import (
     recurring_summary,
     validate_recurring,
 )
-from daedalus.research_choices import validate_study_choice
+from daedalus.research_choices import experiment_budget, validate_study_choice
 from daedalus.tavern_choices import fixed_tavern_review, validate_fixed_tavern
 
 POLICY_TASKS = RECURRING_TASKS | {FILL_TASK, "research", "tavernManager", "activateMiracle", "activateShrine", "UpgradeUnits"}
@@ -211,16 +211,65 @@ def policy_summary(task, draft, value):
     validate_policy_observation(task, draft, value)
     if task == "research":
         if "study" in value:
-            return "Verified study: " + value["study"]["name"]
-        return "\n".join(f"{r['city_name']}: {r['crystal']:,} crystal; cooldown: {r['cooldown']}; ready: {r['can_experiment_now']}" for r in value["academies"])
+            study = value["study"]
+            return (f"Verified study: {study['name']} ({study['research_type']}). One-time study. "
+                    "Research cost and completion time are not reported by this advisor.")
+        return experiment_budget(value["academies"], draft["qty"])
     if task == "tavernManager":
         if "fixed_servings" in value:
-            return "\n".join(f"{r['city_name']}: {r['current_level']} → {r['target_level']}; wine/hour {r['current_wine']} → {r['target_wine']}" for r in value["fixed_servings"]["rows"])
-        return "\n".join(f"{r['city_name']}: wine {r['wine']:,}; serving {r['serving_level']}; wine/hour {r['wine_per_hour']}" for r in value["taverns"])
+            fixed = value["fixed_servings"]
+            rows = fixed["rows"]
+            lines = [f"One-time adjustment to {fixed['percentage']}% of each tavern's observed maximum."]
+            lines += [f"{r['city_name']}: serving {r['current_level']} → {r['target_level']} "
+                      f"(maximum {r['max_level']}); wine/hour {r['current_wine']:,} → {r['target_wine']:,}"
+                      for r in rows]
+            lines.append(f"Total gross wine/hour: {sum(r['current_wine'] for r in rows):,} → "
+                         f"{sum(r['target_wine'] for r in rows):,}.")
+            lines.append("No recurring schedule. Wine stock and net depletion at the new serving are not reported by this preview.")
+            return "\n".join(lines)
+        rows = value["taverns"]
+        hours = draft["run_hours"]
+        lines = ["One-time equilibrium check." if hours == 0 else f"Repeat equilibrium check every {hours} hour(s)."]
+        lines.append("Scope: all eligible taverns." if draft["cities_ids"] is None else "Scope: explicitly selected taverns.")
+        lines.append("Notifications: " + ("every change", "only errors", "none")[draft["notification_mode"]-1] + ".")
+        for r in rows:
+            rate = r["wine_per_hour"]
+            minutes = r["wine"] * 60 // rate if rate else None
+            endurance = f"{minutes//60:,}h {minutes%60:02d}m" if minutes is not None else "no serving consumption"
+            lines.append(f"{r['city_name']}: wine {r['wine']:,}; serving {r['serving_level']}; "
+                         f"wine/hour {rate:,}; gross stock duration: {endurance}.")
+        lines.append("Duration assumes constant serving, no production, cargo or other consumption. "
+                     "Equilibrium calculates the actual target during execution; not a depletion forecast.")
+        return "\n".join(lines)
     if task == "activateMiracle":
         r = value["miracle"]
-        return f"{r['wonder_name']} · {r['temple_city']} · level {r['level']}; available in {r['available_in_seconds']} seconds"
+        state = ("Ready now" if r["available"] else
+                 f"Cooldown: {r['available_in_seconds']:,} seconds" if r["available_in_seconds"] else
+                 "Not currently available; cooldown duration unknown")
+        return (f"{r['wonder_name']} · {r['temple_city']} · level {r['level']}; {state}.\n"
+                f"Requested activations: {draft['iterations']}. The engine rechecks availability before activation. "
+                "Faith cost and exact completion time are not reported by this preview.")
     if task == "activateShrine":
         r = value["shrine"]
-        return f"{r['city_name']}: {r['favor']:,} observed favour; {value['favor_per_cycle']} per cycle"
-    return "\n".join(f"{r['name']} ({r['upgrade_type']}): level {r['current_level']} → {r['target']}" for r in value["upgrades"])
+        cost, favor = value["favor_per_cycle"], r["favor"]
+        mode, times = draft["mode"], draft["times"]
+        lines = [f"{r['city_name']}: {favor:,} observed favour; {cost:,} per cycle.",
+                 f"Selected gods: {len(draft['godids'])}. Current stock supports {favor//cost:,} complete cycles.",
+                 "Enough favour for the first cycle." if favor >= cost else
+                 f"First-cycle shortfall: {cost-favor:,} favour; the engine waits for sufficient favour."]
+        if mode in (1, 3):
+            total = times * cost
+            lines.append(f"Requested fixed phase: {times} cycle(s), {total:,} favour; "
+                         f"current-stock shortfall: {max(0,total-favor):,}.")
+        if mode in (2, 3):
+            lines.append("Indefinite repeat follows the engine's recurring policy; no fixed total spend.")
+        lines.append("Current-stock illustration only; future favour, god cooldowns and exact activation times are not verified.")
+        return "\n".join(lines)
+    rows = value["upgrades"]
+    return "\n".join(
+        [f"{r['name']} ({r['upgrade_type']}): level {r['current_level']} → {r['target']} "
+         f"(maximum {r['max_level']}); {r['target']-r['current_level']} level(s)"
+         for r in rows] +
+        [f"Total requested level increases: {sum(r['target']-r['current_level'] for r in rows)}.",
+         ("Upgrade costs, queue duration and future affordability are not reported by this preview. "
+         "The engine rechecks actual upgrades during execution.")])

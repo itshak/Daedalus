@@ -191,3 +191,24 @@ def test_beta_bundle_metadata_matches_python_project(packager, tmp_path):
     assert data["CFBundleShortVersionString"]==version.split("b",1)[0]
     assert data["DaedalusSourceRevision"]=="a"*40
     assert data["CFBundleIdentifier"]==packager.BUNDLE_IDENTIFIER
+
+
+def test_frozen_demo_inventory_is_exact_public_ast_metadata(packager, tmp_path, monkeypatch):
+    import json
+    import sys
+
+    from daedalus.demo import demo_engine_inventory
+    from daedalus.engine_registry import inspect_engine
+
+    expected = json.loads(json.dumps([row.to_dict() for row in inspect_engine()]))
+    root = tmp_path / "daedalus"
+    root.mkdir()
+    snapshot = root / "demo_engine_inventory.json"
+    packager.write_demo_inventory(snapshot)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    assert demo_engine_inventory() == expected
+    assert "--synthetic-smoke" in packager.launcher_source()
+    snapshot.write_text('[{"name":"not_valid"}]')
+    with pytest.raises(RuntimeError, match="snapshot unavailable"):
+        demo_engine_inventory()

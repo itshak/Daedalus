@@ -13,11 +13,13 @@ import uuid
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QFormLayout,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -25,6 +27,9 @@ from PySide6.QtWidgets import (
 )
 from qfluentwidgets import CheckBox, ComboBox, PushButton, SpinBox
 
+# Connect parameter-bearing Qt signals to the zero-argument changed signal
+# directly. Connecting to changed.emit forwards incompatible arguments on
+# PySide 6.12 and can leave an existing review valid after editing.
 _RESOURCES = ("Wood", "Wine", "Marble", "Crystal", "Sulfur")
 _MAX_AMOUNT = 1_000_000_000
 
@@ -76,7 +81,7 @@ class IslandMonitorEditor(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         self.all_owned = CheckBox("Monitor all owned islands")
         self.all_owned.setChecked(True)
-        self.all_owned.stateChanged.connect(self.changed.emit)
+        self.all_owned.stateChanged.connect(self.changed)
         layout.addWidget(self.all_owned)
         self.list = QListWidget()
         self.list.setAccessibleName("Select verified islands to monitor")
@@ -101,6 +106,7 @@ class IslandMonitorEditor(QWidget):
         self.note = QLabel("Select specific islands or explicitly monitor all owned islands.")
         self.note.setWordWrap(True)
         layout.addWidget(self.note)
+        self._cities = []
         self._owned = set()
         self._external = set()
         self._pending = None
@@ -126,6 +132,10 @@ class IslandMonitorEditor(QWidget):
     def set_cities(self, cities):
         import re
 
+        all_owned = self.all_owned.isChecked()
+        selected = {self.item(i).data(Qt.UserRole) for i in range(self.count())
+                    if self.item(i).checkState() == Qt.Checked}
+        self._cities = list(cities)
         self._pending = None
         self.lookup.setEnabled(True)
         self._owned.clear()
@@ -139,7 +149,55 @@ class IslandMonitorEditor(QWidget):
                     continue
                 self._owned.add(coords)
                 self._add(coords, f"{coords} · {city['name']}")
-        self.all_owned.setChecked(True)
+        with QSignalBlocker(self.list):
+            if not all_owned and selected <= self._owned:
+                for i in range(self.count()):
+                    item = self.item(i)
+                    item.setCheckState(Qt.Checked if item.data(Qt.UserRole) in selected else Qt.Unchecked)
+        self.all_owned.setChecked(all_owned)
+        if not all_owned and not selected <= self._owned:
+            self.note.setText("Selected islands changed or require a fresh external lookup. Choose every island again; scope was not expanded.")
+        else:
+            self.note.setText("Select specific islands or explicitly monitor all owned islands.")
+        self.changed.emit()
+
+    def shared_target(self):
+        selected = self.to_config()
+        if self.all_owned.isChecked():
+            return "all-owned", ()
+        groups = []
+        for coords in selected:
+            names = tuple(_owned_city_name(self._cities, c["id"]) for c in self._cities
+                          if c.get("coords") == coords)
+            if coords not in self._owned or not names or None in names:
+                return "manual", ()
+            groups.append(names)
+        return "selected", tuple(groups)
+
+    def restore_shared_target(self, intent):
+        mode, groups = intent
+        self.all_owned.setChecked(mode == "all-owned")
+        mapped = []
+        if mode == "selected":
+            for names in groups:
+                ids = [_unique_owned_city(self._cities, name) for name in names]
+                if not ids or None in ids:
+                    break
+                coords = {c.get("coords") for c in self._cities if c["id"] in ids}
+                if len(coords) != 1 or next(iter(coords)) not in self._owned:
+                    break
+                mapped.append(next(iter(coords)))
+        complete = (mode == "selected" and bool(groups) and len(mapped) == len(groups)
+                    and len(set(mapped)) == len(mapped))
+        with QSignalBlocker(self.list):
+            for i in range(self.count()):
+                item = self.item(i)
+                item.setCheckState(Qt.Checked if complete and item.data(Qt.UserRole) in mapped
+                                   else Qt.Unchecked)
+        if mode != "all-owned" and not complete:
+            self.note.setText("Shared islands missing, ambiguous or external. Choose all target islands again or use fresh external lookups; no partial scope selected.")
+        elif complete:
+            self.note.setText("Suggested islands use this account's actual owned cities. Review the scope.")
         self.changed.emit()
 
     def _clear_external(self):
@@ -224,7 +282,7 @@ class ResourceLimitsEditor(QWidget):
         for name in _RESOURCES:
             field = _amount(minimum=-1, value=-1, label=f"{name} to retain in every source city")
             field.setSpecialValueText("Keep all — do not send")
-            field.valueChanged.connect(self.changed.emit)
+            field.valueChanged.connect(self.changed)
             layout.addRow(name, field)
             self.values.append(field)
 
@@ -233,6 +291,17 @@ class ResourceLimitsEditor(QWidget):
         if all(value == -1 for value in result):
             raise ValueError("Choose an amount to retain for at least one resource")
         return result
+
+
+def _unique_owned_city(cities, name):
+    matches = [city["id"] for city in cities if city["name"] == name]
+    return matches[0] if len(matches) == 1 and sum(
+        city["id"] == matches[0] for city in cities) == 1 else None
+
+
+def _owned_city_name(cities, city_id):
+    names = [city["name"] for city in cities if city["id"] == city_id]
+    return names[0] if len(names) == 1 and _unique_owned_city(cities, names[0]) == city_id else None
 
 
 class ShipmentRoutesEditor(QWidget):
@@ -250,6 +319,14 @@ class ShipmentRoutesEditor(QWidget):
         self._external: list[dict[str, object]] = []
         self._lookup_nonce: str | None = None
         self._lookup_coords: tuple[int, int] | None = None
+        self.external_toggle = PushButton("Find external city…")
+        self.external_toggle.setAccessibleName("Expand optional external city lookup")
+        self.external_toggle.clicked.connect(self._toggle_external_lookup)
+        layout.addWidget(self.external_toggle)
+        self.external_panel = QWidget(self)
+        external_layout = QVBoxLayout(self.external_panel)
+        external_layout.setContentsMargins(0, 0, 0, 0)
+        external_layout.setSpacing(4)
         search = QHBoxLayout()
         self.x = _amount(minimum=1, value=1, label="Island X coordinate")
         self.y = _amount(minimum=1, value=1, label="Island Y coordinate")
@@ -264,13 +341,22 @@ class ShipmentRoutesEditor(QWidget):
         self.clear_external_button = PushButton("Clear external cities")
         self.clear_external_button.clicked.connect(self._invalidate_external)
         search.addWidget(self.clear_external_button)
-        layout.addLayout(search)
+        external_layout.addLayout(search)
         self.lookup_note = QLabel("Optional: find another player's city by island coordinates.")
         self.lookup_note.setWordWrap(True)
-        layout.addWidget(self.lookup_note)
+        external_layout.addWidget(self.lookup_note)
+        layout.addWidget(self.external_panel)
+        self.external_panel.hide()
         self._rows: list[tuple[ComboBox, ComboBox, list[SpinBox]]] = []
-        self.table = _table(("From city", "To city", *_RESOURCES))
-        self.table.setMinimumHeight(148)
+        self.table = _table(("From city", "To city", "Resource amounts"))
+        header = self.table.horizontalHeader()
+        header.setStretchLastSection(True)
+        header.setSectionResizeMode(0, QHeaderView.Interactive)
+        header.setSectionResizeMode(1, QHeaderView.Interactive)
+        header.setSectionResizeMode(2, QHeaderView.Stretch)
+        header.resizeSection(0, 150)
+        header.resizeSection(1, 150)
+        self.table.setMinimumHeight(164)
         self.table.setAccessibleName("Resource routes and five resource amounts")
         layout.addWidget(self.table)
         row = QHBoxLayout()
@@ -286,6 +372,11 @@ class ShipmentRoutesEditor(QWidget):
         note.setWordWrap(True)
         layout.addWidget(note)
         self._controls()
+
+    def _toggle_external_lookup(self) -> None:
+        show = self.external_panel.isHidden()
+        self.external_panel.setVisible(show)
+        self.external_toggle.setText("Hide external city lookup" if show else "Find external city…")
 
     def _controls(self) -> None:
         self.add_button.setEnabled(bool(self._cities) and (len(self._cities) >= 2 or bool(self._external)) and len(self._rows) < 20)
@@ -305,23 +396,89 @@ class ShipmentRoutesEditor(QWidget):
     def add_route(self) -> None:
         if not self._cities or (len(self._cities) < 2 and not self._external) or len(self._rows) >= 20:
             return
+        self._append_route()
+
+    def _append_route(self) -> None:
+        # An unresolved shared draft may need a row even if there are not
+        # yet two eligible cities. It cannot serialize until both are chosen.
         row = len(self._rows)
         self.table.insertRow(row)
         source = _city_picker(self._cities, f"Route {row + 1} source city")
         destination = _city_picker(self._destination_choices(), f"Route {row + 1} destination city")
-        source.currentIndexChanged.connect(self.changed.emit)
-        destination.currentIndexChanged.connect(self.changed.emit)
+        for picker in (source, destination):
+            picker.setMaximumHeight(36)
+            picker.setToolTip(picker.currentText())
+            picker.currentIndexChanged.connect(lambda _index, p=picker: p.setToolTip(p.currentText()))
+            picker.currentIndexChanged.connect(self.changed)
         self.table.setCellWidget(row, 0, source)
         self.table.setCellWidget(row, 1, destination)
+        # A compact 3+2 amount grid avoids the previous seven-column
+        # horizontal scroll on the supported 900 px desktop window.
+        panel = QWidget(self.table)
+        grid = QGridLayout(panel)
+        grid.setContentsMargins(6, 3, 6, 3)
+        grid.setHorizontalSpacing(6)
+        grid.setVerticalSpacing(2)
         values = []
-        for col, resource in enumerate(_RESOURCES, start=2):
+        for index, resource in enumerate(_RESOURCES):
+            label_row, column = (index // 3) * 2, index % 3
+            label = QLabel(resource)
             amount = _amount(label=f"Route {row + 1} {resource} to send")
-            amount.valueChanged.connect(self.changed.emit)
-            self.table.setCellWidget(row, col, amount)
+            amount.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            amount.valueChanged.connect(self.changed)
+            grid.addWidget(label, label_row, column)
+            grid.addWidget(amount, label_row + 1, column)
+            grid.setColumnStretch(column, 1)
             values.append(amount)
+        self.table.setCellWidget(row, 2, panel)
+        self.table.setRowHeight(row, max(116, panel.sizeHint().height() + 6))
         self._rows.append((source, destination, values))
         self._controls()
         self.changed.emit()
+
+    def resource_field(self, row: int, resource: int) -> SpinBox:
+        """Return the actual editable amount control in a route's compact grid."""
+        return self._rows[row][2][resource]
+
+    def shared_owned_policy(self) -> tuple[tuple[str | None, str | None, tuple[int, ...]], ...]:
+        """Carry only requested amounts and unambiguous owned-city names."""
+        def name_for(city_id):
+            names = [city["name"] for city in self._cities if city["id"] == city_id]
+            if len(names) != 1 or sum(city["name"] == names[0] for city in self._cities) != 1:
+                return None
+            return names[0]
+
+        # External targets deliberately become unresolved, not a portable
+        # name, recipient ID, coordinate or verified lookup result.
+        return tuple((name_for(source.currentData()), name_for(destination.currentData()),
+                      tuple(field.value() for field in values))
+                     for source, destination, values in self._rows)
+
+    def apply_shared_owned_policy(self, policy) -> bool:
+        """Suggest a complete own-city route set; never silently omit a route."""
+        def resolve(name):
+            ids = [city["id"] for city in self._cities if city["name"] == name]
+            if len(ids) != 1 or sum(city["id"] == ids[0] for city in self._cities) != 1:
+                return None
+            return ids[0]
+
+        mapped = [(resolve(source), resolve(destination), amounts)
+                  for source, destination, amounts in policy]
+        complete = bool(mapped) and all(source is not None and destination is not None
+                                        and source != destination for source, destination, _ in mapped)
+        self.table.setRowCount(0)
+        self._rows.clear()
+        for source, destination, amounts in mapped:
+            self._append_route()
+            source_picker, destination_picker, values = self._rows[-1]
+            if complete:
+                source_picker.setCurrentIndex(source_picker.findData(source))
+                destination_picker.setCurrentIndex(destination_picker.findData(destination))
+            for field, amount in zip(values, amounts, strict=True):
+                field.setValue(amount)
+        self._controls()
+        self.changed.emit()
+        return complete
 
     def remove_selected(self) -> None:
         row = self.table.currentRow()
@@ -379,6 +536,7 @@ class ShipmentRoutesEditor(QWidget):
                     coords = str(city.get("coords") or "")
                     picker.addItem(f"{title} ({coords})" if coords else title, userData=city["id"])
                 picker.setCurrentIndex(next((i+1 for i,c in enumerate(choices) if c["id"] == current), 0))
+                picker.setToolTip(picker.currentText())
         self._controls()
         self.changed.emit()
 
@@ -453,7 +611,7 @@ class ExternalDestinationEditor(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.picker = _city_picker([], "Receiving city")
-        self.picker.currentIndexChanged.connect(self.changed.emit)
+        self.picker.currentIndexChanged.connect(self.changed)
         layout.addWidget(self.picker)
         search = QHBoxLayout()
         self.x = _amount(minimum=1, value=1, label="Island X coordinate")
@@ -551,11 +709,14 @@ class DonationPoliciesEditor(QWidget):
         note.setWordWrap(True)
         layout.addWidget(note)
         self._rows: list[tuple[int, ComboBox, SpinBox]] = []
+        self._cities = []
+        self._method = 1
 
     def set_cities(self, cities: list[dict[str, object]]) -> None:
         self.table.setRowCount(0)
         self._rows.clear()
-        for index, city in enumerate(cities[:100]):
+        self._cities = list(cities[:100])
+        for index, city in enumerate(self._cities):
             self.table.insertRow(index)
             city_label = QLabel(str(city["name"]))
             city_label.setAccessibleName(f"Donation city {city['name']}")
@@ -570,22 +731,47 @@ class DonationPoliciesEditor(QWidget):
             amount.setEnabled(False)
             kind.currentIndexChanged.connect(lambda _index, amount=amount, kind=kind:
                                              self._donation_choice_changed(kind, amount))
-            amount.valueChanged.connect(self.changed.emit)
+            amount.valueChanged.connect(self.changed)
             self.table.setCellWidget(index, 1, kind)
             self.table.setCellWidget(index, 2, amount)
             self._rows.append((city["id"], kind, amount))
-        self.changed.emit()
+        self.update_method(self._method)
 
     def _donation_choice_changed(self, kind: ComboBox, amount: SpinBox) -> None:
         amount.setEnabled(kind.currentIndex() != 0)
         self.changed.emit()
 
     def update_method(self, method: int) -> None:
+        self._method = method
         default = {1: 80, 2: 50, 3: 10000}.get(method, 80)
         upper = 100 if method in (1, 2) else _MAX_AMOUNT
         for _city_id, _kind, amount in self._rows:
             amount.setRange(0, upper)
             amount.setValue(default)
+        self.changed.emit()
+
+    def shared_target(self):
+        names = {city["id"]: city["name"] for city in self._cities}
+        return tuple((names[city_id], kind.currentData(), amount.value())
+                     for city_id, kind, amount in self._rows if kind.currentData() is not None)
+
+    def restore_shared_target(self, intent):
+        matches = [(_unique_owned_city(self._cities, name), project, amount)
+                   for name, project, amount in intent]
+        for _, kind, _ in self._rows:
+            kind.setCurrentIndex(0)
+        if any(city_id is None for city_id, _, _ in matches) or len({row[0] for row in matches}) != len(matches):
+            self.table.setToolTip("Shared donation cities missing or ambiguous; select all intended policies manually.")
+            self.changed.emit()
+            return
+        self.table.setToolTip("")
+        by_id = {city_id: (project, amount) for city_id, project, amount in matches}
+        for city_id, kind, amount_field in self._rows:
+            if city_id not in by_id:
+                continue
+            project, amount = by_id[city_id]
+            kind.setCurrentIndex(next(i for i in range(kind.count()) if kind.itemData(i) == project))
+            amount_field.setValue(amount)
         self.changed.emit()
 
     def to_config(self, method: int) -> dict[str, dict[str, object]]:
@@ -617,7 +803,7 @@ class ResourceAmountsEditor(QWidget):
         for name in _RESOURCES:
             value = _amount(minimum=-1, value=-1, label=f"{name} shipping policy amount")
             value.setSpecialValueText("Ignore resource")
-            value.valueChanged.connect(self.changed.emit)
+            value.valueChanged.connect(self.changed)
             layout.addRow(name, value)
             self.values.append(value)
 
@@ -643,8 +829,11 @@ class MapAreaEditor(QWidget):
         super().__init__(parent)
         from qfluentwidgets import CheckBox
 
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        layout = QHBoxLayout()
+        root.addLayout(layout)
+        self._requires_area_review = False
         self.enabled = CheckBox("Limit scan to area")
         self.enabled.stateChanged.connect(self._toggle)
         layout.addWidget(self.enabled)
@@ -654,20 +843,45 @@ class MapAreaEditor(QWidget):
         for label, field, maximum in (("X", self.x, 100), ("Y", self.y, 100),
                                       ("Radius", self.radius, 200)):
             field.setMaximum(maximum)
-            field.valueChanged.connect(self.changed.emit)
+            field.valueChanged.connect(self._area_changed)
             layout.addWidget(QLabel(label))
             layout.addWidget(field)
+        self.confirm_area = CheckBox("Confirm the area in this account’s world")
+        self.confirm_area.stateChanged.connect(self.changed)
+        root.addWidget(self.confirm_area)
         self._toggle()
 
     def _toggle(self, *_args: object) -> None:
         active = self.enabled.isChecked()
         for widget in (self.x, self.y, self.radius):
             widget.setEnabled(active)
+        with QSignalBlocker(self.confirm_area):
+            self.confirm_area.setChecked(False)
+        self.confirm_area.setVisible(active and self._requires_area_review)
         self.changed.emit()
+
+    def _area_changed(self, *_args):
+        with QSignalBlocker(self.confirm_area):
+            self.confirm_area.setChecked(False)
+        self.changed.emit()
+
+    def shared_target(self):
+        return self.enabled.isChecked(), self.radius.value()
+
+    def restore_shared_target(self, intent):
+        bounded, radius = intent
+        self._requires_area_review = bounded
+        self.enabled.setChecked(bounded)
+        self.x.setValue(0)
+        self.y.setValue(0)
+        self.radius.setValue(radius)
+        self._toggle()
 
     def to_config(self) -> tuple[list[int], int] | None:
         if not self.enabled.isChecked():
             return None
+        if self._requires_area_review and not self.confirm_area.isChecked():
+            raise ValueError("Confirm the map area for this account’s world before preview")
         return [self.x.value(), self.y.value()], self.radius.value()
 
 
@@ -691,7 +905,7 @@ class WorkshopUpgradesEditor(QWidget):
         self.table = _table(("Upgrade", "Unit", "Type", "Current level", "Target level"))
         self.table.setMinimumHeight(210)
         self.table.setAccessibleName("Verified unit upgrade targets")
-        self.table.itemChanged.connect(self.changed.emit)
+        self.table.itemChanged.connect(self.changed)
         layout.addWidget(self.table)
         self.description = QLabel("Choose an account city to read its actual workshop upgrades.")
         self.description.setWordWrap(True)
@@ -699,9 +913,12 @@ class WorkshopUpgradesEditor(QWidget):
         self._scope_city_id: int | None = None
         self._loaded_city_id: int | None = None
         self._units: list[dict[str, object]] = []
+        self._pending_shared_upgrade = None
         self.set_cities([])
 
     def set_cities(self, cities: list[dict[str, object]]) -> None:
+        self._cities = list(cities)
+        self._pending_shared_upgrade = None
         self._scope_city_id = None
         self._loaded_city_id = None
         self._units = []
@@ -726,6 +943,8 @@ class WorkshopUpgradesEditor(QWidget):
         self._loaded_city_id = None
         city_id = self.city_picker.currentData()
         self._scope_city_id = city_id if type(city_id) is int else None
+        if self._pending_shared_upgrade and self._pending_shared_upgrade[0] != self._scope_city_id:
+            self._pending_shared_upgrade = None
         self.description.setText(
             "Reading actual workshop unit levels…" if self._scope_city_id else
             "Choose an actual city to see its workshop."
@@ -766,17 +985,19 @@ class WorkshopUpgradesEditor(QWidget):
                 )
                 target.setMaximum(maximum)
                 target.setEnabled(current < maximum)
-                target.valueChanged.connect(self.changed.emit)
+                target.valueChanged.connect(self.changed)
                 self.table.setCellWidget(row, 4, target)
         self.description.setText(
             f"{len(choices)} actual upgrade options loaded. Workshop level {workshop_level}. "
             "Select units and target levels. IkaBot checks workshop eligibility again at launch."
         )
+        self._apply_shared_upgrades()
         self.changed.emit()
 
     def set_unavailable(self, city_id: int) -> None:
         if city_id != self._scope_city_id:
             return
+        self._pending_shared_upgrade = None
         self._loaded_city_id = None
         self._units = []
         self.table.setRowCount(0)
@@ -785,6 +1006,53 @@ class WorkshopUpgradesEditor(QWidget):
             "Reconnect the account or choose another city."
         )
         self.changed.emit()
+
+    def shared_target(self):
+        city = _owned_city_name(self._cities, self._scope_city_id)
+        jobs = self.to_config()[0]["upgrades"]
+        targets = []
+        for job in jobs:
+            matching = [row for row in self._units if row["unit_id"] == job["unitId"]
+                        and row["upgrade_type"] == job["upgradeType"]]
+            if len(matching) != 1:
+                return None, ()
+            row = matching[0]
+            key = (row["name"], row["upgrade_type"])
+            if sum((u["name"], u["upgrade_type"]) == key for u in self._units) != 1:
+                return None, ()
+            targets.append((*key, job["target"]))
+        return city, tuple(targets)
+
+    def restore_shared_target(self, intent):
+        city, targets = intent
+        city_id = _unique_owned_city(self._cities, city)
+        if city_id is None or not targets:
+            self.city_picker.setCurrentIndex(0)
+            self.description.setText("Shared workshop city or upgrade names missing or ambiguous. Choose current targets manually.")
+            return
+        self._pending_shared_upgrade = (city_id, targets)
+        self.city_picker.setCurrentIndex(self.city_picker.findData(city_id))
+        self._apply_shared_upgrades()
+
+    def _apply_shared_upgrades(self):
+        pending = self._pending_shared_upgrade
+        if not pending or self._loaded_city_id != pending[0]:
+            return
+        self._pending_shared_upgrade = None
+        chosen = []
+        for name, kind, target in pending[1]:
+            matches = [(i, row) for i, row in enumerate(self._units)
+                       if row["name"] == name and row["upgrade_type"] == kind]
+            if len(matches) != 1 or not matches[0][1]["current_level"] < target <= matches[0][1]["max_level"]:
+                break
+            chosen.append((matches[0][0], target))
+        if len(chosen) != len(pending[1]):
+            self.description.setText("Shared upgrade target missing, ambiguous or outside the current level range. Choose upgrades manually; no partial plan was selected.")
+            return
+        for i, target in chosen:
+            self.table.cellWidget(i, 4).setValue(target)
+            self.table.item(i, 0).setCheckState(Qt.Checked)
+        self.description.setText("Suggested upgrade targets use current workshop options. Review each level and calculate the costs.")
 
     def to_config(self) -> list[dict[str, object]]:
         city_id = self._scope_city_id
@@ -837,7 +1105,7 @@ class TrainableUnitsEditor(QWidget):
         self.additional = QListWidget()
         self.additional.setMaximumHeight(100)
         self.additional.setAccessibleName("Additional recruitment cities")
-        self.additional.itemChanged.connect(self.changed.emit)
+        self.additional.itemChanged.connect(self.changed)
         layout.addWidget(self.additional)
         options = QHBoxLayout()
         all_button = PushButton("Select all cities")
@@ -846,7 +1114,7 @@ class TrainableUnitsEditor(QWidget):
         options.addWidget(QLabel("Total cycles"))
         self.cycles = _amount(minimum=1, value=1, label="Training repetitions including first cycle")
         self.cycles.setMaximum(10)
-        self.cycles.valueChanged.connect(self.changed.emit)
+        self.cycles.valueChanged.connect(self.changed)
         options.addWidget(self.cycles)
         layout.addLayout(options)
         self._rounds = []
@@ -876,10 +1144,12 @@ class TrainableUnitsEditor(QWidget):
         self._selected: tuple[int, bool] | None = None
         self._loaded: tuple[int, bool] | None = None
         self._snapshot: dict[str, object] | None = None
+        self._pending_shared_training = None
         self.set_cities([])
 
     def set_cities(self, cities: list[dict[str, object]]) -> None:
         self._cities = list(cities)
+        self._pending_shared_training = None
         self._reset_rounds()
         self._selected = None
         self._loaded = None
@@ -980,6 +1250,8 @@ class TrainableUnitsEditor(QWidget):
         city_id = self.city_picker.currentData()
         train_troops = self.mode.currentIndex() == 0
         self._selected = (city_id, train_troops) if type(city_id) is int else None
+        if self._pending_shared_training and self._pending_shared_training[0] != self._selected:
+            self._pending_shared_training = None
         self.description.setText(
             "Reading live recruiting options from the game…" if self._selected else
             "Choose a city with barracks or a shipyard."
@@ -1014,18 +1286,20 @@ class TrainableUnitsEditor(QWidget):
             self.table.setItem(row, 1, price_cell)
             quantity = _amount(label=f"Train {unit['local_name']} quantity")
             quantity.setMaximum(100000)
-            quantity.valueChanged.connect(self.changed.emit)
+            quantity.valueChanged.connect(self.changed)
             self.table.setCellWidget(row, 2, quantity)
         self.description.setText(
             f"{len(units)} actual unit types. "
             f"Free citizens: {snapshot['free_citizens']:,}. "
             "Costs are from this game's unit catalog and revalidated at launch."
         )
+        self._apply_shared_training()
         self.changed.emit()
 
     def set_unavailable(self, city_id: int, train_troops: bool) -> None:
         if self._selected != (city_id, train_troops):
             return
+        self._pending_shared_training = None
         self._reset_rounds()
         self._loaded = None
         self._snapshot = None
@@ -1035,6 +1309,64 @@ class TrainableUnitsEditor(QWidget):
             "Check the game session, barracks or shipyard."
         )
         self.changed.emit()
+
+    def shared_target(self):
+        draft = self.reviewed_draft()
+        names = tuple(_owned_city_name(self._cities, cid) for cid in draft["city_ids"])
+        rounds = []
+        for group in draft["rounds"]:
+            quantities = []
+            for row in group:
+                matches = [u["local_name"] for u in self._snapshot["units"]
+                           if u["unit_type_id"] == row["unit_type_id"]]
+                if len(matches) != 1 or sum(u["local_name"] == matches[0] for u in self._snapshot["units"]) != 1:
+                    return (), ()
+                quantities.append((matches[0], row["cantidad"]))
+            rounds.append(tuple(quantities))
+        return names, tuple(rounds)
+
+    def restore_shared_target(self, intent):
+        names, rounds = intent
+        ids = [_unique_owned_city(self._cities, name) for name in names]
+        if not ids or not rounds or None in ids or len(set(ids)) != len(ids):
+            self.city_picker.setCurrentIndex(0)
+            self.description.setText("Shared recruiting cities or unit names missing or ambiguous. No partial city selection applied.")
+            return
+        scope = (ids[0], self.mode.currentIndex() == 0)
+        self._pending_shared_training = (scope, rounds)
+        self.city_picker.setCurrentIndex(self.city_picker.findData(ids[0]))
+        for i in range(self.additional.count()):
+            item = self.additional.item(i)
+            item.setCheckState(Qt.Checked if item.data(Qt.UserRole) in ids[1:] else Qt.Unchecked)
+        self._apply_shared_training()
+
+    def _apply_shared_training(self):
+        pending = self._pending_shared_training
+        if not pending or self._loaded != pending[0] or self._snapshot is None:
+            return
+        self._pending_shared_training = None
+        resolved = []
+        units = self._snapshot["units"]
+        for group in pending[1]:
+            amounts = {}
+            for name, quantity in group:
+                matches = [u["unit_type_id"] for u in units if u["local_name"] == name]
+                if len(matches) != 1 or matches[0] in amounts or not 1 <= quantity <= 100000:
+                    self.description.setText("Shared unit name missing or ambiguous. Choose actual units; no partial plan was selected.")
+                    return
+                amounts[matches[0]] = quantity
+            resolved.append(amounts)
+        self._rounds = resolved
+        self._round_index = 0
+        with QSignalBlocker(self.round_picker):
+            self.round_picker.clear()
+            for i in range(len(resolved)):
+                self.round_picker.addItem(f"Round {i+1}")
+            self.round_picker.setCurrentIndex(0)
+        self.add_round.setEnabled(len(resolved) < 10)
+        self.remove_round.setEnabled(len(resolved) > 1)
+        self._load_round()
+        self.description.setText("Suggested training rounds use this account's actual units. Review all selected cities and costs before approval.")
 
     def reviewed_draft(self):
         from daedalus.training_contract import training_draft
@@ -1117,16 +1449,17 @@ class MarketOffersEditor(QWidget):
         self.table = _table(("Choose", "Market city", "Player", "Available", "Gold per unit"))
         self.table.setMinimumHeight(210)
         self.table.setAccessibleName("Source-verified live market quotes")
-        self.table.itemChanged.connect(self.changed.emit)
+        self.table.itemChanged.connect(self.changed)
         layout.addWidget(self.table)
         bottom = QHBoxLayout()
         bottom.addWidget(QLabel("Quantity"))
         self.amount = _amount(minimum=1, value=1, label="Total resource quantity to trade")
-        self.amount.valueChanged.connect(self.changed.emit)
+        self.amount.valueChanged.connect(self.changed)
         bottom.addWidget(self.amount)
-        bottom.addWidget(QLabel("Offer price"))
+        self.price_label = QLabel("Offer price (gold per unit)")
+        bottom.addWidget(self.price_label)
         self.price = _amount(minimum=1, value=1, label="Gold per resource for new listing")
-        self.price.valueChanged.connect(self.changed.emit)
+        self.price.valueChanged.connect(self.changed)
         self.price.setEnabled(False)
         bottom.addWidget(self.price)
         bottom.addStretch(1)
@@ -1138,6 +1471,7 @@ class MarketOffersEditor(QWidget):
         self._loaded: tuple[int, int, str] | None = None
         self._snapshot: dict[str, object] | None = None
         self._offers: list[object] = []
+        self._shared_listing_price = None
         self.city_picker.currentIndexChanged.connect(self._refresh_selection)
         self.resource.currentIndexChanged.connect(self._refresh_selection)
         self.mode.currentIndexChanged.connect(self._refresh_selection)
@@ -1163,6 +1497,9 @@ class MarketOffersEditor(QWidget):
             "Choose an actual account city with a trading post to load offers."
         )
         self.price.setEnabled(False)
+        self.price.hide()
+        self.price_label.hide()
+        self.table.show()
         self.changed.emit()
 
     def _refresh_selection(self, *_args: object) -> None:
@@ -1178,7 +1515,13 @@ class MarketOffersEditor(QWidget):
             (city_id, resource_type, side)
             if type(city_id) is int and 0 <= resource_type <= 4 else None
         )
+        if self._shared_listing_price is not None and (
+                side != "create_offer" or resource_type != self._shared_listing_price[0]):
+            self._shared_listing_price = None
         self.price.setEnabled(False)
+        self.price.hide()
+        self.price_label.hide()
+        self.table.setVisible(side != "create_offer")
         self.description.setText(
             "Loading actual IkaBot marketplace offers or price bounds…"
             if self._selected else "Choose a real city with a trading post."
@@ -1186,6 +1529,43 @@ class MarketOffersEditor(QWidget):
         self.changed.emit()
         if self._selected is not None:
             self.market_requested.emit(*self._selected)
+
+    def shared_listing_price(self):
+        # An operator-entered listing price is policy, never a buyer/seller
+        # quote. Capture it only from a currently verified listing draft.
+        if (self._buying or self._snapshot is None or self._loaded != self._selected
+                or self._loaded is None or self._loaded[2] != "create_offer"):
+            return None
+        price = self.price.value()
+        if self._snapshot["price_min"] <= price <= self._snapshot["price_max"]:
+            return self._loaded[1], price
+        return None
+
+    def restore_listing_price(self, intent):
+        self._shared_listing_price = intent
+        if (intent is not None and self._snapshot is not None and self._loaded == self._selected
+                and self._loaded is not None and self._loaded[2] == "create_offer"
+                and self._loaded[1] == intent[0]):
+            self._apply_listing_price()
+
+    def _apply_listing_price(self):
+        intent, self._shared_listing_price = self._shared_listing_price, None
+        if intent is None or self._loaded is None or self._loaded[1] != intent[0]:
+            return
+        lower, upper = self._snapshot["price_min"], self._snapshot["price_max"]
+        if intent[1] is not None and lower <= intent[1] <= upper:
+            self.price.setValue(intent[1])
+            self.description.setText(self.description.text() + " Shared listing price suggested; verify before preview.")
+        else:
+            # Do not silently clamp a common price to a materially different
+            # value. The extra sentinel is deliberately invalid in to_config.
+            self.price.setRange(lower - 1, upper)
+            self.price.setSpecialValueText("Choose price")
+            self.price.setValue(lower - 1)
+            reason = (f" Shared price {intent[1]:,} is outside this account's bounds."
+                      if intent[1] is not None else " Previous price selection remains unresolved.")
+            self.description.setText(self.description.text() + reason + " Choose a new price explicitly.")
+        self.changed.emit()
 
     def set_quotes(self, snapshot: dict[str, object]) -> None:
         scope = (
@@ -1196,12 +1576,15 @@ class MarketOffersEditor(QWidget):
         offers = snapshot.get("offers")
         if not isinstance(offers, list):
             return
+        if scope[2] == "create_offer" and self._loaded == scope and self._snapshot is not None and self._shared_listing_price is None:
+            self._shared_listing_price = (scope[1], self.price.value() if self._snapshot["price_min"] <= self.price.value() <= self._snapshot["price_max"] else None)
         self._loaded = self._selected
         self._snapshot = snapshot
         self._offers = list(offers)
         listing = scope[2] == "create_offer"
         self.table.setVisible(not listing)
         self.price.setVisible(listing)
+        self.price_label.setVisible(listing)
         with QSignalBlocker(self.table):
             self.table.setRowCount(len(self._offers))
             for row, offer in enumerate(self._offers):
@@ -1222,6 +1605,7 @@ class MarketOffersEditor(QWidget):
                     self.table.setItem(row, column, item)
         if listing:
             lower, upper = snapshot["price_min"], snapshot["price_max"]
+            self.price.setSpecialValueText("")
             self.price.setRange(lower, upper)
             self.price.setValue(lower)
             self.price.setEnabled(True)
@@ -1231,6 +1615,7 @@ class MarketOffersEditor(QWidget):
                 f"Already offered: {snapshot['currently_on_sale']:,}; "
                 f"market capacity: {snapshot['sell_market_capacity']:,}."
             )
+            self._apply_listing_price()
         else:
             self.description.setText(
                 f"{len(self._offers)} actual offers. Select sellers/buyers and a quantity. "
@@ -1241,11 +1626,16 @@ class MarketOffersEditor(QWidget):
     def set_unavailable(self, city_id: int, resource_type: int, side: str) -> None:
         if self._selected != (city_id, resource_type, side):
             return
+        if side == "create_offer" and self._snapshot is not None and self._loaded == self._selected:
+            price = self.price.value()
+            self._shared_listing_price = (resource_type, price if self._snapshot["price_min"] <= price <= self._snapshot["price_max"] else None)
         self._snapshot = None
         self._loaded = None
         self._offers.clear()
         self.table.setRowCount(0)
         self.price.setEnabled(False)
+        self.price.hide()
+        self.price_label.hide()
         self.description.setText(
             "Authenticated market data is unavailable for this city/resource. "
             "No transaction has been prepared."
@@ -1296,6 +1686,24 @@ class MarketOffersEditor(QWidget):
         }
 
 
+def _selected_city_names(table, rows):
+    return tuple(str(row["city_name"]) for i, row in enumerate(rows or [])
+                 if table.item(i, 0).checkState() == Qt.Checked)
+
+
+def _restore_named_cities(table, rows, names, eligible=lambda row: True):
+    """Resolve all names uniquely in fresh inventory or select nothing."""
+    matches = [[i for i, row in enumerate(rows) if row["city_name"] == name]
+               for name in names]
+    valid = (len(set(names)) == len(names)
+             and all(len(indices) == 1 and eligible(rows[indices[0]]) for indices in matches))
+    indices = {group[0] for group in matches} if valid else set()
+    with QSignalBlocker(table):
+        for i in range(table.rowCount()):
+            table.item(i, 0).setCheckState(Qt.Checked if i in indices else Qt.Unchecked)
+    return valid
+
+
 class AcademyResearchEditor(QWidget):
     """Owned academies, current crystal/cooldown and experiment mode controls."""
 
@@ -1308,22 +1716,23 @@ class AcademyResearchEditor(QWidget):
         self.study_picker = ComboBox()
         self.study_picker.setAccessibleName("Available research advisor study")
         self.study_picker.addItem("Academy experiments")
-        self.study_picker.currentIndexChanged.connect(self.changed.emit)
+        self.study_picker.currentIndexChanged.connect(self._study_changed)
         layout.addWidget(self.study_picker)
         self.table = _table((
-            "Use", "Academy city", "Crystal on hand", "Cooldown", "Ready now",
+            "Use", "Academy city", "Crystal on hand", "Cooldown", "Ready now", "Current-stock experiments",
         ))
         self.table.setMinimumHeight(195)
         self.table.setAccessibleName("Actual academy research eligibility table")
-        self.table.itemChanged.connect(self.changed.emit)
+        self.table.itemChanged.connect(self.changed)
         layout.addWidget(self.table)
         row = QHBoxLayout()
-        row.addWidget(QLabel("Experiments"))
+        self.count_label = QLabel("Experiments")
+        row.addWidget(self.count_label)
         self.count = _amount(label="Number of crystal experiments in one city")
         self.count.setRange(0, 10000)
         self.count.setValue(0)
         self.count.setSpecialValueText("Automatic (all selected cities)")
-        self.count.valueChanged.connect(self.changed.emit)
+        self.count.valueChanged.connect(self.changed)
         row.addWidget(self.count)
         row.addStretch(1)
         layout.addLayout(row)
@@ -1332,7 +1741,65 @@ class AcademyResearchEditor(QWidget):
         )
         self.description.setWordWrap(True)
         layout.addWidget(self.description)
+        self.budget = QLabel()
+        self.budget.setAccessibleName("Research crystal budget")
+        self.budget.setWordWrap(True)
+        layout.addWidget(self.budget)
         self._academies: list[dict[str, object]] | None = None
+        self.changed.connect(self._update_budget)
+        self._study_changed()
+
+    def _update_budget(self):
+        from daedalus.research_choices import experiment_budget
+
+        if self._academies is None:
+            self.budget.clear()
+            return
+        choice = self.study_picker.currentData()
+        if isinstance(choice, dict):
+            self.budget.setText("One-time study. Research cost is not reported by the advisor.")
+            return
+        selected = [row for i, row in enumerate(self._academies)
+                    if self.table.item(i, 0) is not None and self.table.item(i, 0).checkState() == Qt.Checked]
+        if not selected:
+            self.budget.setText("Select academies to estimate the crystal budget.")
+            return
+        qty = self.count.value() or None
+        if qty is not None and len(selected) != 1:
+            self.budget.setText("Fixed experiment counts require exactly one academy.")
+            return
+        self.budget.setText(experiment_budget(selected, qty))
+
+    def _study_changed(self, *_args):
+        experiments = self.study_picker.currentIndex() == 0
+        self.table.setEnabled(experiments)
+        self.count.setEnabled(experiments)
+        self.count_label.setEnabled(experiments)
+        self.changed.emit()
+
+    def shared_target(self):
+        choice = self.study_picker.currentData()
+        if isinstance(choice, dict):
+            return ("study", choice["research_type"], choice["name"])
+        return ("cities", _selected_city_names(self.table, self._academies))
+
+    def restore_shared_target(self, target):
+        if self._academies is None:
+            return
+        if target[0] == "study":
+            # Never fall through to a previously checked experiment draft.
+            _restore_named_cities(self.table, self._academies, [])
+            matches = [i for i in range(1, self.study_picker.count())
+                       if (row := self.study_picker.itemData(i))["research_type"] == target[1]
+                       and row["name"] == target[2]]
+            self.study_picker.setCurrentIndex(matches[0] if len(matches) == 1 else 0)
+            if len(matches) != 1:
+                self.description.setText("Shared study unavailable; choose a current study or academies manually.")
+        else:
+            self.study_picker.setCurrentIndex(0)
+            if not _restore_named_cities(self.table, self._academies, target[1]):
+                self.description.setText("Shared academy cities missing or ambiguous; select the complete target manually.")
+        self._study_changed()
 
     def set_academies(self, academies: list[dict[str, object]], studies=None) -> None:
         from daedalus.research_choices import validate_studies
@@ -1357,6 +1824,7 @@ class AcademyResearchEditor(QWidget):
                     (2, f'{academy["crystal"]:,}'),
                     (3, "Cooling down" if academy["cooldown"] else "None"),
                     (4, "Yes" if academy["can_experiment_now"] else "Not yet"),
+                    (5, f'{academy["crystal"] // 300000:,}'),
                 ):
                     cell = QTableWidgetItem(str(value))
                     cell.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
@@ -1366,7 +1834,7 @@ class AcademyResearchEditor(QWidget):
             "least 300,000 crystal and has an approximately four-hour cooldown. "
             "Manual experiments use exactly one city; automatic can use several."
         )
-        self.changed.emit()
+        self._study_changed()
 
     def set_unavailable(self) -> None:
         self._academies = None
@@ -1425,18 +1893,18 @@ class TavernCitiesEditor(QWidget):
         self.percentage.setValue(100)
         self.percentage.setSuffix("%")
         layout.addWidget(self.percentage)
-        self.percentage.valueChanged.connect(self.changed.emit)
+        self.percentage.valueChanged.connect(self.changed)
         self.all_cities = CheckBox("Manage all cities with taverns")
         self.all_cities.setChecked(True)
         self.all_cities.stateChanged.connect(self._scope_changed)
         layout.addWidget(self.all_cities)
         self.table = _table((
-            "Manage", "City", "Current wine", "Wine / hour",
-            "Population", "Satisfaction",
+            "Manage", "City", "Current wine", "Serving / wine per hour",
+            "Population", "Satisfaction", "Stock at current serving",
         ))
         self.table.setMinimumHeight(200)
         self.table.setAccessibleName("Account cities with real tavern and wine state")
-        self.table.itemChanged.connect(self.changed.emit)
+        self.table.itemChanged.connect(self.changed)
         layout.addWidget(self.table)
         policy = QHBoxLayout()
         policy.addWidget(QLabel("Repeat"))
@@ -1444,17 +1912,21 @@ class TavernCitiesEditor(QWidget):
         self.interval.setRange(0, 24)
         self.interval.setValue(2)
         self.interval.setSpecialValueText("Once now")
-        self.interval.valueChanged.connect(self.changed.emit)
+        self.interval.valueChanged.connect(self._mode_changed)
         policy.addWidget(self.interval)
         policy.addWidget(QLabel("Notifications"))
         self.notifications = ComboBox()
         self.notifications.addItems(["Every change", "Only errors", "None"])
         self.notifications.setCurrentIndex(1)
         self.notifications.setAccessibleName("Tavern manager notifications")
-        self.notifications.currentIndexChanged.connect(self.changed.emit)
+        self.notifications.currentIndexChanged.connect(self.changed)
         policy.addWidget(self.notifications)
         policy.addStretch(1)
         layout.addLayout(policy)
+        self.schedule_note = QLabel()
+        self.schedule_note.setWordWrap(True)
+        self.schedule_note.setAccessibleName("Tavern schedule summary")
+        layout.addWidget(self.schedule_note)
         self.description = QLabel(
             "Loading wine, population and tavern servings from the account."
         )
@@ -1469,10 +1941,24 @@ class TavernCitiesEditor(QWidget):
         self.percentage.setVisible(fixed)
         self.interval.setEnabled(not fixed)
         self.notifications.setEnabled(not fixed)
+        if fixed:
+            summary = "One-time serving adjustment; target and wine consumption are verified during review."
+        elif self.interval.value() == 0:
+            summary = "One-time equilibrium check; no recurring schedule."
+        else:
+            summary = f"Recurring equilibrium check every {self.interval.value()} hour(s); future conditions may change."
+        self.schedule_note.setText(summary)
         self.changed.emit()
 
     def _scope_changed(self, *_args: object) -> None:
-        self.table.setEnabled(not self.all_cities.isChecked())
+        # Keep the read-only observations readable even when all eligible cities
+        # are selected. Disable only the individual selection checkboxes.
+        with QSignalBlocker(self.table):
+            for i, row in enumerate(self._taverns or []):
+                item = self.table.item(i, 0)
+                item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable
+                              if row["has_tavern"] and not self.all_cities.isChecked()
+                              else Qt.ItemIsEnabled)
         self.changed.emit()
 
     def set_taverns(self, rows: list[dict[str, object]]) -> None:
@@ -1493,14 +1979,24 @@ class TavernCitiesEditor(QWidget):
                     if city["population"] is not None and city["capacity"] is not None
                     else "Unavailable"
                 )
+                rate = city["wine_per_hour"]
+                if not city["has_tavern"] or rate is None:
+                    endurance = "Unavailable"
+                elif rate == 0:
+                    endurance = "No serving consumption"
+                else:
+                    minutes = city["wine"] * 60 // rate
+                    endurance = f"{minutes // 60:,}h {minutes % 60:02d}m"
                 for col, value in (
                     (1, city["city_name"]),
                     (2, f'{city["wine"]:,}'),
-                    (3, city["wine_per_hour"] if city["wine_per_hour"] is not None
+                    (3, f"Level {city['serving_level']} · {city['wine_per_hour']:,}/h"
+                     if city["serving_level"] is not None and city["wine_per_hour"] is not None
                      else "Unavailable"),
                     (4, population),
                     (5, city["satisfaction"] if city["satisfaction"] is not None
                      else "Unavailable"),
+                    (6, endurance),
                 ):
                     item = QTableWidgetItem(str(value))
                     item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
@@ -1508,9 +2004,22 @@ class TavernCitiesEditor(QWidget):
         self.description.setText(
             f"{len(rows)} owned cities inspected. "
             "Tavern equilibrium changes wine servings according to current population "
-            "and satisfaction; check before approving recurring game changes."
+            "and satisfaction. Stock duration assumes constant serving and no "
+            "production, shipments or other consumption; it is not a depletion forecast. "
+            "Check before approving recurring game changes."
         )
         self._scope_changed()
+
+    def shared_target(self):
+        return None if self.all_cities.isChecked() else _selected_city_names(self.table, self._taverns)
+
+    def restore_shared_target(self, names):
+        if self._taverns is None or names is None:
+            return
+        self.all_cities.setChecked(False)
+        if not _restore_named_cities(self.table, self._taverns, names, lambda row: row["has_tavern"]):
+            self.description.setText("Shared tavern cities missing, ambiguous or ineligible; select targets manually.")
+        self.changed.emit()
 
     def set_unavailable(self) -> None:
         self._taverns = None
@@ -1563,14 +2072,14 @@ class MiracleTempleEditor(QWidget):
         ))
         self.table.setMinimumHeight(195)
         self.table.setAccessibleName("Real account-owned miracles and cooldowns")
-        self.table.itemSelectionChanged.connect(self.changed.emit)
+        self.table.itemSelectionChanged.connect(self.changed)
         layout.addWidget(self.table)
         row = QHBoxLayout()
         row.addWidget(QLabel("Activations to schedule"))
         self.iterations = _amount(minimum=1, value=1,
                                   label="Total wonder activations")
         self.iterations.setMaximum(100)
-        self.iterations.valueChanged.connect(self.changed.emit)
+        self.iterations.valueChanged.connect(self.changed)
         row.addWidget(self.iterations)
         row.addStretch(1)
         layout.addLayout(row)
@@ -1599,12 +2108,31 @@ class MiracleTempleEditor(QWidget):
                     cell = QTableWidgetItem(str(value))
                     cell.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
                     self.table.setItem(row, column, cell)
+            self.table.setCurrentCell(-1, -1)
             self.table.clearSelection()
         self.description.setText(
             f"{len(wonders)} real miracle types from your own temples. "
             "Select one row. IkaBot will check wonder eligibility again at launch "
             "and wait for cooldown before each later activation."
         )
+        self.changed.emit()
+
+    def shared_target(self):
+        row = self.table.currentRow()
+        if self._wonders is not None and self.table.selectedItems() and 0 <= row < len(self._wonders):
+            return self._wonders[row]["wonder_name"]
+        return None
+
+    def restore_shared_target(self, name):
+        if self._wonders is None or name is None:
+            return
+        matches = [i for i, row in enumerate(self._wonders) if row["wonder_name"] == name]
+        if len(matches) == 1:
+            self.table.setCurrentCell(matches[0], 0)
+        else:
+            self.table.setCurrentCell(-1, -1)
+            self.table.clearSelection()
+            self.description.setText("Shared wonder missing or ambiguous; choose an owned wonder manually.")
         self.changed.emit()
 
     def set_unavailable(self) -> None:
@@ -1619,7 +2147,7 @@ class MiracleTempleEditor(QWidget):
         if self._wonders is None:
             raise ValueError("Load actual owned miracles before selecting")
         row = self.table.currentRow()
-        if row < 0 or row >= len(self._wonders):
+        if not self.table.selectedItems() or row < 0 or row >= len(self._wonders):
             raise ValueError("Select one real wonder temple from the table")
         return {
             "wonder": self._wonders[row]["wonder"],
@@ -1674,7 +2202,7 @@ class OlympusShrineEditor(QWidget):
         schedule.addWidget(self.mode, 2)
         self.count = _amount(minimum=1, value=1, label="Number of initial activations")
         self.count.setMaximum(10)
-        self.count.valueChanged.connect(self.changed.emit)
+        self.count.valueChanged.connect(self._selection_changed)
         schedule.addWidget(self.count, 1)
         layout.addLayout(schedule)
         self.summary = QLabel("No gods selected.")
@@ -1682,6 +2210,7 @@ class OlympusShrineEditor(QWidget):
         layout.addWidget(self.summary)
         self._shrine: dict[str, object] | None = None
         self._loaded = False
+        self._selection_changed()
 
     def _selection_changed(self, *_args: object) -> None:
         chosen = [
@@ -1698,7 +2227,19 @@ class OlympusShrineEditor(QWidget):
                if cost else "Choose gods to activate.")
         )
         self.count.setEnabled(self.mode.currentIndex() != 1)
+        self.count.setVisible(self.mode.currentIndex() != 1)
         self.changed.emit()
+
+    def shared_target(self):
+        return tuple(self.table.item(i, 0).data(Qt.UserRole) for i in range(self.table.rowCount())
+                     if self.table.item(i, 0).checkState() == Qt.Checked)
+
+    def restore_shared_target(self, gods):
+        with QSignalBlocker(self.table):
+            for i in range(self.table.rowCount()):
+                item = self.table.item(i, 0)
+                item.setCheckState(Qt.Checked if item.data(Qt.UserRole) in gods else Qt.Unchecked)
+        self._selection_changed()
 
     def set_shrine(self, shrine: dict[str, object] | None) -> None:
         self._loaded = True
@@ -1815,6 +2356,10 @@ class PiracyMissionsEditor(QWidget):
         )
         self.note.setWordWrap(True)
         layout.addWidget(self.note)
+        self.schedule_note = QLabel()
+        self.schedule_note.setWordWrap(True)
+        self.schedule_note.setAccessibleName("Mission schedule summary")
+        layout.addWidget(self.schedule_note)
         self._fortresses: list[dict[str, object]] | None = None
         self.city.currentIndexChanged.connect(self._city_changed)
         self.schedule.stateChanged.connect(self._mode_changed)
@@ -1822,9 +2367,9 @@ class PiracyMissionsEditor(QWidget):
         self.convert_all.stateChanged.connect(self._mode_changed)
         for field in (self.count, self.waiting, self.day_start, self.day_end,
                       self.night_start, self.night_end, self.convert_amount):
-            field.valueChanged.connect(self.changed.emit)
+            field.valueChanged.connect(self._mode_changed)
         for mission in (self.main_mission, self.day_mission, self.night_mission):
-            mission.currentIndexChanged.connect(self.changed.emit)
+            mission.currentIndexChanged.connect(self.changed)
         self._mode_changed()
 
     def _mode_changed(self, *_args: object) -> None:
@@ -1836,6 +2381,14 @@ class PiracyMissionsEditor(QWidget):
         converting = self.convert.isChecked()
         self.convert_all.setEnabled(converting)
         self.convert_amount.setEnabled(converting and not self.convert_all.isChecked())
+        if scheduled:
+            self.schedule_note.setText(
+                f"Game hours: day {self.day_start.value():02d}:00–{self.day_end.value():02d}:00; "
+                f"night {self.night_start.value():02d}:00–{self.night_end.value():02d}:00. "
+                "These are game schedule settings, not local time or a completion estimate."
+            )
+        else:
+            self.schedule_note.setText("Use one selected mission for the requested mission count.")
         self.changed.emit()
 
     def _city_changed(self, *_args: object) -> None:
@@ -1877,6 +2430,45 @@ class PiracyMissionsEditor(QWidget):
                 )
             self.city.setCurrentIndex(0)
         self._city_changed()
+
+    def shared_target(self):
+        """Semantic fortress name and active mission choices; never a city ID."""
+        index = self.city.currentIndex()
+        if self._fortresses is None or not 1 <= index <= len(self._fortresses):
+            return None
+        name = self._fortresses[index - 1]["city_name"]
+        if sum(row["city_name"] == name for row in self._fortresses) != 1:
+            return None
+        scheduled = self.schedule.isChecked()
+        pickers = (self.day_mission, self.night_mission) if scheduled else (self.main_mission,)
+        missions = tuple(picker.currentData() for picker in pickers)
+        if any(type(mission) is not int for mission in missions):
+            return None
+        return name, scheduled, missions
+
+    def restore_shared_target(self, intent):
+        # Always clear the previous city and all mission picks before applying
+        # an independently resolved suggestion. Do not choose a lower level
+        # or fall back to a different fortress if any mission is unavailable.
+        self.city.setCurrentIndex(0)
+        self._city_changed()
+        if self._fortresses is None or intent is None:
+            return
+        name, scheduled, missions = intent
+        matches = [(i, row) for i, row in enumerate(self._fortresses, 1) if row["city_name"] == name]
+        if len(matches) == 1 and scheduled == self.schedule.isChecked():
+            index, row = matches[0]
+            supported = [mission["number"] for mission in row["missions"]]
+            if len(missions) == (2 if scheduled else 1) and all(supported.count(m) == 1 for m in missions):
+                self.city.setCurrentIndex(index)
+                pickers = (self.day_mission, self.night_mission) if scheduled else (self.main_mission,)
+                for picker, mission in zip(pickers, missions, strict=True):
+                    picker.setCurrentIndex(picker.findData(mission))
+                self.note.setText("Shared fortress and mission choices match this account. Review or override before preview.")
+                self.changed.emit()
+                return
+        self.note.setText("Shared fortress or mission missing, ambiguous or ineligible. Select the account's actual fortress and every mission manually.")
+        self.changed.emit()
 
     def set_unavailable(self) -> None:
         self._fortresses = None
@@ -2006,8 +2598,8 @@ class BarbarianWavesEditor(QWidget):
         loot.setEnabled(n > 0)
         for i, field in enumerate((round_field, ships, loot)):
             self.table.setCellWidget(i, col, field)
-        round_field.valueChanged.connect(self.changed.emit)
-        ships.valueChanged.connect(self.changed.emit)
+        round_field.valueChanged.connect(self.changed)
+        ships.valueChanged.connect(self.changed)
         def loot_changed(_state):
             if loot.isChecked():
                 ships.setValue(0)
@@ -2018,7 +2610,7 @@ class BarbarianWavesEditor(QWidget):
         for i, unit in enumerate(self.units, 3):
             amount = _amount(label=f"Wave {n+1}: {unit['name']}")
             amount.setMaximum(unit["available"])
-            amount.valueChanged.connect(self.changed.emit)
+            amount.valueChanged.connect(self.changed)
             self.table.setCellWidget(i, col, amount)
             fields.append(amount)
         self.waves.append((round_field, ships, loot, fields))

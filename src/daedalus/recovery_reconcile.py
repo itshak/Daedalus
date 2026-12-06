@@ -63,7 +63,10 @@ def canonical_fixed_transfer(config: dict[str, Any]) -> dict[str, Any] | None:
 def canonical_warehouse_fill(config: dict[str, Any]) -> dict[str, Any] | None:
     """Freeze the reviewed one-time source caps; never include new sources."""
     if not isinstance(config, dict) or set(config) - {
-            "destination_city", "resource", "useFreighters", "reviewed_sources", "transfer_id"}:
+            "destination_city", "resource", "useFreighters", "reviewed_sources", "transfer_id", "source_reserve", "target_stock"}:
+        return None
+    if any(type(config[k]) is not int or not 0 <= config[k] <= 10**12
+           for k in ("source_reserve", "target_stock") if k in config):
         return None
     dest, resource = config.get("destination_city"), config.get("resource")
     sources = config.get("reviewed_sources")
@@ -274,7 +277,7 @@ def warehouse_fill_plan(store: Any, ipc: Any, account: Account, config: dict[str
     if config["destination_city"] not in own_ids or any(
             row["city_id"] not in own_ids for row in config["reviewed_sources"]):
         return ResumePlan("review", "warehouse_city_changed")
-    draft = {k: config[k] for k in ("destination_city", "resource", "useFreighters")}
+    draft = {k: config[k] for k in ("destination_city", "resource", "useFreighters", "source_reserve", "target_stock") if k in config}
     try:
         fresh = validate_fill(draft, ipc.fill_preview(account, draft))
     except FillPreviewUnavailable as exc:
@@ -288,7 +291,7 @@ def warehouse_fill_plan(store: Any, ipc: Any, account: Account, config: dict[str
     stock = {r["city_id"]: r["stock"] for r in fresh["sources"]}
     if not all(r["city_id"] in stock for r in config["reviewed_sources"]):
         return ResumePlan("review", "warehouse_source_unavailable")
-    if not any(min(sum(remaining), stock[row["city_id"]]) > 0
+    if not any(min(sum(remaining), max(0, stock[row["city_id"]] - config.get("source_reserve", 0))) > 0
                for row, remaining in zip(config["reviewed_sources"], progress["remaining"])):
         return ResumePlan("deferred", "warehouse_source_stock_missing")
     return ResumePlan("ready", "warehouse_remaining", config)

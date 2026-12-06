@@ -209,6 +209,53 @@ def validate_recurring(task, d, o):
     return o
 
 
+def transport_snapshot(task, d, o):
+    """Illustrate one pass of the reviewed policy against observed stock/space.
+
+    Presentation only: no dispatch config, reservation, fleet allocation or
+    future stock prediction. Consume the shared snapshot budget in draft order
+    so competing routes cannot each claim the entire source/destination.
+    """
+    if task not in {"consolidateResources", "resourceTransportManager"}:
+        raise ValueError("Not a transport policy")
+    validate_recurring(task, d, o)
+    sources, destinations = route_scope(task, d)
+    stock = {row["id"]: list(row["stock"]) for row in o["cities"]}
+    space = {row["id"]: list(row["space"]) for row in o["cities"]}
+    names = {row["id"]: row["name"] for row in o["cities"]}
+    if o["external"] is not None:
+        ext = o["external"]
+        names[ext["id"]] = ext["name"] + " — " + ext["owner"]
+    policy = d["limits"] if task == "consolidateResources" else d["resource_config"]
+    keep = task == "consolidateResources" or d.get("send_mode") == "keep"
+    routes = []
+    for origin in sources:
+        for dest in destinations:
+            cargo = []
+            for i, limit in enumerate(policy):
+                if limit is None or limit == -1:
+                    amount = 0
+                elif keep:
+                    amount = max(0, stock[origin][i] - limit)
+                else:
+                    amount = min(stock[origin][i], limit)
+                if dest in space:
+                    amount = min(amount, space[dest][i])
+                    space[dest][i] -= amount
+                stock[origin][i] -= amount
+                cargo.append(amount)
+            routes.append({"origin": names[origin], "destination": names[dest],
+                           "cargo": cargo, "storage_known": dest in space})
+    balances = []
+    for row in o["cities"]:
+        cid = row["id"]
+        after = [n + before - remaining for n, before, remaining in
+                 zip(stock[cid], row["space"], space[cid])]
+        balances.append({"name": row["name"], "before": row["stock"], "after": after})
+    return {"routes": routes, "balances": balances,
+            "free_capacity": sum(r["free"] * r["capacity"] for r in o["fleets"].values())}
+
+
 def recurring_summary(task, d, o):
     validate_recurring(task, d, o)
     resources = ("wood", "wine", "marble", "crystal", "sulfur")
@@ -218,8 +265,28 @@ def recurring_summary(task, d, o):
         if task == "donationBot":
             method = ("storage percentage to keep", "production percentage to donate", "fixed donation amount")[d["donate_method"]-1]
             lines.append(f"Every {d['waiting_time']} minutes; {method}")
-            lines += [f"{by_id[int(cid)]}: {row['donation_type']} = {row['percentage']:,}"
-                      for cid, row in d["cities_dict"].items()]
+            method_id = d["donate_method"]
+            total_fixed = 0
+            for cid, row in d["cities_dict"].items():
+                amount, project = row["percentage"], row["donation_type"]
+                city = by_id[int(cid)]
+                target = {"resource": "forest", "tradegood": "luxury resource", "both": "both projects"}[project]
+                if (method_id == 1 and amount == 100) or (method_id != 1 and amount == 0):
+                    lines.append(f"{city}: {target}; donation disabled by this rule.")
+                elif method_id == 3:
+                    total_fixed += amount
+                    split = f" (forest {(amount+1)//2:,}; luxury {amount//2:,})" if project == "both" else ""
+                    lines.append(f"{city}: {target}; requested {amount:,} wood per pass{split}.")
+                else:
+                    lines.append(f"{city}: {target}; {amount}% {method}.")
+            if method_id == 3:
+                lines.append(f"Total fixed requested wood per pass: {total_fixed:,}. Actual spend may differ.")
+            else:
+                lines.append("No fixed donation amount; computed from current conditions at execution.")
+            lines.append("Both-project rules split the requested wood between projects; odd units go to the forest.")
+            lines.append("City stock excludes any unreported inventory wood. Production rate, storage capacity, "
+                         "island project remaining need and upgrade state are not verified by this preview. "
+                         "Recurring until stopped; no guaranteed next donation or completion time.")
         else:
             source, dest = route_scope(task, d)
             target_names = [by_id[c] if c in by_id else o["external"]["name"] + " — " + o["external"]["owner"] for c in dest]
@@ -238,12 +305,35 @@ def recurring_summary(task, d, o):
             lines.append(f"{name}: {row['free']}/{row['total']} free, {row['capacity']:,} cargo per ship")
         if o.get("external"):
             lines.append("External destination: " + o["external"]["name"] + " — " + o["external"]["owner"] + "; storage unknown")
+        if task != "donationBot":
+            snapshot = transport_snapshot(task, d, o)
+            def fmt(values):
+                return " / ".join(f"{n:,}" for n in values)
+            lines.append("Illustrative single pass (current stock, reserves and shared storage; draft order):")
+            for route in snapshot["routes"]:
+                lines.append(f"{route['origin']} → {route['destination']}: {fmt(route['cargo'])}"
+                             + ("" if route["storage_known"] else " (before unknown external storage limits)"))
+            lines.append("Projected owned stock if the illustrated cargo arrives:")
+            for row in snapshot["balances"]:
+                lines.append(f"{row['name']}: {fmt(row['before'])} → {fmt(row['after'])}")
+            lines.append(f"Observed free fleet capacity: {snapshot['free_capacity']:,} cargo units"
+                         + ("; fleet busy, waiting may be required." if not snapshot["free_capacity"] else "."))
+            lines.append("Illustration only, not fixed cargo or an ETA. Excludes incoming cargo, production, "
+                         "consumption and changes before execution; the engine rechecks actual inventory.")
         return "\n".join(lines)
     if task == "searchForIslandSpaces":
-        return f"Every {d['time']} minutes; fights: {d['fights']}; " + ("explicit selection" if d["islandList"] else "all owned islands") + "\nVerified islands: " + ", ".join(o["islands"])
+        fights = "include fighting alerts" if d["fights"] == "y" else "free-space alerts only"
+        scope = "explicit selection" if d["islandList"] else "all owned islands"
+        return (f"Repeat every {d['time']} minutes; {fights}; {scope}.\n"
+                f"Verified islands ({len(o['islands'])}): " + ", ".join(o["islands"]) +
+                "\nMonitoring continues until stopped. No resources are reserved and future vacancies are not predicted.")
     if task == "dumpWorld":
         area = f"Region {d['coords']} radius {d['radius']}" if d["coords"] is not None else "Whole world"
-        return f"{area}; delay {d['waiting_time']} seconds; shallow: {d['shallow']}; occupied only: {d['non_empty_islands']}. Private aggregate report."
+        return (f"{area}; delay {d['waiting_time']} seconds between requests. "
+                f"{'Shallow scan' if d['shallow'] else 'Detailed scan'}; "
+                f"{'occupied islands only' if d['non_empty_islands'] else 'all islands in scope'}. "
+                "One-time private aggregate report. Actual island count, completion time and output availability "
+                "depend on execution; review completed report metadata before exporting.")
     r = o["fortress"]
     missions = {m["number"]: m["duration_seconds"] for m in r["missions"]}
     if d["pirateSchedule"]:

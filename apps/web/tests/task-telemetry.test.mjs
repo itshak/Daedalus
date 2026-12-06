@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {scopedTaskPage,scopedTaskGroup,scopedTaskDetail,scopedEventPage,safeCsv} from "../lib/task-telemetry.ts";
+import {mergeTaskRefresh,scopedTaskPage,scopedTaskGroup,scopedTaskDetail,scopedEventPage,safeCsv} from "../lib/task-telemetry.ts";
 import {allowedRequest} from "../lib/request-policy.ts";
 const logical="12345678-1234-4234-8234-123456789abc";
 const row={logical_task_id:logical,operation:"fillCityWarehouse",receipt_status:"started",execution_status:null,category:"attention",last_observed_at:1700000000,created_at:1700000000,observation_gap:true,queue:null,latest_run_metrics:null};
@@ -40,4 +40,13 @@ test("gateway strips unreviewed response fields and enforces scope",async()=>{
   assert.equal(scopedTaskPage(p,"test").tasks[0].logical_task_id,logical);
   assert.throws(()=>telemetryResponse(["accounts","other","logical-tasks"],new URLSearchParams(),page));
   assert.throws(()=>telemetryResponse(["accounts","test","logical-tasks"],new URLSearchParams(),{...page,tasks:[{...row,latest_run_metrics:{password:"secret"}}]}));
+});
+
+test("task refresh retains only authorized temporary failures in the same scope",()=>{
+  const prior=scopedTaskPage(page,"test");
+  const fresh={...prior,generated_at:1700000002,tasks:[]};
+  assert.deepEqual(mergeTaskRefresh([prior],[],["test"],["test"],"all"),[prior]);
+  assert.deepEqual(mergeTaskRefresh([prior],[],[],["test"],"all"),[]);
+  assert.deepEqual(mergeTaskRefresh([prior],[],["test"],["other"],"all"),[]);
+  assert.deepEqual(mergeTaskRefresh([prior],[fresh],[],["test"],"all"),[fresh]);
 });

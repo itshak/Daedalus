@@ -33,8 +33,13 @@ from daedalus.account_sessions import (
 )
 from daedalus.accounts import Account, AccountConfigError, load_accounts
 from daedalus.auth_assistance import AssistanceBroker, AssistanceConflict
-from daedalus.demo import demo_accounts, demo_cities, demo_warehouses
-from daedalus.engine_ipc import EngineIPCUnavailable, ExistingIPCClient, FillPreviewUnavailable
+from daedalus.demo import demo_accounts, demo_cities, demo_engine_inventory, demo_warehouses
+from daedalus.engine_ipc import (
+    EngineIPCUnavailable,
+    ExistingIPCClient,
+    FillPreviewUnavailable,
+    ProductionAllocationsUnavailable,
+)
 from daedalus.engine_registry import inspect_engine
 from daedalus.login_vault import (
     LoginVaultUnavailable,
@@ -606,9 +611,9 @@ def create_app(
 
     @app.get("/api/v1/capabilities", dependencies=[Depends(authorized)])
     def capabilities() -> dict[str, object]:
-        operations = inspect_engine()
+        operations = demo_engine_inventory() if demo_mode else [item.to_dict() for item in inspect_engine()]
         return {
-            "operations": [{**item.to_dict(), "workflow": operation_workflow(item.name)}
+            "operations": [{**item, "workflow": operation_workflow(item["name"])}
                            for item in operations],
             "operation_manifest_version": MANIFEST_VERSION,
             "structured_engine_dispatch": task_controller is not None,
@@ -698,6 +703,9 @@ def create_app(
                         else ipc_client.native_reward_distribution_preview(account, task, draft))
             config = dict(draft)
             if task == "fillCityWarehouse":
+                # Source selection is preview intent only. Execution and recovery
+                # receive the immutable reviewed cargo, never a dynamic city set.
+                config.pop("source_city_ids", None)
                 config["reviewed_sources"] = [{"city_id": r["city_id"], "amount": r["amount"]}
                                               for r in observed["sources"] if r["amount"]]
             elif task == "loginDaily":
@@ -1063,6 +1071,8 @@ def create_app(
             plan = ipc_client.worker_preview(account, city_id, task, clean)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail="Worker preview rejected") from exc
+        except ProductionAllocationsUnavailable as exc:
+            raise HTTPException(status_code=503, detail="Current worker allocations unavailable") from exc
         except EngineIPCUnavailable as exc:
             raise HTTPException(status_code=503, detail="Worker preview unavailable") from exc
         config = plan.pop("config")

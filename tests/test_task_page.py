@@ -12,7 +12,7 @@ pytest.importorskip("PySide6")
 pytest.importorskip("qfluentwidgets")
 
 from PySide6.QtCore import QCoreApplication, QEvent
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from daedalus.desktop.task_page import TasksPage
 
@@ -1129,3 +1129,1241 @@ def test_construction_supplier_choices_are_scoped_and_invalidate_ticket(page):
     page._form_inputs["city_id"].setCurrentIndex(2)
     assert page.construction_suppliers.item(0).data(Qt.UserRole) == 101
     assert page.construction_supply_mode.currentIndex() == 0
+
+
+def test_explicit_review_scope_requires_every_selected_account(page):
+    import time
+
+    page.set_accounts([
+        {"id": aid, "label": aid, "world": "s301-en", "player": aid, "enabled": True}
+        for aid in ("alpha", "beta", "gamma")
+    ])
+    page.set_capabilities([{"name": "constructionList", "kind": "background_task"},
+                           {"name": "alertAttacks", "kind": "background_task"}], enabled=True)
+    page.select_task("constructionList")
+    page._bulk_account_ids = ["alpha", "beta"]
+    page._bulk_explicit = True
+    page._review_queue["alpha"] = {
+        "account_id": "alpha", "task": "constructionList", "preview_id": "a" * 43,
+        "summary": "Example", "expires": time.monotonic() + 120,
+    }
+    page._render_review_queue()
+    assert not page.review_queue_start.isEnabled()
+    page.select_task("alertAttacks")
+    assert not page.review_queue_start.isEnabled()
+    page.select_task("constructionList")
+    page._review_queue["beta"] = {
+        "account_id": "beta", "task": "constructionList", "preview_id": "b" * 43,
+        "summary": "Example", "expires": time.monotonic() + 120,
+    }
+    page._render_review_queue()
+    assert page.review_queue_start.isEnabled()
+    page._bulk_account_ids.append("gamma")
+    page._update_review_queue_controls()
+    assert not page.review_queue_start.isEnabled()
+
+
+def test_native_command_scopes_are_local_and_status_scope_is_independent(page, monkeypatch):
+    from daedalus.desktop.account_scope import AccountSelectionDialog
+
+    page.shared_production_editor = True
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": aid != "disabled"}
+                       for aid in ("alpha", "beta", "disabled")])
+    page.set_capabilities([{"name": task, "kind": "background_task"} for task in
+                           ("constructionList", "alertAttacks", "vacationMode")], True)
+    page.select_task("constructionList")
+    assert page._explicit_review_scope() == {"alpha", "beta"}
+
+    def select_beta(dialog):
+        assert set(dialog.checkboxes) == {"alpha", "beta"}
+        dialog.checkboxes["alpha"].setChecked(False)
+        dialog.checkboxes["beta"].setChecked(True)
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(AccountSelectionDialog, "exec", select_beta)
+    page._choose_bulk_accounts()
+    assert page._explicit_review_scope() == {"beta"}
+    assert page.selected_account_id() == "beta"
+    page.select_task("alertAttacks")
+    assert page._bulk_account_ids == ["alpha", "beta"]
+    page.select_task("constructionList")
+    assert page._explicit_review_scope() == {"beta"}
+
+    def select_status(dialog):
+        assert "disabled" in dialog.checkboxes
+        for aid, checkbox in dialog.checkboxes.items():
+            checkbox.setChecked(aid == "disabled")
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(AccountSelectionDialog, "exec", select_status)
+    page._choose_status_accounts()
+    assert page._status_selection() == ["disabled"]
+    assert page._explicit_review_scope() == {"beta"}
+    page.select_task("vacationMode")
+    assert page._explicit_review_scope() is None
+    assert page.choose_bulk_button.isHidden()
+
+
+def test_all_account_dialog_button_restores_every_account(page, monkeypatch):
+    from daedalus.desktop.account_scope import AccountSelectionDialog
+
+    page.shared_production_editor = True
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    page.set_capabilities([{"name": "constructionList", "kind": "background_task"}], True)
+    page._bulk_account_ids = ["alpha"]
+    page._bulk_explicit = True
+
+    def accept_all(dialog):
+        assert dialog.selected_ids() == ["alpha"]
+        dialog._accept_all()
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(AccountSelectionDialog, "exec", accept_all)
+    page._choose_bulk_accounts()
+    assert page._bulk_account_ids == ["alpha", "beta"]
+    assert not page._bulk_explicit
+    assert page._explicit_review_scope() == {"alpha", "beta"}
+
+
+def test_review_batch_cannot_launch_after_expiry_inside_confirmation(page, monkeypatch):
+    import time
+
+    page.set_capabilities([{"name": "constructionList", "kind": "background_task"}], True)
+    page._review_queue["alpha"] = {"account_id": "alpha", "task": "constructionList",
+                                  "preview_id": "a" * 43, "summary": "Synthetic review",
+                                  "expires": time.monotonic() + 120}
+    page._render_review_queue()
+    emitted = []
+    page.reviewed_batch_requested.connect(emitted.append)
+
+    def expire(*args):
+        page._review_queue["alpha"]["expires"] = time.monotonic() - 1
+        return QMessageBox.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", expire)
+    page._start_reviewed_batch()
+    assert not emitted
+
+
+def test_batch_receipts_distinguish_queued_uncertain_and_unattempted(page):
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta", "gamma")])
+    page.set_batch_launch_result({"account_ids": ["alpha", "beta", "gamma"],
+        "submitted": [{"account_id": "alpha", "status": "queued"}], "blocked": [],
+        "halted": {"account_id": "beta", "status": "unconfirmed"}})
+    assert [page.batch_receipt_table.item(i, 1).text() for i in range(3)] == [
+        "Queued", "Unconfirmed", "Not attempted"]
+    page.set_batch_status([])
+    assert page.batch_receipt_table.rowCount() == 3
+    page.reset_backend_context()
+    assert page.batch_receipt_table.rowCount() == 0
+
+
+def test_common_warehouse_policy_never_copies_city_selection(page):
+    from daedalus.engine_registry import inspect_engine
+
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == "fillCityWarehouse")
+    page.set_capabilities([cap.to_dict()], True)
+    page.set_cities("alpha", [{"id": 101, "name": "Alpha port"}])
+    page.set_cities("beta", [{"id": 202, "name": "Beta port"}])
+    page.select_account("alpha")
+    page._form_inputs["destination_city"].setCurrentIndex(1)
+    page._form_inputs["resource"].setCurrentIndex(3)
+    page._form_inputs["useFreighters"].setChecked(True)
+    common = page._shared_policy_values()
+    assert set(common) == {"resource", "useFreighters", "selected_sources_only", "source_reserve", "target_stock"}
+    assert common["source_reserve"] == ("number", 0)
+    assert common["target_stock"] == ("optional_stock", None)
+    assert common["selected_sources_only"] == ("check", False)
+    page.select_account("beta")
+    page._restore_shared_policy(common)
+    assert page._form_inputs["resource"].currentIndex() == 3
+    assert page._form_inputs["useFreighters"].isChecked()
+    assert page._form_inputs["destination_city"].currentIndex() == 0
+    assert not page.confirm_box.isChecked()
+
+
+def test_shared_resource_reserves_carry_without_source_or_destination_ids(page):
+    from daedalus.engine_registry import inspect_engine
+
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == "consolidateResources")
+    page.set_capabilities([cap.to_dict()], True)
+    page.set_cities("alpha", [{"id": 101, "name": "Alpha"}])
+    page.set_cities("beta", [{"id": 202, "name": "Beta"}])
+    page.select_account("alpha")
+    page._form_inputs["limits"].values[0].setValue(12345)
+    page._form_inputs["destinationCityId"].setCurrentIndex(1)
+    common = page._shared_policy_values()
+    assert common["limits"] == ("amounts", (12345, -1, -1, -1, -1))
+    assert "destinationCityId" not in common and "sourceCityIds" not in common
+    page.select_account("beta")
+    page._restore_shared_policy(common)
+    assert page._form_inputs["limits"].to_config() == [12345, -1, -1, -1, -1]
+    assert page._form_inputs["destinationCityId"].currentIndex() == 0
+    assert not page.confirm_box.isChecked()
+
+
+def test_tavern_common_policy_reuses_percentage_without_account_city_selection(page):
+    from daedalus.engine_registry import inspect_engine
+
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == "tavernManager")
+    page.set_capabilities([cap.to_dict()], True)
+    page.select_account("alpha")
+    editor = page._form_inputs["cities_ids"]
+    editor.mode.setCurrentIndex(1)
+    editor.percentage.setValue(63)
+    editor.all_cities.setChecked(False)
+    common = page._shared_policy_values()
+    page.select_account("beta")
+    page._restore_shared_policy(common)
+    next_editor = page._form_inputs["cities_ids"]
+    assert next_editor.mode.currentIndex() == 1
+    assert next_editor.percentage.value() == 63
+    assert not next_editor.all_cities.isChecked()
+    assert next_editor.table.rowCount() == 0
+    assert not page.confirm_box.isChecked()
+
+
+def test_reopened_batch_history_is_read_only_and_keeps_parent_summary(page, tmp_path):
+    from uuid import uuid4
+
+    from daedalus.desktop.batch_history import BatchHistory
+
+    rows = [{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+            for aid in ("alpha", "beta", "gamma")]
+    page.set_accounts(rows)
+    history = BatchHistory("https://example.invalid", rows, tmp_path / "batch.sqlite3")
+    entries = [{"account_id": row["id"], "task": "donate"} for row in rows]
+    batch = history.begin(entries)
+    first, second = str(uuid4()), str(uuid4())
+    history.record(batch, "alpha", "dispatching", request_id=first)
+    history.record(batch, "alpha", "queued", request_id=first)
+    history.record(batch, "beta", "dispatching", request_id=second)
+    emitted = []
+    page.reviewed_batch_requested.connect(emitted.append)
+    page.set_batch_history(history.recent())
+    assert page.batch_history_picker.count() == 1
+    assert page.batch_receipt_table.item(0, 1).text() == "Queued"
+    assert page.batch_receipt_table.item(1, 1).text() == "Unconfirmed"
+    assert page.batch_receipt_table.item(2, 1).text() == "Not attempted"
+    assert second in page.batch_receipt_table.item(1, 2).text()
+    assert "1 receipts · 0 blocked · 1 unconfirmed · 1 not attempted" in page.batch_receipt_summary.text()
+    page.set_batch_status([])
+    assert page.batch_receipt_table.rowCount() == 3
+    assert not emitted
+    page.reset_backend_context()
+    assert page.batch_history_picker.count() == 0
+    assert page.batch_receipt_table.rowCount() == 0
+
+
+@pytest.mark.parametrize("targets,expected", [
+    ([{"id": 202, "name": "Port"}], 1),
+    ([{"id": 202, "name": "Other"}], 0),
+    ([{"id": 202, "name": "Port"}, {"id": 203, "name": "Port"}], 0),
+])
+def test_explicit_name_suggestion_uses_only_unique_owned_city(page, targets, expected):
+    from daedalus.engine_registry import inspect_engine
+
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == "fillCityWarehouse")
+    page.set_capabilities([cap.to_dict()], True)
+    page.set_cities("alpha", [{"id": 101, "name": "Port"}])
+    page._form_inputs["destination_city"].setCurrentIndex(1)
+    names = page._capture_city_names()
+    assert names == {"destination_city": "Port"}
+    page.select_account("beta")
+    page._pending_city_mapping = ("beta", "fillCityWarehouse", names)
+    page.set_cities("beta", targets)
+    assert page._form_inputs["destination_city"].currentIndex() == expected
+    assert not page.confirm_box.isChecked()
+    assert page._pending_city_mapping is None
+    if expected:
+        page._form_inputs["resource"].setCurrentIndex(0)
+        assert page._form_config()["destination_city"] == 202
+    else:
+        assert "missing or ambiguous" in page.building_note.text()
+
+
+def test_three_account_review_keeps_first_shared_policy_after_override(page):
+    import time
+
+    from daedalus.engine_registry import inspect_engine
+
+    page.shared_production_editor = True
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta", "gamma")])
+    cap = next(c for c in inspect_engine() if c.name == "fillCityWarehouse")
+    page.set_capabilities([cap.to_dict()], True)
+    for aid, cid in (("alpha", 101), ("beta", 202), ("gamma", 303)):
+        page.set_cities(aid, [{"id": cid, "name": "Port"}, {"id": cid + 1, "name": "Alternate"}])
+    page.match_city_names.setChecked(True)
+    page._form_inputs["destination_city"].setCurrentIndex(1)
+    page._form_inputs["resource"].setCurrentIndex(3)
+    page._form_inputs["useFreighters"].setChecked(True)
+
+    def approve(aid):
+        page.set_preflight({"account_id": aid, "task": "fillCityWarehouse", "ready": True,
+                            "reason": "none", "unresolved_request": False})
+        page._city_review_plan = {"preview_id": aid[0] * 43}
+        page._city_review_expires = time.monotonic() + 120
+        page.confirm_box.setChecked(True)
+        assert page.queue_review_button.isEnabled()
+        page._queue_review()
+
+    page._form_inputs["source_reserve"].setValue(12345)
+    page._form_inputs["target_stock"].setText("3000000000")
+    approve("alpha")
+    assert page.selected_account_id() == "beta"
+    assert page._form_config()["source_reserve"] == 12345
+    assert page._form_config()["target_stock"] == 3000000000
+    assert page._form_config()["destination_city"] == 202
+    assert page._form_inputs["resource"].currentIndex() == 3
+    assert not page.confirm_box.isChecked()
+    page._form_inputs["destination_city"].setCurrentIndex(2)
+    page._form_inputs["resource"].setCurrentIndex(1)
+    page._form_inputs["useFreighters"].setChecked(False)
+    page._form_inputs["source_reserve"].setValue(54321)
+    page._form_inputs["target_stock"].setText("0")
+    approve("beta")
+    assert page.selected_account_id() == "gamma"
+    assert page._form_config()["source_reserve"] == 12345
+    assert page._form_config()["target_stock"] == 3000000000
+    assert page._form_config()["destination_city"] == 303
+    assert page._form_inputs["resource"].currentIndex() == 3
+    assert page._form_inputs["useFreighters"].isChecked()
+    assert not page.confirm_box.isChecked()
+    assert set(page._review_queue) == {"alpha", "beta"}
+    assert not page.review_queue_start.isEnabled()
+
+
+    # Revisit beta's approved override without touching alpha's ticket or
+    # retaining beta's old consent. The original baseline remains frozen.
+    baseline = dict(page._shared_batch_policy)
+    first = dict(page._review_queue["alpha"])
+    page.review_queue_table.selectRow(1)
+    assert page.review_queue_edit.isEnabled()
+    page._revise_review()
+    assert page.selected_account_id() == "beta"
+    assert page._form_config()["destination_city"] == 203
+    assert page._form_config()["source_reserve"] == 54321
+    assert page._form_config()["target_stock"] == 0
+    assert not page.confirm_box.isChecked()
+    assert not page.review_queue_start.isEnabled()
+    assert page._review_queue == {"alpha": first}
+    assert page._shared_batch_policy == baseline
+
+def test_shared_shipment_route_reviews_use_independent_account_ids_and_stable_amounts(page, monkeypatch):
+    import json
+
+    import httpx
+
+    from daedalus.client import DaedalusClient
+    from daedalus.engine_registry import inspect_engine
+    from daedalus.reviewed_batch import dispatch_reviewed_batch
+
+    page.shared_production_editor = True
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta", "gamma")])
+    cap = next(c for c in inspect_engine() if c.name == "sendResources")
+    page.set_capabilities([cap.to_dict()], True)
+    for aid, base in (("alpha", 100), ("beta", 200), ("gamma", 300)):
+        page.set_cities(aid, [{"id": base + 1, "name": "Port"}, {"id": base + 2, "name": "Mine"},
+                              {"id": base + 3, "name": "Warehouse"}])
+    page.match_city_names.setChecked(True)
+    page._form_inputs["useFreighters"].setChecked(True)
+    editor = page._form_inputs["routes"]
+    for origin, destination, amount in ((1, 2, 50), (2, 3, 100)):
+        editor.add_button.click()
+        row = editor.table.rowCount() - 1
+        editor.table.cellWidget(row, 0).setCurrentIndex(origin)
+        editor.table.cellWidget(row, 1).setCurrentIndex(destination)
+        editor.resource_field(row, 0).setValue(amount)
+    calls, launched = [], []
+    page.shipment_preview_requested.connect(lambda *args: calls.append(args))
+    page.reviewed_batch_requested.connect(launched.append)
+
+    def approve(aid, base, amounts, destination=2, freighters=True):
+        page.set_preflight({"account_id": aid, "task": "sendResources", "ready": True,
+                            "reason": "none", "unresolved_request": False})
+        assert not page.confirm_box.isChecked()
+        page.construction_preview_button.click()
+        account, draft, nonce = calls[-1]
+        assert account == aid
+        assert draft == {"routes": [
+            {"from": base + 1, "to": base + destination, "resources": [amounts[0], 0, 0, 0, 0]},
+            {"from": base + 2, "to": base + 3, "resources": [amounts[1], 0, 0, 0, 0]},
+        ], "useFreighters": freighters}
+        result = {"account_id": aid, "draft": draft, "ready": True, "preview_id": aid[0] * 43,
+                  "expires_in": 120, "available_ships": 1, "total_ships": 2, "capacity": 1000,
+                  "useFreighters": freighters,
+                  "routes": [{**route, "origin_name": "Source", "destination_name": "Target",
+                              "stock": [1000] * 5, "first_load_limit": sum(route["resources"]),
+                              "minimum_loads": 1, "destination_space": [1000] * 5}
+                             for route in draft["routes"]]}
+
+        def preview_handler(request):
+            assert request.method == "POST"
+            assert request.url.path == f"/api/v1/accounts/{aid}/shipment-plan"
+            assert json.loads(request.content) == draft
+            return httpx.Response(200, json=result)
+
+        with DaedalusClient("http://127.0.0.1:8765", "x" * 48,
+                            transport=httpx.MockTransport(preview_handler)) as client:
+            page.set_shipment_preview(client.shipment_preview(aid, draft), nonce)
+        page.confirm_box.setChecked(True)
+        assert page.queue_review_button.isEnabled()
+        page.queue_review_button.click()
+        assert not launched
+
+    approve("alpha", 100, (50, 100))
+    assert page.selected_account_id() == "beta"
+    assert page._form_inputs["routes"].to_config()[0]["from"] == 201
+    editor = page._form_inputs["routes"]
+    editor.table.cellWidget(0, 1).setCurrentIndex(3)
+    editor.resource_field(0, 0).setValue(75)
+    page._form_inputs["useFreighters"].setChecked(False)
+    approve("beta", 200, (75, 100), destination=3, freighters=False)
+    assert page.selected_account_id() == "gamma"
+    assert not page.review_queue_start.isEnabled()
+    approve("gamma", 300, (50, 100))
+    assert page.review_queue_start.isEnabled()
+    monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.Yes)
+    page.review_queue_start.click()
+    assert launched == [[{"account_id": aid, "task": "sendResources", "preview_id": aid[0] * 43}
+                         for aid in ("alpha", "beta", "gamma")]]
+
+    dispatched = []
+
+    def dispatch_handler(request):
+        assert request.method == "POST"
+        body = json.loads(request.content)
+        if request.url.path == "/api/v1/tasks/reviewed-batch-check":
+            assert body == {"entries": launched[0]}
+            return httpx.Response(200, json={"account_ids": ["alpha", "beta", "gamma"], "blocked": []})
+        aid = ("alpha", "beta", "gamma")[len(dispatched)]
+        assert request.url.path == f"/api/v1/accounts/{aid}/tasks/shipment-start"
+        assert body == {"preview_id": aid[0] * 43, "request_id": body["request_id"], "confirmed": True}
+        assert uuid.UUID(body["request_id"]).version == 4
+        dispatched.append(body["request_id"])
+        if aid == "gamma":
+            raise httpx.ReadTimeout("Synthetic uncertain result", request=request)
+        return httpx.Response(200, json={"account_id": aid, "task": "sendResources",
+                                         "request_id": body["request_id"],
+                                         "status": "started" if aid == "alpha" else "queued"})
+
+    with DaedalusClient("http://127.0.0.1:8765", "x" * 48,
+                        transport=httpx.MockTransport(dispatch_handler)) as client:
+        page.set_batch_launch_result(dispatch_reviewed_batch(client, launched[0]))
+    assert len(dispatched) == len(set(dispatched)) == 3
+    assert [page.batch_receipt_table.item(i, 1).text() for i in range(3)] == [
+        "Accepted", "Queued", "Unconfirmed"]
+    assert "will not retry automatically" in page.multi_summary.text()
+    assert len(launched) == 1
+
+
+@pytest.mark.parametrize("other_cities", [
+    [{"id": 201, "name": "Port"}, {"id": 202, "name": "Mine"}],
+    [{"id": 201, "name": "Port"}, {"id": 202, "name": "Mine"},
+     {"id": 203, "name": "Warehouse"}, {"id": 204, "name": "Warehouse"}],
+    [{"id": 201, "name": "Port"}],
+    [],
+])
+def test_shared_shipment_unresolved_route_retains_all_amounts_without_partial_selection(page, other_cities):
+    from daedalus.engine_registry import inspect_engine
+
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == "sendResources")
+    page.set_capabilities([cap.to_dict()], True)
+    page.set_cities("alpha", [{"id": 101, "name": "Port"}, {"id": 102, "name": "Mine"},
+                              {"id": 103, "name": "Warehouse"}])
+    editor = page._form_inputs["routes"]
+    for origin, destination, amount in ((1, 2, 50), (2, 3, 100)):
+        editor.add_button.click()
+        row = editor.table.rowCount() - 1
+        editor.table.cellWidget(row, 0).setCurrentIndex(origin)
+        editor.table.cellWidget(row, 1).setCurrentIndex(destination)
+        editor.resource_field(row, 0).setValue(amount)
+    names = page._capture_city_names()
+    assert names == {"routes": (("Port", "Mine", (50, 0, 0, 0, 0)),
+                                 ("Mine", "Warehouse", (100, 0, 0, 0, 0)))}
+    page.select_account("beta")
+    page._pending_city_mapping = ("beta", "sendResources", names)
+    page.set_cities("beta", other_cities)
+    editor = page._form_inputs["routes"]
+    assert editor.table.rowCount() == 2
+    for row, amount in enumerate((50, 100)):
+        assert editor.table.cellWidget(row, 0).currentIndex() == 0
+        assert editor.table.cellWidget(row, 1).currentIndex() == 0
+        assert editor.resource_field(row, 0).value() == amount
+    with pytest.raises(ValueError, match="verified source city"):
+        page._form_config()
+    assert "No partial plan" in page.building_note.text()
+    previews = []
+    page.shipment_preview_requested.connect(lambda *args: previews.append(args))
+    page.set_preflight({"account_id": "beta", "task": "sendResources", "ready": True,
+                        "reason": "none", "unresolved_request": False})
+    page._guided_workspace = True
+    page.construction_preview_button.click()
+    assert not previews
+    assert "No automation started" in page.validation_note.text()
+    assert not page.confirm_box.isChecked()
+    if len(other_cities) >= 2:
+        for row in range(2):
+            editor.table.cellWidget(row, 0).setCurrentIndex(1)
+            editor.table.cellWidget(row, 1).setCurrentIndex(2)
+        assert [route["from"] for route in page._form_config()["routes"]] == [201, 201]
+
+
+def test_explicit_disabled_account_is_not_silently_dropped_when_switching_commands(page):
+    page.shared_production_editor = True
+    rows = [{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+            for aid in ("alpha", "beta")]
+    page.set_accounts(rows)
+    page.set_capabilities([{"name": task, "kind": "background_task"} for task in
+                           ("constructionList", "alertAttacks")], True)
+    page.select_task("constructionList")
+    page._command_scopes["constructionList"] = ["alpha", "beta"]
+    page._bulk_account_ids = ["alpha", "beta"]
+    page._bulk_explicit = True
+    page.set_accounts([rows[0], {**rows[1], "enabled": False}])
+    page.select_task("alertAttacks")
+    page.select_task("constructionList")
+    assert page._bulk_account_ids == ["alpha", "beta"]
+    assert page._explicit_review_scope() == {"alpha", "beta"}
+    assert "disabled" in page.bulk_note.text()
+    assert not page.queue_review_button.isEnabled()
+    assert not page.review_queue_start.isEnabled()
+
+
+def test_command_scope_dialog_ignores_selection_after_context_change(page, monkeypatch):
+    from daedalus.desktop.account_scope import AccountSelectionDialog
+
+    page.shared_production_editor = True
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    page.set_capabilities([{"name": task, "kind": "background_task"} for task in
+                           ("constructionList", "alertAttacks")], True)
+    page.select_task("constructionList")
+
+    def accept_stale(dialog):
+        dialog.checkboxes["alpha"].setChecked(False)
+        page.select_task("alertAttacks")
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(AccountSelectionDialog, "exec", accept_stale)
+    page._choose_bulk_accounts()
+    assert page.selected_task_name() == "alertAttacks"
+    assert page._bulk_account_ids == ["alpha", "beta"]
+    assert "context changed" in page.bulk_note.text()
+
+
+def test_guided_validation_is_inline_and_retains_entered_settings(app, monkeypatch):
+    from daedalus.engine_registry import inspect_engine
+
+    page = TasksPage(guided_workspace=True)
+    try:
+        page.set_accounts([{"id": "alpha", "world": "s1-en", "player": "Example", "enabled": True}])
+        cap = next(c for c in inspect_engine() if c.name == "fillCityWarehouse")
+        page.set_capabilities([cap.to_dict()], True)
+        page.set_cities("alpha", [{"id": 101, "name": "Port"}])
+        page.select_task("fillCityWarehouse")
+        page._form_inputs["resource"].setCurrentIndex(2)
+        page._form_inputs["useFreighters"].setChecked(True)
+        monkeypatch.setattr(QMessageBox, "warning", lambda *_: pytest.fail("Unexpected modal"))
+        calls = []
+        page.reward_distribution_preview_requested.connect(lambda *args: calls.append(args))
+        page._request_native_preview()
+        assert not calls and not page.validation_note.isHidden()
+        assert "Destination city" in page.validation_note.text()
+        assert "destination_city" not in page.validation_note.text()
+        assert page._form_inputs["resource"].currentIndex() == 2
+        assert page._form_inputs["useFreighters"].isChecked()
+        page._form_inputs["destination_city"].setCurrentIndex(1)
+        assert page.validation_note.isHidden()
+        page._request_native_preview()
+        assert calls[0][2]["destination_city"] == 101
+        assert not page.confirm_box.isChecked()
+    finally:
+        page.close()
+        page.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        app.processEvents()
+
+
+def test_low_wine_alert_disables_inactive_transfer_and_preserves_draft(page):
+    from daedalus.engine_registry import inspect_engine
+
+    cap = next(c for c in inspect_engine() if c.name == "alertLowWine")
+    page.set_capabilities([cap.to_dict()], True)
+    page._form_inputs["hours"].setValue(6)
+    toggle = page._form_inputs["auto_transfer"]
+    amount = page._form_inputs["transfer_amount"]
+    assert not amount.isEnabled()
+    toggle.setChecked(True)
+    assert amount.isEnabled()
+    amount.setValue(500)
+    assert page._form_config()["transfer_amount"] == 500
+    toggle.setChecked(False)
+    assert not amount.isEnabled()
+    assert page._form_config()["transfer_amount"] == 0
+    toggle.setChecked(True)
+    assert amount.value() == 500
+    assert page._form_config()["transfer_amount"] == 500
+    assert not page.confirm_box.isChecked()
+
+
+@pytest.mark.parametrize("other_cities,matched", [
+    ([{"id": 201, "name": "Port"}, {"id": 202, "name": "Mine"}], True),
+    ([{"id": 201, "name": "Port"}, {"id": 202, "name": "Other"}], False),
+    ([{"id": 201, "name": "Port"}, {"id": 202, "name": "Mine"}, {"id": 203, "name": "Mine"}], False),
+])
+def test_shared_city_list_never_falls_back_to_all_or_partial(page, other_cities, matched):
+    from PySide6.QtCore import Qt
+
+    from daedalus.engine_registry import inspect_engine
+
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == "distributeResources")
+    page.set_capabilities([cap.to_dict()], True)
+    page.set_cities("alpha", [{"id": 101, "name": "Port"}, {"id": 102, "name": "Mine"}])
+    for i in range(2):
+        page._form_inputs["cities_ids"].item(i).setCheckState(Qt.Checked)
+    names = page._capture_city_names()
+    assert names == {"cities_ids": ("Port", "Mine")}
+    page.select_account("beta")
+    page._pending_city_mapping = ("beta", "distributeResources", names)
+    page.set_cities("beta", other_cities)
+    page._form_inputs["resource"].setCurrentIndex(1)
+    cities = page._form_inputs["cities_ids"]
+    if matched:
+        assert page._form_config()["cities_ids"] == ["201", "202"]
+    else:
+        assert all(cities.item(i).checkState() == Qt.Unchecked for i in range(cities.count()))
+        with pytest.raises(ValueError, match="shared city names"):
+            page._form_config()
+        cities.item(0).setCheckState(Qt.Checked)
+        cities.item(1).setCheckState(Qt.Checked)
+        assert page._form_config()["cities_ids"] == ["201", "202"]
+    assert not page.confirm_box.isChecked()
+
+
+def test_guided_city_list_refresh_retains_exact_selection_or_blocks(app):
+    from PySide6.QtCore import Qt
+
+    from daedalus.engine_registry import inspect_engine
+
+    page = TasksPage(guided_workspace=True)
+    try:
+        page.set_accounts([{"id": "alpha", "world": "s1-en", "player": "Example", "enabled": True}])
+        cap = next(c for c in inspect_engine() if c.name == "distributeResources")
+        page.set_capabilities([cap.to_dict()], True)
+        rows = [{"id": cid, "name": name} for cid, name in ((101, "A"), (102, "B"), (103, "C"))]
+        page.set_cities("alpha", rows)
+        page._form_inputs["resource"].setCurrentIndex(1)
+        cities = page._form_inputs["cities_ids"]
+        cities.item(0).setCheckState(Qt.Checked)
+        cities.item(1).setCheckState(Qt.Checked)
+        page.set_cities("alpha", list(reversed(rows)))
+        assert set(page._form_config()["cities_ids"]) == {"101", "102"}
+        page.set_cities("alpha", rows[1:])
+        with pytest.raises(ValueError, match="previous selection"):
+            page._form_config()
+        assert all(cities.item(i).checkState() == Qt.Unchecked for i in range(cities.count()))
+        cities.item(0).setCheckState(Qt.Checked)
+        cities.item(1).setCheckState(Qt.Checked)
+        assert set(page._form_config()["cities_ids"]) == {"102", "103"}
+        assert not page.confirm_box.isChecked()
+    finally:
+        page.close()
+        page.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        app.processEvents()
+
+
+@pytest.mark.parametrize("strategy", ["consolidate", "distribute"])
+def test_transport_policy_maps_only_owned_targets_in_active_strategy(page, strategy):
+    from PySide6.QtCore import Qt
+
+    from daedalus.engine_registry import inspect_engine
+
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == "resourceTransportManager")
+    page.set_capabilities([cap.to_dict()], True)
+    for aid, offset in (("alpha", 100), ("beta", 200)):
+        page.set_cities(aid, [{"id": offset + 1, "name": "Port"}, {"id": offset + 2, "name": "Mine"}])
+    fields = page._form_inputs
+    fields["mode"].setCurrentIndex(0 if strategy == "consolidate" else 1)
+    # Populate both modes; only the selected mode may contribute suggestions.
+    fields["origin_cities"].item(0).setCheckState(Qt.Checked)
+    fields["destination_city"].picker.setCurrentIndex(2)
+    fields["origin_city"].setCurrentIndex(1)
+    fields["destination_cities"].item(1).setCheckState(Qt.Checked)
+    names = page._capture_city_names()
+    expected = ({"origin_cities": ("Port",), "destination_city": "Mine"}
+                if strategy == "consolidate" else {"origin_city": "Port", "destination_cities": ("Mine",)})
+    assert names == expected
+    common = page._shared_policy_values()
+    page.select_account("beta")
+    page._restore_shared_policy(common)
+    page._pending_city_mapping = ("beta", "resourceTransportManager", names)
+    page._apply_city_name_suggestions()
+    fields = page._form_inputs
+    if strategy == "consolidate":
+        assert fields["destination_city"].to_config() == {"destination_city": 202}
+        assert fields["origin_cities"].item(0).checkState() == Qt.Checked
+    else:
+        assert fields["origin_city"].currentIndex() == 1
+        assert fields["destination_cities"].item(1).checkState() == Qt.Checked
+    assert not page._unmatched_city_fields
+    assert not page.confirm_box.isChecked()
+
+
+def test_readiness_failure_inside_final_confirmation_revokes_consent(page, monkeypatch):
+    page.set_capabilities([{"name": "alertAttacks", "kind": "background_task", "config_fields": [
+        {"name": "minutes", "type": "integer", "default": 20}]}], True)
+    page.set_preflight({"account_id": "alpha", "task": "alertAttacks", "ready": True})
+    page.confirm_box.setChecked(True)
+    launches = []
+    page.launch_requested.connect(lambda *args: launches.append(args))
+
+    def lost_readiness(*_):
+        page.set_preflight_unavailable()
+        return QMessageBox.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", lost_readiness)
+    page._start()
+    assert not launches
+    assert not page.confirm_box.isChecked()
+    assert not page.start_button.isEnabled()
+    page.set_preflight({"account_id": "alpha", "task": "alertAttacks", "ready": True})
+    assert page.start_button.isEnabled()
+    assert not page.confirm_box.isChecked()
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_construction_suggests_absolute_levels_on_owned_slots_or_no_partial_plan(page, missing):
+    from PySide6.QtCore import Qt
+
+    from daedalus.engine_registry import inspect_engine
+
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == "constructionList")
+    page.set_capabilities([cap.to_dict()], True)
+    page.set_cities("alpha", [{"id": 101, "name": "Port"}])
+    page._form_inputs["city_id"].setCurrentIndex(1)
+    def building(pos, kind, level):
+        return {"position": pos, "building": kind, "level": level, "name": kind,
+                "busy": False, "can_upgrade": True}
+    page.set_buildings("alpha", 101, [building(2, "townHall", 10), building(4, "academy", 5)])
+    for i, level in enumerate((12, 7)):
+        page.building_table.item(i, 0).setCheckState(Qt.Checked)
+        page.building_table.cellWidget(i, 4).setValue(level)
+    names = page._capture_city_names()
+    page._shared_building_targets = page._capture_building_targets()
+    assert page._shared_building_targets == (("townHall", 12), ("academy", 7))
+    page.select_account("beta")
+    page._pending_city_mapping = ("beta", "constructionList", names)
+    page.set_cities("beta", [{"id": 202, "name": "Port"}])
+    rows = [building(9, "townHall", 11)]
+    if not missing:
+        rows.append(building(7, "academy", 6))
+    page.set_buildings("beta", 202, rows)
+    if missing:
+        assert all(page.building_table.item(i, 0).checkState() == Qt.Unchecked for i in range(len(rows)))
+        assert "no partial plan" in page.building_note.text()
+    else:
+        assert page._selected_building_upgrades() == [{"position": 9, "target_level": 12}, {"position": 7, "target_level": 7}]
+    assert not page.confirm_box.isChecked()
+    assert not page.start_button.isEnabled()
+
+
+def test_shared_daily_rewards_map_selected_owned_cities_and_static_options(page):
+    from PySide6.QtCore import Qt
+
+    from daedalus.engine_registry import inspect_engine
+
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == "loginDaily")
+    page.set_capabilities([cap.to_dict()], True)
+    page.set_cities("alpha", [{"id": 101, "name": "Wine"}, {"id": 102, "name": "Wood"}])
+    page._form_inputs["wine_city"].setCurrentIndex(1)
+    page._form_inputs["wood_city"].setCurrentIndex(2)
+    page._form_inputs["favour_tasks"].item(0).setCheckState(Qt.Checked)
+    page._form_inputs["collect_ambrosia"].setChecked(True)
+    common = page._shared_policy_values()
+    names = page._capture_city_names()
+    page.select_account("beta")
+    page._restore_shared_policy(common)
+    page._pending_city_mapping = ("beta", "loginDaily", names)
+    page.set_cities("beta", [{"id": 202, "name": "Wood"}, {"id": 201, "name": "Wine"}])
+    config = page._form_config()
+    assert config["wine_city"] == 201 and config["wood_city"] == 202
+    assert config["favour_tasks"] == ["resource"]
+    assert config["collect_ambrosia"] is True
+    assert "luxury_city" not in config
+    assert not page.confirm_box.isChecked()
+
+
+@pytest.mark.parametrize("match", ["unique", "missing", "duplicate"])
+def test_shared_construction_supply_preserves_intent_and_resolves_independent_cities(page, match):
+    from PySide6.QtCore import Qt
+
+    from daedalus.engine_registry import inspect_engine
+
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == "constructionList")
+    page.set_capabilities([cap.to_dict()], True)
+    page.set_cities("alpha", [{"id": 101, "name": "Port"},
+                              {"id": 102, "name": "Mine"}, {"id": 103, "name": "Forest"}])
+    page._form_inputs["city_id"].setCurrentIndex(1)
+    page.construction_supply_mode.setCurrentIndex(2)
+    page.construction_freighters.setChecked(True)
+    page.construction_round_up.setChecked(True)
+    for i in range(2):
+        page.construction_suppliers.item(i).setCheckState(Qt.Checked)
+    names = page._capture_city_names()
+    assert names["_construction_supply"] == (2, True, True, ("Mine", "Forest"))
+    page.select_account("beta")
+    page._pending_city_mapping = ("beta", "constructionList", names)
+    rows = [{"id": 201, "name": "Port"}, {"id": 202, "name": "Mine"},
+            {"id": 203, "name": "Forest"}]
+    if match == "missing":
+        rows.pop()
+    elif match == "duplicate":
+        rows.append({"id": 204, "name": "Forest"})
+    page.set_cities("beta", rows)
+    assert page._selected_construction_city() == 201
+    assert page.construction_supply_mode.currentIndex() == 2
+    assert page.construction_freighters.isChecked()
+    assert page.construction_round_up.isChecked()
+    if match == "unique":
+        assert page._construction_supply_draft() == {
+            "source_ids": [202, 203], "useFreighters": True,
+            "round_up": True, "supply_only": True,
+        }
+    else:
+        assert all(page.construction_suppliers.item(i).checkState() == Qt.Unchecked
+                   for i in range(page.construction_suppliers.count()))
+        with pytest.raises(ValueError, match="verified construction supplier"):
+            page._construction_supply_draft()
+    assert not page.confirm_box.isChecked()
+
+
+def test_native_queue_positions_are_lane_scoped_and_boundary_controls(page, monkeypatch):
+    page.set_capabilities([{"name": "alertAttacks", "kind": "background_task"}], enabled=True)
+    a, b, c = (str(uuid.uuid4()) for _ in range(3))
+    entries = [{"request_id": a, "task": "modifyProduction", "lane": "production"},
+               {"request_id": b, "task": "fillCityWarehouse", "lane": "transport"},
+               {"request_id": c, "task": "sendResources", "lane": "transport"}]
+    requests = [{**row, "status": "queued"} for row in reversed(entries)]
+    page.set_tasks({"engine_tasks": [], "requests": requests, "queue_entries": entries})
+    assert [page.request_table.item(i, 2).text() for i in range(3)] == [
+        "Production · 1/1", "Transport · 1/2", "Transport · 2/2"]
+    emitted = []
+    page.queue_change_requested.connect(lambda *args: emitted.append(args))
+    page.request_table.setCurrentCell(0, 0)
+    assert not page.queue_up_button.isEnabled()
+    assert not page.queue_down_button.isEnabled()
+    page._change_queue("down")
+    assert not emitted
+    page.request_table.setCurrentCell(2, 0)
+    assert page.queue_up_button.isEnabled()
+    assert not page.queue_down_button.isEnabled()
+    page._change_queue("up")
+    assert emitted == [("alpha", c, "up")]
+    page.set_tasks({"engine_tasks": [], "requests": requests})
+    page.request_table.setCurrentCell(0, 0)
+    assert page.request_table.item(0, 2).text() == "Queue position unavailable"
+    assert not page.queue_up_button.isEnabled()
+    assert not page.queue_down_button.isEnabled()
+    monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.Yes)
+    page._change_queue("cancel")
+    assert emitted[-1] == ("alpha", c, "cancel")
+
+def test_construction_priority_preserves_upstream_order_and_revokes_preview(page):
+    from PySide6.QtCore import Qt
+
+    from daedalus.engine_registry import inspect_engine
+
+    cap = next(c for c in inspect_engine() if c.name == "constructionList")
+    page.set_capabilities([cap.to_dict()], True)
+    page.set_cities("alpha", [{"id": 101, "name": "Port"}])
+    page._form_inputs["city_id"].setCurrentIndex(1)
+    page.set_buildings("alpha", 101, [
+        {"position": 2, "building": "townHall", "level": 10, "name": "Town Hall",
+         "busy": False, "can_upgrade": True},
+        {"position": 4, "building": "academy", "level": 5, "name": "Academy",
+         "busy": False, "can_upgrade": True},
+    ])
+    for i, target in enumerate((11, 6)):
+        page.building_table.cellWidget(i, 4).setValue(target)
+        page.building_table.item(i, 0).setCheckState(Qt.Checked)
+    page.building_table.selectRow(1)
+    assert page.building_up.isEnabled()
+    assert not page.building_down.isEnabled()
+    page._construction_preview_ready = True
+    page._construction_ticket = ("ticket", 99999999)
+    page.confirm_box.setChecked(True)
+    page.building_up.click()
+    assert not page._construction_preview_ready
+    assert page._construction_ticket is None
+    assert not page.confirm_box.isChecked()
+    assert page.building_table.item(1, 6).text() == "1"
+    assert page.building_table.item(0, 6).text() == "2"
+    assert not page.building_up.isEnabled()
+    assert page.building_down.isEnabled()
+    requests = []
+    page.construction_preview_requested.connect(lambda *args: requests.append(args))
+    page._request_construction_preview()
+    assert requests == [("alpha", 101, [
+        {"position": 4, "target_level": 6}, {"position": 2, "target_level": 11}])]
+    assert page._capture_building_targets() == (("academy", 6), ("townHall", 11))
+    page.building_table.item(1, 0).setCheckState(Qt.Unchecked)
+    assert page.building_table.item(0, 6).text() == "1"
+    page.set_buildings_unavailable("alpha", 101)
+    assert not page.building_up.isEnabled()
+    assert not page.building_down.isEnabled()
+
+@pytest.mark.parametrize("matching_slots", [0, 1, 2])
+def test_shared_new_building_uses_unique_fresh_ready_slot(page, matching_slots):
+    from daedalus.engine_registry import inspect_engine
+
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == "constructBuilding")
+    page.set_capabilities([cap.to_dict()], True)
+    page.set_cities("alpha", [{"id": 101, "name": "Town"}])
+    page._form_inputs["city_id"].setCurrentIndex(1)
+    requests = []
+    page.build_options_requested.connect(lambda *args: requests.append(args))
+    page._request_native_preview()
+    def option(slot, kind=4, ready=True):
+        return {"position": slot, "building_id": kind, "name": "Academy",
+                "surface": "land", "costs": [20, 0, 0, 0, 0], "ready": ready}
+    page.set_build_options({"account_id": "alpha", "city_id": 101, "options": [option(1)]},
+                           requests[-1][2])
+    page._form_inputs["position"].setCurrentIndex(1)
+    names = page._capture_city_names()
+    assert names == {"city_id": "Town", "_new_building": ("Academy", "land")}
+    page.select_account("beta")
+    page._pending_city_mapping = ("beta", "constructBuilding", names)
+    page.set_cities("beta", [{"id": 202, "name": "Town"}])
+    page._request_native_preview()
+    assert requests[-1][:2] == ("beta", 202)
+    options = [option(9 + i, 8) for i in range(matching_slots)]
+    options += [option(1, ready=False)]
+    nonce = requests[-1][2]
+    page.set_build_options({"account_id": "alpha", "city_id": 101, "options": [option(1)]}, nonce)
+    assert page._form_inputs["position"].currentIndex() == 0
+    page.set_build_options({"account_id": "beta", "city_id": 202, "options": options}, nonce)
+    if matching_slots == 1:
+        assert page._form_config() == {"city_id": 202, "position": 9, "building_id": 8}
+    else:
+        assert page._form_inputs["position"].currentIndex() == 0
+        assert "no unique ready slot" in page.building_note.text()
+    assert not page.start_button.isEnabled()
+    assert not page.confirm_box.isChecked()
+
+
+def test_layout_swap_table_is_scoped_and_cleared_when_draft_changes(page):
+    from daedalus.engine_registry import inspect_engine
+
+    cap = next(c for c in inspect_engine() if c.name == "reorganizeCityBuildings")
+    page.set_capabilities([cap.to_dict()], True)
+    page.set_cities("alpha", [{"id": 1, "name": "Town"}, {"id": 2, "name": "Template"}])
+    page._form_inputs["city_id"].setCurrentIndex(1)
+    page._form_inputs["template_city_id"].setCurrentIndex(2)
+    calls = []
+    page.layout_preview_requested.connect(lambda *args: calls.append(args))
+    page._request_native_preview()
+    _, draft, nonce = calls[-1]
+    result = {"account_id": "alpha", **draft, "city_name": "Town", "template_name": "Template",
+              "moves": [{"from": 1, "to": 2, "building": "academy", "displaced": "warehouse"}],
+              "ready": True, "preview_id": "a" * 43, "expires_in": 120}
+    current = [{"position": i, "building": name, "level": 2, "busy": False, "type": "land"}
+               for i, name in enumerate(("townHall", "academy", "warehouse"))]
+    projected = [{**current[i], "position": pos} for pos, i in enumerate((0, 2, 1))]
+    result["layout"] = {"current": current, "template": projected, "projected": projected}
+    page.set_layout_preview({**result, "account_id": "beta"}, nonce)
+    assert page.layout_moves.rowCount() == 0 and page.layout_slots.rowCount() == 0
+    page.set_layout_preview(result, nonce)
+    assert page.layout_slots.rowCount() == 3
+    assert page.layout_slots.item(1, 1).text() == "academy · level 2"
+    assert page.layout_slots.item(1, 3).text() == "warehouse · level 2"
+    assert page.layout_slots.item(1, 4).text() == "Changed"
+    assert page.layout_moves.rowCount() == 1
+    assert [page.layout_moves.item(0, i).text() for i in range(5)] == [
+        "1", "academy", "1", "2", "warehouse"]
+    assert "academy 1 → 2 (swap warehouse)" in page._review_summary()
+    page._form_inputs["template_city_id"].setCurrentIndex(1)
+    assert page.layout_moves.rowCount() == 0
+    assert page.layout_moves.isHidden()
+    assert page.layout_slots.isHidden() and page.layout_slots.rowCount() == 0
+    assert page._city_review_plan is None
+    page.set_layout_preview(result, nonce)
+    assert page.layout_moves.rowCount() == 0
+
+def test_distribution_preview_displays_verified_balances_and_invalidates_review(page):
+    from PySide6.QtCore import Qt
+
+    from daedalus.daily_distribution_review import distribution_draft
+    from daedalus.engine_registry import inspect_engine
+
+    task = "distributeResources"
+    capability = next(c for c in inspect_engine() if c.name == task)
+    page.set_capabilities([capability.to_dict()], enabled=True)
+    page.set_cities("alpha", [{"id": 101, "name": "Athens"}, {"id": 102, "name": "Sparta"}])
+    page.set_preflight({"account_id": "alpha", "task": task, "ready": True, "reason": "none"})
+    page._form_inputs["resource"].setCurrentIndex(0)
+    for i in range(2):
+        page._form_inputs["cities_ids"].item(i).setCheckState(Qt.Checked)
+    calls = []
+    page.reward_distribution_preview_requested.connect(lambda *args: calls.append(args))
+    page._request_native_preview()
+    account, _, draft, nonce = calls[-1]
+    result = {"account_id": account, "task": task, "draft": distribution_draft(draft),
+              "preview_id": "a" * 43, "expires_in": 120, "observation": {
+                  "useFreighters": False, "capacity": 100, "available_ships": 1,
+                  "total_ships": 1, "ready": True, "routes": [
+                      {"from": 101, "to": 102, "origin_name": "Athens", "destination_name": "Sparta",
+                       "stock": [400, 0, 0, 0, 0], "destination_space": [500, 0, 0, 0, 0],
+                       "resources": [200, 0, 0, 0, 0], "first_load_limit": 100, "minimum_loads": 2}],
+                  "city_balances": [{"city_id": 101, "name": "Athens", "stock": 400, "space": 100},
+                                    {"city_id": 102, "name": "Sparta", "stock": 25, "space": 500}]}}
+    page.set_reward_distribution_preview(result, nonce)
+    assert "Athens: 400 − 200 + 0 → 200" in page.building_note.text()
+    assert "Sparta: 25 − 0 + 200 → 225" in page.building_note.text()
+    assert "excluding production" in page.building_note.text()
+    assert page.start_button.isEnabled()
+    page.confirm_box.setChecked(True)
+    page._form_inputs["resource"].setCurrentIndex(1)
+    assert not page.start_button.isEnabled()
+    assert not page.confirm_box.isChecked()
+    assert "Sparta: 25" not in page.building_note.text()
+    page.set_reward_distribution_preview(result, nonce)
+    assert not page.start_button.isEnabled()
+
+@pytest.mark.parametrize("task", ["attackBarbarians", "autoBarbarians"])
+@pytest.mark.parametrize("missing", [False, True])
+def test_shared_npc_targets_resolve_independent_owned_cities_without_troop_plan(page, task, missing):
+    from daedalus.engine_registry import inspect_engine
+
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == task)
+    page.set_capabilities([cap.to_dict()], True)
+    page.set_cities("alpha", [{"id": 101, "name": "Port"}, {"id": 102, "name": "Island"}])
+    page.set_cities("beta", [{"id": 201, "name": "Port"}, {"id": 202, "name": "Other" if missing else "Island"}])
+    page.select_account("alpha")
+    page.match_city_names.setChecked(True)
+    page._form_inputs["city_id"].setCurrentIndex(1)
+    page._form_inputs["target_city_id"].setCurrentIndex(2)
+    if task == "autoBarbarians":
+        page._form_inputs["send_notifications"].setChecked(True)
+    common, names = page._shared_policy_values(), page._capture_city_names()
+    assert names == {"city_id": "Port", "target_city_id": "Island"}
+    assert common == ({"send_notifications": ("check", True)} if task == "autoBarbarians" else {})
+    page.select_account("beta")
+    page._restore_shared_policy(common)
+    page._pending_city_mapping = ("beta", task, names)
+    page._apply_city_name_suggestions()
+    assert page._form_inputs["city_id"].currentIndex() == 1
+    assert page._form_inputs["target_city_id"].currentIndex() == (0 if missing else 2)
+    if task == "attackBarbarians":
+        assert not page._form_inputs["waves"].loaded
+    elif missing:
+        with pytest.raises(ValueError, match="Select an actual city"):
+            page._form_config()
+    else:
+        assert page._form_config() == {"city_id": 201, "target_city_id": 202, "send_notifications": True}
+    assert not page.confirm_box.isChecked()
+
+def test_shared_donation_batch_independent_projects_shortfalls_and_receipts(page, monkeypatch):
+    import json
+
+    import httpx
+
+    from daedalus.client import DaedalusClient
+    from daedalus.engine_registry import inspect_engine
+    from daedalus.reviewed_batch import dispatch_reviewed_batch
+
+    page.shared_production_editor = True
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta", "gamma")])
+    cap = next(c for c in inspect_engine() if c.name == "donate")
+    page.set_capabilities([cap.to_dict()], True)
+    for aid, cid in (("alpha", 101), ("beta", 201), ("gamma", 301)):
+        page.set_cities(aid, [{"id": cid, "name": "Port"}])
+    page.match_city_names.setChecked(True)
+    page._form_inputs["city_id"].setCurrentIndex(1)
+    page._form_inputs["project"].setCurrentIndex(1)
+    page._form_inputs["amount"].setValue(100)
+    calls, launched = [], []
+    page.donation_preview_requested.connect(lambda *args: calls.append(args))
+    page.reviewed_batch_requested.connect(launched.append)
+
+    def review(aid, cid, amount, project, *, stock=500, remaining=400, ready=True, upgrading=False):
+        page.set_preflight({"account_id": aid, "task": "donate", "ready": True,
+                            "reason": "none", "unresolved_request": False})
+        page._request_native_preview()
+        account, draft, nonce = calls[-1]
+        assert account == aid and draft == {"city_id": cid, "project": project, "amount": amount}
+        plan = {"account_id": aid, **draft, "city_name": "Port",
+                "project_name": "Luxury" if project == "tradegood" else "Forest",
+                "level": 3, "stock": stock, "remaining": remaining, "ready": ready, "upgrading": upgrading,
+                **({"preview_id": aid[0]*43, "expires_in": 120} if ready else {})}
+        def handler(request):
+            assert request.url.path == f"/api/v1/accounts/{aid}/cities/{cid}/donation-plan"
+            assert json.loads(request.content) == {"project": project, "amount": amount}
+            return httpx.Response(200, json=plan)
+        with DaedalusClient("http://127.0.0.1:8765", "x"*48, transport=httpx.MockTransport(handler)) as client:
+            result = client.donation_preview(aid, cid, project, amount)
+        page.set_donation_preview({**result, "account_id": "foreign"}, nonce)
+        assert not page.queue_review_button.isEnabled()
+        page.set_donation_preview(result, nonce)
+        if not ready:
+            assert not page.start_button.isEnabled()
+            assert not page.queue_review_button.isEnabled()
+            return
+        assert f"Projected wood after donation: {stock-amount:,}" in page.building_note.text()
+        page.confirm_box.setChecked(True)
+        assert page.queue_review_button.isEnabled()
+        page._queue_review()
+
+    review("alpha", 101, 100, "tradegood")
+    assert page.selected_account_id() == "beta"
+    review("beta", 201, 100, "tradegood", stock=80, remaining=70, ready=False)
+    assert "Wood stock shortfall: 20" in page.building_note.text()
+    assert "remaining project need by 30" in page.building_note.text()
+    assert not page.review_queue_start.isEnabled()
+    page._form_inputs["amount"].setValue(50)
+    page._form_inputs["project"].setCurrentIndex(0)
+    review("beta", 201, 50, "resource")
+    assert page.selected_account_id() == "gamma"
+    review("gamma", 301, 100, "tradegood")
+    assert page.review_queue_start.isEnabled()
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.Yes)
+    page._start_reviewed_batch()
+    assert len(launched) == 1 and [r["account_id"] for r in launched[0]] == ["alpha", "beta", "gamma"]
+    sent = []
+    def dispatch(request):
+        body = json.loads(request.content)
+        if request.url.path == "/api/v1/tasks/reviewed-batch-check":
+            assert body == {"entries": launched[0]}
+            return httpx.Response(200, json={"account_ids": ["alpha", "beta", "gamma"], "blocked": []})
+        aid = ["alpha", "beta", "gamma"][len(sent)]
+        assert request.url.path == f"/api/v1/accounts/{aid}/tasks/donation-start"
+        assert body["preview_id"] == aid[0]*43 and body["confirmed"] is True
+        sent.append(body["request_id"])
+        return httpx.Response(200, json={"account_id": aid, "task": "donate",
+                                         "request_id": body["request_id"], "status": "started"})
+    with DaedalusClient("http://127.0.0.1:8765", "x"*48, transport=httpx.MockTransport(dispatch)) as client:
+        page.set_batch_launch_result(dispatch_reviewed_batch(client, launched[0]))
+    assert len(set(sent)) == 3
+    assert all(page.batch_receipt_table.item(i, 1).text() == "Accepted" for i in range(3))
+
+
+def test_shared_station_batch_maps_each_city_and_requires_fresh_capacity(page, monkeypatch):
+    from daedalus.engine_registry import inspect_engine
+
+    task = "stationArmy"
+    page.shared_production_editor = True
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta", "gamma")])
+    cap = next(c for c in inspect_engine() if c.name == task)
+    page.set_capabilities([cap.to_dict()], True)
+    for aid, cid in (("alpha", 100), ("beta", 200), ("gamma", 300)):
+        page.set_cities(aid, [{"id": cid+1, "name": "Port"}, {"id": cid+2, "name": "Home"},
+                              {"id": cid+3, "name": "Other" if aid != "beta" else "Alternate"}])
+    page.match_city_names.setChecked(True)
+    page._form_inputs["city_id"].setCurrentIndex(1)
+    page._form_inputs["destination_city_id"].setCurrentIndex(2)
+    page._form_inputs["all_origins"].setChecked(True)
+    page._form_inputs["both"].setChecked(True)
+    calls, launched = [], []
+    page.station_preview_requested.connect(lambda *args: calls.append(args))
+    page.reviewed_batch_requested.connect(launched.append)
+
+    def review(aid, cid, both, all_origins, *, ready=True):
+        page.set_preflight({"account_id": aid, "task": task, "ready": True, "reason": "none"})
+        page._request_native_preview()
+        account, draft, nonce = calls[-1]
+        assert account == aid
+        expected = {"city_id": cid+1, "destination_city_id": cid+2, "ground": True}
+        if both:
+            expected["both"] = True
+        if all_origins:
+            expected["all_origins"] = True
+        assert draft == expected
+        plan = {"account_id": aid, **draft, "city_name": "Port", "destination_name": "Home",
+                "total": 5, "weight": 10, "capacity": 20 if ready else 1, "ready": ready,
+                **({"preview_id": aid[0]*43, "expires_in": 120} if ready else {})}
+        page.set_station_preview(plan, nonce)
+        if not ready:
+            assert not page.queue_review_button.isEnabled() and not page.start_button.isEnabled()
+            return
+        page.confirm_box.setChecked(True)
+        assert page.queue_review_button.isEnabled()
+        page._queue_review()
+
+    review("alpha", 100, True, True)
+    assert page.selected_account_id() == "beta"
+    review("beta", 200, True, True, ready=False)
+    page._form_inputs["both"].setChecked(False)
+    page._form_inputs["all_origins"].setChecked(False)
+    review("beta", 200, False, False)
+    assert page.selected_account_id() == "gamma"
+    review("gamma", 300, True, True)
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.Yes)
+    assert page.review_queue_start.isEnabled()
+    page._start_reviewed_batch()
+    assert launched == [[{"account_id": aid, "task": task, "preview_id": aid[0]*43}
+                         for aid in ("alpha", "beta", "gamma")]]
+
+def test_low_wine_observation_is_read_only_account_scoped_and_not_a_trigger_estimate(page):
+    from daedalus.engine_registry import inspect_engine
+
+    page.set_accounts([{"id": aid, "world": "s1-en", "player": aid, "enabled": True}
+                       for aid in ("alpha", "beta")])
+    cap = next(c for c in inspect_engine() if c.name == "alertLowWine")
+    page.set_capabilities([cap.to_dict()], True)
+    page.select_account("alpha")
+    calls = []
+    page.taverns_requested.connect(calls.append)
+    page._request_native_preview()
+    assert calls == ["alpha"]
+    rows = [{"city_id": 101, "city_name": "Port", "wine": 300, "has_tavern": True, "wine_per_hour": 10,
+             "alert_inputs": {"wine_spendings": 10, "wine_press_level": 25, "wine_producer": True}},
+            {"city_id": 102, "city_name": "Mine", "wine": 100, "has_tavern": False, "wine_per_hour": None},
+            {"city_id": 103, "city_name": "Home", "wine": 100, "has_tavern": True, "wine_per_hour": 0}]
+    page.set_taverns({"account_id": "beta", "taverns": rows})
+    assert "Port:" not in page.building_note.text()
+    page.set_taverns({"account_id": "alpha", "taverns": rows})
+    assert "30h 00m" in page.building_note.text()
+    assert "Alert-model stock duration: 40h 00m" in page.building_note.text()
+    assert "donor candidate only" in page.building_note.text()
+    assert "not the alert trigger estimate" in page.building_note.text()
+    assert "no tavern" in page.building_note.text() and "no serving consumption" in page.building_note.text()
+    assert "Donor availability is not verified" in page.building_note.text()
+    assert not page.confirm_box.isChecked() and not page.start_button.isEnabled()
+    page.set_taverns({"account_id": "alpha", "taverns": rows + [rows[0]]})
+    assert "unavailable" in page.building_note.text() and "Port:" not in page.building_note.text()
+    page.select_account("beta")
+    page.set_taverns({"account_id": "alpha", "taverns": rows})
+    assert "Port:" not in page.building_note.text()
+    page.set_taverns_unavailable("beta")
+    assert "unavailable" in page.building_note.text()

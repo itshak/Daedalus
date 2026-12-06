@@ -61,7 +61,25 @@ def preview_distribution(session, draft):
 
     clean, planned = _prepare_distribution(session, **draft)
     routes = reviewed_distribution_routes(planned)
-    return preview_native_shipments(session, routes, clean["useFreighters"])
+    plan = preview_native_shipments(session, routes, clean["useFreighters"])
+    # Reuse the request-local city observations already used by the allocator
+    # and shipment planner. This is presentation data, not a second allocator.
+    owned_ids, owned = getIdsOfCities(session)
+    ids = clean["cities_ids"] if clean["cities_ids"] is not None else owned_ids
+    index = RESOURCE_KEYS.index(clean["resource"])
+    balances = []
+    for cid in ids:
+        city = getCityById(session, cid)
+        if str(city["id"]) != str(cid):
+            raise ValueError("Distribution city identity changed")
+        stock = city["availableResources"][index]
+        space = city["freeSpaceForResources"][index]
+        if any(type(n) is not int or not 0 <= n <= 10**15 for n in (stock, space)):
+            raise ValueError("Invalid distribution inventory")
+        balances.append({"city_id": int(cid), "name": decodeUnicodeEscape(owned[str(cid)]["name"])[:120],
+                         "stock": stock, "space": space})
+    plan["city_balances"] = balances
+    return plan
 
 
 @preview_reads

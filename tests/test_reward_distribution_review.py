@@ -8,6 +8,7 @@ from test_recurring_review import OBS as CONSOLIDATION_OBS
 
 from daedalus.daily_distribution_review import (
     daily_draft,
+    distribution_balances,
     distribution_draft,
     validate_daily,
     validate_distribution,
@@ -215,6 +216,10 @@ def test_producer_preview_uses_one_stock_observation_per_city(monkeypatch):
     draft = {"resource": "wine", "mode": "producers", "cities_ids": list(map(int, ids)), "useFreighters": False}
     first = distributeResources.preview_distribution(session, draft)
     assert len(validate_distribution(draft, first)) == 5
+    balances = distribution_balances(draft, first)
+    assert len(balances) == len(ids)
+    assert sum(r["stock"] for r in balances) == sum(r["after"] for r in balances)
+    assert sum(r["sent"] for r in balances) == sum(r["received"] for r in balances)
     assert counts == Counter({"": 1, **{city_url+i: 1 for i in ids}})
     assert len({tuple(r["stock"]) for r in first["routes"]}) == 1
     second = distributeResources.preview_distribution(session, draft)
@@ -332,3 +337,30 @@ def test_reviewed_fill_api_durably_queues_until_transport_finishes(monkeypatch, 
         assert {r["request_id"]:r["status"] for r in events} == {ids[0]:"canceled",ids[1]:"started"}
     finally:
         controller.close()
+
+def test_distribution_balances_complete_scope_and_exact_cargo():
+    from copy import deepcopy
+
+    draft = {**DRAFT, "cities_ids": [101, 102, 103]}
+    plan = {**PLAN, "city_balances": [
+        {"city_id": 101, "name": "Athens", "stock": 400, "space": 100},
+        {"city_id": 102, "name": "Sparta", "stock": 25, "space": 500},
+        {"city_id": 103, "name": "Thebes", "stock": 70, "space": 100},
+    ]}
+    rows = distribution_balances(draft, plan)
+    assert [(r["stock"], r["sent"], r["received"], r["after"]) for r in rows] == [
+        (400, 200, 0, 200), (25, 0, 200, 225), (70, 0, 0, 70)]
+    assert distribution_balances(DRAFT, PLAN) == []
+    for key, value in (("city_id", 999), ("stock", 399), ("name", "Other")):
+        bad = deepcopy(plan)
+        bad["city_balances"][0][key] = value
+        with pytest.raises(ValueError):
+            validate_distribution(draft, bad)
+    bad = deepcopy(plan)
+    bad["city_balances"].pop()
+    with pytest.raises(ValueError):
+        validate_distribution(draft, bad)
+    bad = deepcopy(plan)
+    bad["city_balances"][1]["space"] = 499
+    with pytest.raises(ValueError):
+        validate_distribution(draft, bad)

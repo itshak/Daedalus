@@ -37,6 +37,14 @@ def test_layout_preview_stale_busy_and_single_attempt(monkeypatch):
     plan = layouts.preview_native_layout(session, 1, 2)
     assert plan["ready"] and len(plan["moves"]) == 1
     assert validate_layout_plan(1, 2, plan)["config"] == plan["config"]
+    assert validate_layout_plan(1, 2, plan)["layout"] == plan["layout"]
+    assert [r["building"] for r in plan["layout"]["projected"]] == ["townHall", "warehouse", "academy"]
+    from copy import deepcopy
+
+    corrupted = deepcopy(plan)
+    corrupted["layout"]["projected"][1]["level"] = 99
+    with pytest.raises(ValueError, match="Projected slots"):
+        validate_layout_plan(1, 2, corrupted)
     assert not session.post.called
     cities[1]["position"][1]["level"] = 2
     with pytest.raises(ValueError, match="stale"):
@@ -104,6 +112,8 @@ def test_layout_ticket_account_scope_and_no_generic_launch(monkeypatch, tmp_path
         assert plan.status_code == 200, plan.text
         plan = plan.json()
         assert plan["ready"] and "config" not in plan
+        assert len(plan["layout"]["current"]) == 3
+        assert plan["layout"]["projected"][1]["building"] == "warehouse"
         payload = {"preview_id": plan["preview_id"], "request_id": str(uuid.uuid4()), "confirmed": True}
         url = "/api/v1/accounts/alpha/tasks/layout-start"
         assert client.post(url.replace("alpha", "beta"), headers=auth, json=payload).status_code == 409

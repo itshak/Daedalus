@@ -1402,12 +1402,35 @@ class OperationsPage(QWidget):
         self.table.itemSelectionChanged.connect(self._update_configure)
         self.table.cellDoubleClicked.connect(lambda *_args: self._configure_selected())
         layout.addWidget(self.table, 1)
-        # Leave read-only mode explicit for accessibility and callers without
-        # showing a permanent disclaimer above the table.
-        self.status_label = CaptionLabel(
-            "Read-only catalog. Background tasks can be configured in Automations."
-        )
-        self.status_label.hide()
+        self.status_label = CaptionLabel("Read-only catalog. Select an operation to see its account scope and where to use it.")
+        self.status_label.setWordWrap(True)
+        self.status_label.setAccessibleName("Operation execution boundary")
+        layout.addWidget(self.status_label)
+
+    @staticmethod
+    def _boundary(record: dict[str, object]) -> tuple[str, str]:
+        workflow = record.get("workflow")
+        if not isinstance(workflow, dict):
+            return "Not reported", "This backend did not report an execution scope. Configure only supported native commands."
+        desktop = workflow.get("desktop")
+        review = workflow.get("review")
+        name = record.get("name")
+        if desktop == "native":
+            multi = (name != "vacationMode" and isinstance(workflow.get("scopes"), list)
+                     and "selected" in workflow["scopes"] and "all" in workflow["scopes"])
+            if multi:
+                return "Native · multi-account", "Choose all or selected enabled accounts. Each account requires its own readiness check and applicable review; partial coverage is not live acceptance."
+            return "Native · one account", ("Choose one account. Vacation mode requires an explicit account-specific review and is never defaulted to all." if name == "vacationMode" else "Choose one account; this command does not share a launch across accounts.")
+        if desktop == "protected_local":
+            return "Protected local", "Use the explicit account sign-in or session recovery workflow in Accounts. No credential export or multi-account secret transfer."
+        if desktop == "existing_view" and review == "admin_review":
+            return "Protected settings", "Use Settings for supported protected administration. Arbitrary engine commands, code loading and insecure service exposure are not available in Automations."
+        if desktop == "existing_view":
+            view = {"military": "Military", "overview": "Overview", "activity": "Activity", "settings": "Settings"}.get(workflow.get("view"), "the existing view")
+            if name == "killTasks":
+                return "Task management", "Use Activity to select and review individual running or queued tasks. No automatic all-stop."
+            return "Read-only view", f"Use {view} for this report or status. It does not start an automation."
+        return "Unavailable", "No supported native adapter is reported. This catalog does not authorize execution."
 
     def _update_configure(self) -> None:
         row = self.table.currentRow()
@@ -1419,6 +1442,8 @@ class OperationsPage(QWidget):
             bool(item is not None and item.text() == "background_task"
                  and (not isinstance(workflow, dict) or workflow.get("desktop") == "native"))
         )
+        self.status_label.setText(self._boundary(record)[1] if record else
+                                  "Read-only catalog. Select an operation to see its account scope and where to use it.")
 
     def _configure_selected(self) -> None:
         row = self.table.currentRow()
@@ -1447,13 +1472,7 @@ class OperationsPage(QWidget):
                     item.get("kind") or "",
                     item.get("module") or "",
                     ", ".join(str(value) for value in (item.get("parameters") or [])),
-                    {
-                        "native": "Native settings (partial parity)",
-                        "existing_view": "Existing view",
-                        "protected_local": "Protected local workflow",
-                        "pending": "Adapter not available",
-                    }.get(item.get("workflow", {}).get("desktop"), "Not reported")
-                    if isinstance(item.get("workflow"), dict) else "Not reported",
+                    self._boundary(item)[0],
                 ]
                 for item in filtered
             ],

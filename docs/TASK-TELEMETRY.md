@@ -21,3 +21,24 @@ To roll back, stop observation using the feature flag and keep the private journ
 The focused offline suite exercises receipt identity, queue transitions, migration, recovery binding, upstream warehouse multi-load acceptance, recruitment boundaries, deterministic replay, retention and scoped cursors. Synthetic browser coverage includes authenticated viewer access, revocation, cross-account response rejection, absence of secret storage, keyboard navigation, and Russian mobile rendering in dark mode. Native tests cover detail and export in compact and normal windows in both themes. End-to-end IPC, controller, HTTP and native DTO tests use only loopback synthetic fixtures. Full CI, approved staging and owner acceptance remain separate gates; no live game activity or release is claimed.
 
 Accepted resource throughput uses the sum of completed, gap-free observed run durations (milliseconds), not wall time or delivered cargo. Active time means observed run time less paired observed waits, not independently verified game-active time. Inter-run gaps are not confirmed disconnection; disconnected duration remains unknown without a verified interval. Construction costs and trained units remain unknown where the existing upstream boundary only observes an accepted request. The detailed event timeline retains the building slot, level and recruitment batch/unit IDs.
+
+## Client refresh and failure boundaries
+
+Same-scope manual refresh no longer clears the native table before a response.
+A successfully authenticated, validated group response may explicitly mark
+an account's telemetry unavailable. Both clients retain only that account's
+previous observations, visibly label them stale, exclude them from current
+summary counts, and disable partial CSV export and stale detail/pagination
+requests. A rejected, malformed or otherwise unverified group response is
+not evidence of authorized temporary unavailability; old rows for that group
+are discarded. Scope changes invalidate old requests and results. Native
+pagination releases the polling guard on both completion and failure; queued
+controls continue to use the authoritative scheduler rather than telemetry.
+
+The separate native technical receipt view also offers recent receipts
+for all selected accounts (2–32 accounts, up to ten receipts per account).
+It is independent of the telemetry flag and uses existing authenticated
+receipt reads. A partial response identifies unavailable accounts and
+disables CSV export. An authorization rejection clears all group results.
+Select an individual account for older pages; the combined snapshot is
+not a complete audit or proof of actual execution.

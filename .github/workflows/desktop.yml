@@ -38,6 +38,8 @@ jobs:
           done
           python -m pytest -q tests/test_task_page.py tests/test_native_task_editors.py tests/test_live_auth_gui.py
           python -m pytest -q tests/test_selenium_warehouse_login.py tests/test_selenium_isolated_process.py tests/test_selenium_login_gui.py
+      - name: Verify combined native window lifecycle and production review
+        run: python -m pytest -q tests/test_desktop_account_scopes.py tests/test_desktop_task_monitor.py tests/test_desktop_theme.py tests/test_desktop_worker_presets.py
       - name: Confirm desktop CLI is installed
         run: python -c "from daedalus.desktop import main; assert callable(main)"
       - name: Verify optional synthetic screenshot harness is available
@@ -91,7 +93,7 @@ jobs:
       - name: Generate and validate synthetic captures
         run: |
           python scripts/capture_native_ui.py --output-dir "${RUNNER_TEMP}/daedalus-synthetic-screenshots"
-          python -c 'from pathlib import Path; import os; from PySide6.QtGui import QImage; paths=list((Path(os.environ["RUNNER_TEMP"])/"daedalus-synthetic-screenshots").glob("*.png")); assert len(paths)==142; assert all(not QImage(str(p)).isNull() and QImage(str(p)).width()>=900 and QImage(str(p)).height()>=650 for p in paths)'
+          python -c 'from pathlib import Path; import os; from PySide6.QtGui import QImage; paths=list((Path(os.environ["RUNNER_TEMP"])/"daedalus-synthetic-screenshots").glob("*.png")); assert len(paths)==158; assert all(not QImage(str(p)).isNull() and QImage(str(p)).width()>=900 and QImage(str(p)).height()>=650 for p in paths)'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: synthetic-desktop-screenshots

@@ -161,3 +161,25 @@ def test_demo_client_handles_health_and_synthetic_accounts():
         assert desktop.health()["mode"] == "synthetic_demo"
         assert desktop.accounts()[0]["synthetic"] is True
         assert desktop.warehouses("demo_alpha")[0]["city_name"].startswith("DEMO ")
+
+
+def test_frozen_demo_capabilities_use_snapshot_not_engine(tmp_path, monkeypatch):
+    import json
+    import sys
+
+    from daedalus.engine_registry import inspect_engine
+
+    rows = [cap.to_dict() for cap in inspect_engine()]
+    root = tmp_path / "daedalus"
+    root.mkdir()
+    (root / "demo_engine_inventory.json").write_text(json.dumps(rows))
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    # A frozen client has no live engine source tree.
+    monkeypatch.setattr("daedalus.api.inspect_engine", lambda: pytest.fail("Unexpected live engine discovery"))
+    with TestClient(create_app(demo_mode=True, api_token=TOKEN)) as client:
+        result = client.get("/api/v1/capabilities", headers={"Authorization": f"Bearer {TOKEN}"})
+        assert result.status_code == 200
+        data = result.json()
+        assert data["synthetic_demo"] is True and data["structured_engine_dispatch"] is False
+        assert {item["name"] for item in data["operations"]} == {item["name"] for item in rows}

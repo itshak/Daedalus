@@ -62,3 +62,43 @@ def demo_cities(account_id: str) -> list[dict[str, object]]:
          "coords": warehouse.island, "tradegood": "demo"}
         for warehouse in demo_warehouses(account_id)
     ]
+
+
+def demo_engine_inventory() -> list[dict[str, object]]:
+    """Source-derived inventory, even inside a frozen desktop-only bundle.
+
+    This snapshot is used exclusively for synthetic read-only capabilities.
+    It cannot establish a real engine installation or enable task dispatch.
+    """
+    import json
+    import sys
+    from pathlib import Path
+
+    from daedalus.engine_registry import inspect_engine
+
+    if not getattr(sys, "frozen", False):
+        return [item.to_dict() for item in inspect_engine()]
+    root = getattr(sys, "_MEIPASS", None)
+    if not isinstance(root, str):
+        raise TypeError("Synthetic capability snapshot unavailable")
+    path = Path(root) / "daedalus" / "demo_engine_inventory.json"
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(512 * 1024 + 1)
+        if len(raw) > 512 * 1024:
+            raise ValueError("Snapshot exceeds limit")
+        rows = json.loads(raw)
+        if (not isinstance(rows, list) or not 1 <= len(rows) <= 200
+                or any(not isinstance(row, dict)
+                       or set(row) != {"name", "kind", "module", "menu_codes", "parameters", "config_fields", "structured_cli"}
+                       or not isinstance(row["name"], str)
+                       or row["kind"] not in ("background_task", "interactive_menu")
+                       or row["structured_cli"] is not False
+                       or not isinstance(row["config_fields"], list)
+                       or not isinstance(row["parameters"], list)
+                       or not isinstance(row["menu_codes"], list) for row in rows)
+                or len({row["name"] for row in rows}) != len(rows)):
+            raise ValueError("Invalid synthetic capability snapshot")
+    except (OSError, ValueError, TypeError) as exc:
+        raise RuntimeError("Synthetic capability snapshot unavailable") from exc
+    return rows

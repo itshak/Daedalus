@@ -110,6 +110,27 @@ class DaedalusClient:
             # Only recognize a specifically audited, nonsecret error string.
             # Never surface arbitrary server messages, which may contain
             # session data or tokens from older engine versions.
+            preview_errors = {
+                "/worker-plan": {
+                    422: {"Invalid worker draft", "Worker preview rejected"},
+                    503: {"Real worker planner unavailable", "Worker preview unavailable",
+                          "Protected production journal unavailable", "Current worker allocations unavailable"},
+                },
+                "/construction-preview": {
+                    422: {"Invalid city", "Choose valid building targets", "Invalid building target",
+                          "Construction preview rejected invalid city or targets"},
+                    503: {"Real construction planner unavailable",
+                          "Authenticated construction preview unavailable"},
+                },
+            }
+            for suffix, errors in preview_errors.items():
+                if path.endswith(suffix):
+                    try:
+                        detail = response.json().get("detail")
+                    except (TypeError, ValueError, AttributeError):
+                        detail = None
+                    if isinstance(detail, str) and detail in errors.get(response.status_code, set()):
+                        raise APIConnectionError(detail, response.status_code)
             if response.status_code in {409, 422}:
                 try:
                     detail = response.json().get("detail")
@@ -265,6 +286,30 @@ class DaedalusClient:
         except ValueError as exc:
             raise APIConnectionError("Invalid server activity") from exc
 
+    def activity_scope(self, accounts, *, status="all"):
+        """Bounded latest receipt pages, using only authorized account reads."""
+        from daedalus.activity_history import validate_activity_query
+
+        if (not isinstance(accounts, list) or not 1 <= len(accounts) <= 32
+                or not all(isinstance(a, str) and _ACCOUNT_ID.fullmatch(a) for a in accounts)
+                or len(accounts) != len(set(accounts))):
+            raise ValueError("Select 1 to 32 distinct accounts")
+        validate_activity_query(None, 10, status)
+        pages, unavailable = [], []
+        for index, aid in enumerate(accounts):
+            try:
+                pages.append(self.activity(aid, limit=10, status=status))
+            except APIConnectionError as exc:
+                unavailable.append(aid)
+                # A transport failure or revoked authorization may affect the
+                # whole connection. Do not multiply timeouts or denied reads.
+                if exc.status_code == 401:
+                    return {"pages": [], "unavailable": list(accounts)}
+                if isinstance(exc.__cause__, httpx.RequestError):
+                    unavailable.extend(accounts[index + 1:])
+                    break
+        return {"pages": pages, "unavailable": unavailable}
+
     def logical_tasks_scope(self, accounts, *, status="all", since=None, until=None):
         from urllib.parse import urlencode
 
@@ -273,7 +318,7 @@ class DaedalusClient:
         if (not accounts or len(accounts) != len(set(accounts))
                 or not all(_ACCOUNT_ID.fullmatch(a) for a in accounts) or status not in CATEGORIES):
             raise ValueError("Invalid task scope")
-        result = {"pages": [], "unavailable": []}
+        result = {"pages": [], "unavailable": [], "retainable": []}
         for start in range(0, len(accounts), 32):
             chunk = accounts[start:start+32]
             params = {"accounts": ",".join(chunk), "status": status}
@@ -283,8 +328,11 @@ class DaedalusClient:
             except (ValueError, APIConnectionError):
                 result["unavailable"].extend(chunk)
             else:
-                for key, values in result.items():
-                    values.extend(data[key])
+                result["pages"].extend(data["pages"])
+                result["unavailable"].extend(data["unavailable"])
+                # Only the validated, authorized group response can establish
+                # that an account's telemetry is temporarily unavailable.
+                result["retainable"].extend(data["unavailable"])
         return result
 
     def logical_task_detail(self, account_id, logical_id, *, cursor=None):
@@ -947,6 +995,13 @@ class DaedalusClient:
                                or type(data.get("expires_in")) is not int
                                or not 1 <= data["expires_in"] <= 120))):
             raise APIConnectionError("Backend returned invalid layout preview")
+        if "layout" in data:
+            from daedalus.reviewed_operations import validate_layout_projection
+
+            try:
+                data["layout"] = validate_layout_projection(data["layout"], moves)
+            except ValueError as exc:
+                raise APIConnectionError("Backend returned invalid layout projection") from exc
         return data
 
     def production_runs(self, account_id: str) -> dict[str, object]:
