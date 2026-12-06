@@ -24,6 +24,11 @@ def synthetic_engine(msg):
     action = msg["action"]
     if action == "list_sessions":
         return {"status": "ok", "sessions": [identity]}
+    if action == "validate_session_existing":
+        assert msg["world"] == identity["world"]
+        assert msg["player"] == identity["player"]
+        return {"status": "ok", "world": identity["world"], "username": identity["player"],
+                "session_valid": True, "player_attested": True}
     if action == "task_preflight_existing":
         return {"status": "ok", **identity, "task": msg["task"],
                 "ready": True, "reason": "none", "notifications_required": False,
@@ -96,8 +101,9 @@ def test_desktop_task_lifecycle_full_stack_without_real_game(tmp_path):
             tasks.close()
 
         assert [call["action"] for call in ipc_calls] == [
-            "task_preflight_existing", "list_sessions", "task_preflight_existing",
-            "list_sessions", "start_task_existing", "list_tasks_existing", "stop_task_existing",
+            "task_preflight_existing", "list_sessions", "list_sessions",
+            "validate_session_existing", "task_preflight_existing", "list_sessions",
+            "start_task_existing", "list_tasks_existing", "stop_task_existing",
         ]
         assert sum(call["action"] == "start_task_existing" for call in ipc_calls) == 1
         assert not any("email" in call for call in ipc_calls)

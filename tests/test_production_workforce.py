@@ -515,3 +515,22 @@ def test_cookie_assignment_prepost_refusal_is_distinct_from_unknown_post_outcome
         _submit_worker_assignment(session, "1", "2", "tradegood", None, 900, reviewed=True)
     assert not isinstance(error.value, ReviewedMutationNotSubmitted)
     session.s.post.assert_called_once()
+
+
+def test_priority_missing_current_returns_fixed_reason_through_worker_ipc(monkeypatch):
+    from types import SimpleNamespace
+
+    from ikabot.function import productionWorkforce as module
+    from ikabot.helpers.ipc import IPCServer
+
+    sample = observed()
+    sample["sites"]["resource"]["current"] = None
+    session = SimpleNamespace(mundo=1, servidor="en", username="Example")
+    monkeypatch.setattr(module, "read_city_production", lambda *_: sample)
+    server = SimpleNamespace(_existing_session=lambda _: session)
+    result = IPCServer._preview_workers_existing(server, {
+        "task": "modifyProduction", "city_id": 1,
+        "priority": [{"city_id": 1, "draft": draft()}],
+    })
+    assert result == {"status": "error", "error": "Production preview unavailable",
+                      "reason": "production_current_unknown"}

@@ -9,7 +9,7 @@ from ikabot.helpers import planRoutes as routes
 
 from daedalus.accounts import Account
 from daedalus.engine_ipc import ControlledIPCClient, EngineIPCUnavailable
-from daedalus.fill_warehouse_review import draft_fill, validate_fill
+from daedalus.fill_warehouse_review import draft_fill, fill_summary, validate_fill
 from daedalus.recovery_reconcile import restart_class_for
 
 REAL_WAIT_FOR_ARRIVAL = routes.waitForArrival
@@ -223,6 +223,33 @@ def test_fill_preview_actual_worker_handler_to_controller_api(offline, monkeypat
             assert [r["action"] for r in requests] == [
                 "task_preflight_existing", "list_tasks_existing", "list_sessions", "list_cities_existing", "preview_fill_existing",
             ]
+
+            from daedalus.operation_previews import OperationPreviews
+
+            issued = []
+            issue = OperationPreviews.issue
+
+            def capture_ticket(self, account_id, operation, config):
+                issued.append(dict(config))
+                return issue(self, account_id, operation, config)
+
+            monkeypatch.setattr(OperationPreviews, "issue", capture_ticket)
+            constrained = {**DRAFT, "source_city_ids": [101, 102], "source_reserve": 80, "target_stock": 440}
+            response = client.post(path, headers=headers, json={**payload, "draft": constrained})
+            assert response.status_code == 200, response.text
+            result = validate_ticket(response.json(), "alpha", "fillCityWarehouse", constrained)
+            assert result["observation"]["amount"] == 70
+            assert issued[-1] == {**DRAFT, "source_reserve": 80, "target_stock": 440,
+                                 "reviewed_sources": [{"city_id": 101, "amount": 20},
+                                                      {"city_id": 102, "amount": 50}]}
+
+            limited = {**DRAFT, "source_city_ids": [101]}
+            response = client.post(path, headers=headers, json={**payload, "draft": limited})
+            assert response.status_code == 200, response.text
+            result = validate_ticket(response.json(), "alpha", "fillCityWarehouse", limited)
+            assert [r["city_id"] for r in result["observation"]["sources"]] == [101]
+            assert result["observation"]["amount"] == 100
+            assert result["recovery_reason"] == "warehouse_recovery_unavailable"
 
             def bad_source(_s, cid):
                 if cid == 102:
@@ -830,3 +857,104 @@ def test_uncertain_warehouse_not_advertised_as_restartable(checkpointed_fill):
     assert result["manual_review"] == 1
     assert result["desired_jobs"] == 1
     assert db.fixed_transfer_progress(account, config, task="fillCityWarehouse")["uncertain"]
+
+def test_fill_review_projects_stock_and_separate_source_loads(offline):
+    observation = worker.preview_fill(offline, DRAFT)
+    summary = fill_summary(DRAFT, observation)
+    assert "Projected destination stock: 500; remaining free space: 0" in summary
+    assert "Athens: 100 → 0 (send 100)" in summary
+    assert "Sparta: 200 → 170 (send 30)" in summary
+    assert "First source load at observed availability: up to 100" in summary
+    assert "minimum loads with full fleet: 2" in summary
+    assert "No ETA" in summary
+    offline.post.assert_not_called()
+
+
+def test_fill_review_distinguishes_busy_fleet_shortfall_and_incoming_overflow(offline, monkeypatch):
+    monkeypatch.setattr(worker, "getAvailableShips", lambda _s: 0)
+    summary = fill_summary(DRAFT, worker.preview_fill(offline, DRAFT))
+    assert "up to 0" in summary
+    assert "Fleet busy" in summary
+    monkeypatch.setattr(worker, "incoming_amount", lambda *_: 160)
+    summary = fill_summary(DRAFT, worker.preview_fill(offline, DRAFT))
+    assert "Incoming cargo exceeds observed free space by 10" in summary
+    assert "Projected destination stock: 500" in summary
+    assert "First source load" not in summary
+    monkeypatch.setattr(worker, "incoming_amount", lambda *_: 20)
+    monkeypatch.setitem(CITIES, 102, {**CITIES[102], "availableResources": [0, 0, 10, 0, 0]})
+    summary = fill_summary(DRAFT, worker.preview_fill(offline, DRAFT))
+    assert "Projected destination stock: 480; remaining free space: 20" in summary
+    assert "Unfilled storage: 20" in summary
+    offline.post.assert_not_called()
+
+def test_selected_fill_sources_are_exact_and_never_fall_back(offline, monkeypatch):
+    draft = draft_fill({**DRAFT, "source_city_ids": ["101"]})
+    assert draft["source_city_ids"] == [101]
+    obs = worker.preview_fill(offline, draft)
+    assert [r["city_id"] for r in obs["sources"]] == [101]
+    assert obs["amount"] == 100
+    assert validate_fill(draft, obs) == obs
+    assert "selected owned cities only" in fill_summary(draft, obs)
+    with pytest.raises(ValueError):
+        validate_fill(draft, worker.preview_fill(offline, DRAFT))
+    for selection in ([], [103], [101, 101], [True]):
+        with pytest.raises(ValueError):
+            draft_fill({**DRAFT, "source_city_ids": selection})
+    with pytest.raises(worker.FillPreviewError, match="fill_scope_changed"):
+        worker.preview_fill(offline, {**DRAFT, "source_city_ids": [999]})
+    ipc = ControlledIPCClient()
+    account = Account("alpha", "s1-en", "Mine", "Mine", True)
+    monkeypatch.setattr(ipc, "cities", lambda _a: [{"id": i} for i in NAMES])
+    exchange = Mock(return_value={"world": "s1-en", "username": "Mine", "result": obs})
+    monkeypatch.setattr(ipc, "_exchange", exchange)
+    assert ipc.fill_preview(account, draft) == obs
+    exchange.reset_mock()
+    with pytest.raises(EngineIPCUnavailable):
+        ipc.fill_preview(account, {**DRAFT, "source_city_ids": [999]})
+    exchange.assert_not_called()
+    offline.post.assert_not_called()
+
+def test_fill_limits_bound_preview_and_fresh_load(offline, monkeypatch):
+    draft = draft_fill({**DRAFT, "source_reserve": 80, "target_stock": 440})
+    obs = worker.preview_fill(offline, draft)
+    assert obs["budget"] == 70
+    assert [r["amount"] for r in obs["sources"]] == [20, 50]
+    assert validate_fill(draft, obs) == obs
+    assert "Destination stock target: 440" in fill_summary(draft, obs)
+    assert "remaining free space: 60" in fill_summary(draft, obs)
+    with pytest.raises(ValueError):
+        validate_fill(draft, worker.preview_fill(offline, DRAFT))
+    policy = worker._WarehousePolicy(offline, 103, "marble", False, 80, 440)
+    assert policy.limit(CITIES[101], CITIES[103], "8", [0, 0, 100, 0, 0]) == [0, 0, 20, 0, 0]
+    monkeypatch.setitem(CITIES, 101, {**CITIES[101], "availableResources": [0, 0, 90, 0, 0]})
+    with pytest.raises(ValueError, match="Source reserve changed"):
+        policy.before_send(101, 103, "8", [0, 0, 20, 0, 0])
+    monkeypatch.setattr(worker, "incoming_amount", lambda *_: 90)
+    assert policy.before_wait(101, 103) is False
+    offline.post.assert_not_called()
+
+
+def test_fill_limits_survive_review_and_recovery(offline, checkpointed_fill, monkeypatch):
+    from uuid import uuid4
+
+    from daedalus.recovery_reconcile import canonical_warehouse_fill, warehouse_fill_plan
+
+    account, old, db, _ = checkpointed_fill
+    config = {**old, "transfer_id": str(uuid4()), "source_reserve": 100, "target_stock": 440}
+    assert canonical_warehouse_fill(config) == canonical_warehouse_fill(old)
+    db.prepare_fixed_transfer(account, config, task="fillCityWarehouse")
+    db.finish_fixed_transfer(account, config["transfer_id"], status="started", task_id="synthetic-limits")
+    ipc = Mock()
+    ipc.cities.return_value = [{"id": k} for k in NAMES]
+    ipc.fill_preview.side_effect = lambda _a, draft: worker.preview_fill(offline, draft)
+    plan = warehouse_fill_plan(db, ipc, account, config)
+    assert plan.state == "ready" and plan.config == config
+    assert ipc.fill_preview.call_args.args[1]["source_reserve"] == 100
+    assert ipc.fill_preview.call_args.args[1]["target_stock"] == 440
+    monkeypatch.setattr(worker, "incoming_amount", lambda *_: 90)
+    assert warehouse_fill_plan(db, ipc, account, config).state == "completed"
+    for key in ("target_stock", "source_reserve"):
+        for bad in (-1, True, 10**12 + 1):
+            with pytest.raises(ValueError):
+                draft_fill({**DRAFT, key: bad})
+            assert canonical_warehouse_fill({**config, key: bad}) is None

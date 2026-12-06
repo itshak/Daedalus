@@ -37,6 +37,24 @@ def test_archived_changes_complete_or_have_exact_supersession_dispositions():
                  if line.lstrip().startswith("- [ ] ")]
         mapped = re.findall(r"^\| (\d+)\. (.*?) \| ([^|]+?) \|$", content, re.MULTILINE)
         assert len(mapped) == unchecked
+        if path.parent.name.startswith("2026-12-06-"):
+            successor_id = "complete-daedalus-automation-platform"
+            assert f"`{successor_id}`" in content
+            successor = CHANGES / successor_id / "tasks.md"
+            if not successor.exists():
+                successor = next((CHANGES / "archive").glob(f"*-{successor_id}/tasks.md"))
+            successor_text = successor.read_text(encoding="utf-8")
+            reconciliation = ROOT / "docs" / "AUTOMATION-PLATFORM-RECONCILIATION.md"
+            assert path.parent.name in reconciliation.read_text(encoding="utf-8")
+            for i, (number, text, code) in enumerate(mapped, 1):
+                assert int(number) == i
+                assert text.replace(r"\|", "|") == tasks[i - 1]
+                assert re.fullmatch(r"T(?:0[1-9]|1[0-3])", code)
+                assert re.search(
+                    rf"^## {code} — .*\n- \[[ x]\] {re.escape(tasks[i - 1])}$",
+                    successor_text, re.MULTILINE,
+                )
+            continue
         for i, (number, text, codes) in enumerate(mapped, 1):
             assert int(number) == i
             assert text.replace(r"\|", "|") == tasks[i - 1]
@@ -64,11 +82,14 @@ def test_superseded_delta_requirements_have_canonical_dispositions():
     }
     for record in sorted((CHANGES / "archive").glob("*/consolidation-record.md")):
         change = record.parent.name.split("-", 3)[-1]
+        source_index = index
+        if record.parent.name.startswith("2026-12-06-"):
+            source_index = (ROOT / "docs" / "AUTOMATION-PLATFORM-RECONCILIATION.md").read_text(encoding="utf-8")
         for delta in record.parent.glob("specs/*/spec.md"):
             capability = delta.parent.name
             canonical = (SPECS / capability / "spec.md").read_text(encoding="utf-8")
             for title in re.findall(r"^### Requirement: (.+)$", delta.read_text(encoding="utf-8"), re.MULTILINE):
-                assert f"| {change} | {capability} | {title} |" in index
+                assert f"| {change} | {capability} | {title} |" in source_index
                 assert f"### Requirement: {renamed.get(title, title)}" in canonical.splitlines()
 
 

@@ -61,6 +61,8 @@ class HomePage(QWidget):
         self._demo = False
         self._warehouse_report_note = "Not loaded"
         self._task_report_note = "Not checked"
+        self._warehouse_observed = False
+        self._tasks_observed = False
 
         shell = QVBoxLayout(self)
         shell.setContentsMargins(0, 0, 0, 0)
@@ -180,27 +182,59 @@ class HomePage(QWidget):
     def set_connected(self, connected: bool, *, demo: bool = False) -> None:
         self._connected = connected
         self._demo = demo
-        self._warehouse_report_note = "Not loaded"
-        self._task_report_note = "Not checked"
+        self.reset_reports()
+
+    def reset_reports(self, *, warehouses: bool = True, tasks: bool = True) -> None:
+        if warehouses:
+            self._warehouse_report_note = "Not loaded"
+            self._warehouse_observed = False
+        if tasks:
+            self._task_report_note = "Not checked"
+            self._tasks_observed = False
+        self._update_controls()
+
+    def mark_reports_stale(self, *, warehouses: bool = True, tasks: bool = True) -> None:
+        if warehouses:
+            self._warehouse_report_note = (
+                "Last report stale · refresh required" if self._warehouse_observed
+                else "Warehouse report unavailable"
+            )
+        if tasks:
+            self._task_report_note = (
+                "Last task status stale · refresh required" if self._tasks_observed
+                else "Task status unavailable"
+            )
         self._update_controls()
 
     def set_warehouse_report(self, count: int, unavailable: int = 0) -> None:
+        self._warehouse_observed = count > 0
         self._warehouse_report_note = (
-            f"{count} account reports"
+            (f"{count} account reports" if count or not unavailable else "No verified reports")
             + (f" · {unavailable} unavailable" if unavailable else "")
         )
         self._update_controls()
 
     def set_task_report(self, count: int, unavailable: int = 0) -> None:
+        self._tasks_observed = count > 0
         self._task_report_note = (
-            f"{count} accounts"
+            (f"{count} accounts" if count or not unavailable else "No verified task status")
             + (f" · {unavailable} unavailable" if unavailable else "")
         )
         self._update_controls()
 
     def set_accounts(self, accounts: list[dict[str, object]]) -> None:
         before = self.selected_account_id()
+        previous_identity = {(str(a["id"]), a.get("world"), a.get("player")) for a in self._accounts}
+        previous_authenticated = {str(a["id"]) for a in self._accounts if a.get("session_status") == "authenticated"}
         self._accounts = [dict(a) for a in accounts if a.get("id")]
+        if previous_identity != {(str(a["id"]), a.get("world"), a.get("player")) for a in self._accounts}:
+            self.reset_reports()
+        lost = previous_authenticated - {str(a["id"]) for a in self._accounts if a.get("session_status") == "authenticated"}
+        if lost and previous_identity == {(str(a["id"]), a.get("world"), a.get("player")) for a in self._accounts}:
+            if self._warehouse_observed:
+                self.mark_reports_stale(tasks=False)
+            if self._tasks_observed:
+                self.mark_reports_stale(warehouses=False)
         self._account_ids = [str(a["id"]) for a in self._accounts]
         self.account_combo.blockSignals(True)
         try:
@@ -248,8 +282,10 @@ class HomePage(QWidget):
         authenticated = sum(
             a.get("session_status") == "authenticated" for a in self._accounts
         )
+        unknown = sum(a.get("session_status") in (None, "unknown") for a in self._accounts)
         self.session_metric.setText(
             f"{authenticated} of {len(self._accounts)} authenticated"
+            + (f" · {unknown} unknown" if unknown else "")
             if self._connected and self._accounts
             else "No account sessions available."
         )
@@ -257,9 +293,12 @@ class HomePage(QWidget):
         self.task_metric.setText(self._task_report_note)
         account_id = self.selected_account_id()
         selected = next((a for a in self._accounts if str(a["id"]) == account_id), None)
-        status = str(selected.get("session_status", "not_connected")) if selected else "not_connected"
+        status = str(selected.get("session_status") or "unknown") if selected else "not_connected"
+        if not self._connected:
+            status = "unknown"
         self.selected_status.setText({
-            "authenticated": "Ready: live account session verified",
+            "authenticated": "Ready: live account session verified" if not self._demo else "Synthetic preview session",
+            "unknown": "Session status unknown — refresh Accounts",
             "needs_assistance": "Sign-in needed: open Accounts for recovery help",
             "paused": "Paused: check the session in Accounts",
             "not_connected": "Not connected: select a verified account",

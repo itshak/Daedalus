@@ -26,6 +26,10 @@ The script creates the native PyInstaller `Daedalus.app` bundle from the **check
 
 The `--adhoc-sign` option creates an **ad-hoc signature** suitable for local testing; it is not notarized and is not a Developer ID signature. Gatekeeper may prevent installation by other users, so do not represent this as a production-signed public release.
 
+## Isolated executable smoke test
+
+Run `dist/Daedalus.app/Contents/MacOS/Daedalus --synthetic-smoke` on a Mac with an active desktop session. This explicit test mode uses temporary settings, disables saved connection recovery and starts only the existing loopback synthetic backend. It checks two fictional accounts, combined warehouse results, the 33 native automation editors with dispatch disabled, navigation, theme switching and clean shutdown. It must not be used as evidence of live task execution. The build embeds a source-derived public capability snapshot exclusively for synthetic mode; no game engine or private runtime data is needed for this inventory.
+
 ## macOS drag-and-drop DMG — preferred installation
 
 Daedalus follows BlindBase's **GitHub Releases** distribution model: a verified

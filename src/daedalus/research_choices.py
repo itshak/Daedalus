@@ -25,3 +25,38 @@ def validate_studies(rows):
             or len({row["research_type"] for row in result}) != len(result)):
         raise ValueError("Ambiguous research advisor choices")
     return result
+
+# The upstream experiment prerequisite and CLI affordability calculation use
+# 300,000 crystal. Treat this as a planning unit, not a verified game debit.
+EXPERIMENT_CRYSTAL = 300_000
+
+
+def experiment_budget(rows, qty):
+    """Pure presentation of the selected academies' observed crystal budget."""
+    result = []
+    for row in rows:
+        affordable = row["crystal"] // EXPERIMENT_CRYSTAL
+        if row["crystal"] < EXPERIMENT_CRYSTAL:
+            state = "Insufficient crystal"
+        elif row["cooldown"]:
+            state = "Cooling down"
+        elif row["can_experiment_now"]:
+            state = "Ready now"
+        else:
+            state = "Not ready (eligibility unconfirmed)"
+        result.append({"city_name": row["city_name"], "crystal": row["crystal"],
+                       "affordable": affordable, "state": state})
+    lines = ["Planning basis: 300,000 crystal per experiment (upstream threshold)."]
+    if qty is None:
+        lines.append("Automatic: recurring in selected academies; no fixed total spend.")
+    else:
+        lines.append(f"Requested: {qty:,} experiments; planning budget: {qty * EXPERIMENT_CRYSTAL:,} crystal.")
+        if result:
+            gap = max(0, qty * EXPERIMENT_CRYSTAL - result[0]["crystal"])
+            lines.append(f"Current-stock shortfall: {gap:,} crystal."
+                         + (" Fixed run stops if crystal runs out." if gap else ""))
+    lines.extend(f"{r['city_name']}: {r['crystal']:,} crystal; {r['affordable']:,} experiments "
+                 f"on current stock; {r['state']}." for r in result)
+    lines.append("Approximately four-hour cooldown; no exact completion time or verified debit. "
+                 "Production, incoming cargo and other spending are excluded.")
+    return "\n".join(lines)

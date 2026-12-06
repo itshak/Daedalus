@@ -20,7 +20,6 @@ from qfluentwidgets import (
     NavigationItemPosition,
     PushButton,
     Theme,
-    setTheme,
 )
 
 from daedalus.account_display import account_player_names
@@ -34,6 +33,7 @@ from daedalus.connection_prefs import (
 )
 from daedalus.desktop.account_scope import AccountSelectionDialog
 from daedalus.desktop.appearance_page import AppearancePage
+from daedalus.desktop.batch_history import BatchHistory
 from daedalus.desktop.branding import application_icon
 from daedalus.desktop.design_system import NAV_ICONS
 from daedalus.desktop.home_page import HomePage
@@ -59,6 +59,7 @@ from daedalus.desktop.ssh_tunnel import (
 )
 from daedalus.desktop.task_page import TasksPage
 from daedalus.desktop.task_presentation import BATCH_TASKS
+from daedalus.desktop.theme import change_app_theme
 from daedalus.gui_preferences import (
     GuiPreferenceError,
     GuiPreferences,
@@ -165,6 +166,7 @@ class APIWorker(QThread):
         self.action = action
         self.account_id = account_id
         self.task_payload = task_payload
+        self.batch_history = None
 
     def run(self) -> None:
         try:
@@ -331,10 +333,24 @@ class APIWorker(QThread):
                 result = self.client.capabilities()
             elif self.action == "logical_tasks_scope" and self.task_payload:
                 result = self.client.logical_tasks_scope(self.task_payload["account_ids"], status=self.task_payload["status"], since=self.task_payload.get("since"), until=self.task_payload.get("until"))
+            elif self.action == "logical_task_management" and self.task_payload:
+                result = self.client.tasks(self.task_payload["account_id"])
+            elif self.action == "logical_task_manage_action" and self.task_payload:
+                payload = self.task_payload
+                aid, identifier = payload["account_id"], payload["identifier"]
+                if payload["management_action"] == "stop":
+                    result = self.client.stop_task(aid, identifier)
+                    if (result.get("account_id") != aid or result.get("task_id") != identifier
+                            or result.get("status") not in {"running", "stopping", "stopped", "finished"}):
+                        raise ValueError("Invalid stop receipt")
+                else:
+                    result = self.client.change_queued_task(aid, identifier, payload["management_action"])
             elif self.action == "logical_task_page" and self.task_payload:
                 result = self.client.logical_task_page(self.task_payload["account_id"], status=self.task_payload["status"], cursor=self.task_payload["cursor"], since=self.task_payload.get("since"), until=self.task_payload.get("until"))
             elif self.action == "logical_task_detail" and self.task_payload:
                 result = self.client.logical_task_detail(self.task_payload["account_id"], self.task_payload["logical_id"], cursor=self.task_payload.get("cursor"))
+            elif self.action == "server_activity_scope" and self.task_payload:
+                result = self.client.activity_scope(self.task_payload["account_ids"], status=self.task_payload["status"])
             elif self.action == "server_activity" and self.account_id and self.task_payload:
                 result = self.client.activity(self.account_id, before=self.task_payload["before"],
                                               status=self.task_payload["status"])
@@ -411,14 +427,37 @@ class APIWorker(QThread):
             elif self.action == "production_preview" and self.task_payload:
                 import time
                 grouped = self.task_payload["grouped"]
+                task = self.task_payload.get("task", "modifyProduction")
                 result = []
                 for aid, priority in grouped.items():
-                    review = self.client.worker_preview(aid, priority[0]["city_id"],
-                                                        "modifyProduction", {"priority": priority})
-                    result.append({**review, "deadline": time.monotonic() + review["expires_in"]})
+                    try:
+                        if task == "modifyProduction":
+                            review = self.client.worker_preview(aid, priority[0]["city_id"], task, {"priority": priority})
+                        else:
+                            from daedalus.desktop.production_page import building_worker_request
+                            city_id, draft = building_worker_request(task, priority)
+                            review = self.client.worker_preview(aid, city_id, task, draft)
+                            review = {**review, "plans": review.get("assignments", [review])}
+                        result.append({**review, "deadline": time.monotonic() + review["expires_in"]})
+                    except APIConnectionError as exc:
+                        status = exc.status_code
+                        reason = f"HTTP {status}" if type(status) is int and 400 <= status <= 599 else "Preview unavailable"
+                        # The HTTP client only exposes audited route-specific
+                        # messages. Recheck the allowlist before presenting a
+                        # reason from any alternate client or transport.
+                        safe_reasons = {
+                            422: {"Invalid worker draft", "Worker preview rejected"},
+                            503: {"Real worker planner unavailable", "Worker preview unavailable",
+                                  "Protected production journal unavailable", "Current worker allocations unavailable"},
+                        }
+                        if str(exc) in safe_reasons.get(status, set()):
+                            reason += f" — {exc}"
+                        result.append({"account_id": aid, "error": reason})
+                    except ValueError:
+                        result.append({"account_id": aid, "error": "Invalid production draft"})
             elif self.action == "production_start" and self.task_payload:
                 from daedalus.reviewed_batch import dispatch_reviewed_batch
-                result = dispatch_reviewed_batch(self.client, self.task_payload["entries"])
+                result = dispatch_reviewed_batch(self.client, self.task_payload["entries"], history=self.batch_history)
             elif self.action == "production_cities" and self.account_id:
                 result = self.client.cities(self.account_id)
             elif self.action == "production_inventory" and self.account_id and self.task_payload:
@@ -526,7 +565,7 @@ class APIWorker(QThread):
                         result.append({"account_id": aid, "error": True})
             elif self.action == "reviewed_batch" and self.task_payload is not None:
                 from daedalus.reviewed_batch import dispatch_reviewed_batch
-                result = dispatch_reviewed_batch(self.client, self.task_payload["entries"])
+                result = dispatch_reviewed_batch(self.client, self.task_payload["entries"], history=self.batch_history)
             elif self.action == "task_start_batch" and self.task_payload is not None:
                 import uuid
 
@@ -547,18 +586,26 @@ class APIWorker(QThread):
                     try:
                         readiness = self.client.task_preflight(aid, task)
                         if (readiness.get("ready") is not True
-                                or readiness.get("unresolved_request") is True):
+                                or readiness.get("unresolved_request") is not False):
                             blocked.append({
                                 "account_id": aid,
                                 "reason": str(readiness.get("reason") or "unavailable"),
                             })
                     except (ValueError, APIConnectionError):
                         blocked.append({"account_id": aid, "reason": "unavailable"})
+                history = self.batch_history
+                batch = history.begin([{"account_id": aid, "task": task} for aid in ids]) if history is not None else None
+                if history is not None:
+                    for row in blocked:
+                        history.record(batch, row["account_id"], "blocked",
+                                       reason="unavailable" if row["reason"] == "unavailable" else "prerequisites")
                 submitted = []
                 halted = None
                 if not blocked:
                     for aid in ids:
                         rid = str(uuid.uuid4())
+                        if history is not None:
+                            history.record(batch, aid, "dispatching", request_id=rid)
                         try:
                             receipt = self.client.start_task(
                                 aid, task, config, rid, confirmed=True,
@@ -569,8 +616,12 @@ class APIWorker(QThread):
                             # receipt as uncertain; never launch the next
                             # account or silently label it successful.
                             if (not isinstance(receipt, dict)
-                                    or receipt.get("status") not in {"started", "running"}
-                                    or receipt.get("account_id") not in {None, aid}):
+                                    or receipt.get("status") not in {"started", "running", "queued"}
+                                    or receipt.get("account_id") not in {None, aid}
+                                    or receipt.get("task") not in {None, task}
+                                    or receipt.get("request_id") not in {None, rid}
+                                    or history is not None and (receipt.get("account_id") != aid
+                                        or receipt.get("request_id") != rid or receipt.get("task") != task)):
                                 halted = {"account_id": aid, "request_id": rid,
                                           "status": "unconfirmed"}
                                 break
@@ -584,8 +635,12 @@ class APIWorker(QThread):
                             halted = {"account_id": aid, "request_id": rid,
                                       "status": "unconfirmed"}
                             break
+                        if history is not None:
+                            history.record(batch, aid, "queued" if receipt["status"] == "queued" else "started", request_id=rid)
+                    if halted and history is not None:
+                        history.record(batch, halted["account_id"], "unconfirmed", request_id=halted["request_id"])
                 result = {"submitted": submitted, "blocked": blocked,
-                          "halted": halted, "account_ids": ids}
+                          "halted": halted, "account_ids": ids, **({"batch_id": batch} if batch else {})}
             elif self.action == "task_start" and self.account_id and self.task_payload:
                 payload = self.task_payload
                 result = self.client.start_task(
@@ -734,6 +789,8 @@ class MainWindow(FluentWindow):
         self._authorized_accounts: list[dict[str, object]] = []
         self._working_ids: list[str] | None = None
         self._scope_generation = 0
+        self._warehouse_scope_identity = None
+        self._working_scope_identity = None
         self._pending_scope_refresh = False
         self._manage_all = False
         self._applying_scope = False
@@ -763,7 +820,7 @@ class MainWindow(FluentWindow):
         # One authoritative automation workspace and one catalog instance.
         # Preserve the public operations_page alias for legacy navigation
         # callers without constructing a disconnected second catalog.
-        self.tasks_page = TasksPage(self)
+        self.tasks_page = TasksPage(self, guided_workspace=True)
         self.operations_page = self.tasks_page.catalog_panel
         self._task_views = (self.tasks_page,)
         self.log_page = LogPage(self)
@@ -771,6 +828,7 @@ class MainWindow(FluentWindow):
         self.log_page.server_activity_requested.connect(
             lambda aid, before, status: self._request_server_activity(aid, before, status)
         )
+        self.log_page.server_activity_scope_requested.connect(self._request_server_activity_scope)
         self.connection_page = ConnectionPage(self)
         self.appearance_page = AppearancePage(self)
         self.appearance_page.set_preferences(self._gui_preferences)
@@ -923,10 +981,12 @@ class MainWindow(FluentWindow):
             lambda: self._request("capabilities")
         )
         self.military_page.refresh_requested.connect(self._queue_military_reads)
-        self.production_page.configure_workers.connect(self._configure_catalog_task)
+        self.tasks_page.production_editor_requested.connect(self._open_production_editor)
         self.production_page.refresh_requested.connect(self._queue_production_reads)
         self.production_page.preview_requested.connect(
             lambda grouped: self._request_production_action("production_preview", {"grouped": grouped}))
+        self.production_page.workforce_preview_requested.connect(
+            lambda task, grouped: self._request_production_action("production_preview", {"task": task, "grouped": grouped}))
         self.production_page.start_requested.connect(
             lambda entries: self._request_production_action("production_start", {"entries": entries}))
         self.production_page.history_requested.connect(
@@ -1084,7 +1144,7 @@ class MainWindow(FluentWindow):
         # Keychain access is deferred until the native window has rendered.
         # Only previously approved HTTPS endpoints are auto-connected; an old
         # loopback/SSH URL is never silently revived or migrated to a new host.
-        QTimer.singleShot(0, self._auto_reconnect_securely)
+        QTimer.singleShot(0, self, self._auto_reconnect_securely)
 
     def systemTitleBarRect(self, size: QSize) -> QRect:
         """Preserve the original Mac GUI's traffic-light positioning."""
@@ -1116,6 +1176,7 @@ class MainWindow(FluentWindow):
     def _focus_search(self) -> None:
         if self.stackedWidget.currentWidget() is self.tasks_page:
             self.tasks_page._show_section(0)
+            self.tasks_page.show_action_chooser()
             self.tasks_page.search_input.setFocus(Qt.ShortcutFocusReason)
             self.tasks_page.search_input.selectAll()
 
@@ -1132,7 +1193,7 @@ class MainWindow(FluentWindow):
         self._gui_preferences.theme = str(theme)
         self._gui_preferences.only_220k = values.get("only_220k") is True
         self._gui_preferences.group_by_island = values.get("group_by_island") is True
-        setTheme({"auto": Theme.AUTO, "light": Theme.LIGHT, "dark": Theme.DARK}[theme])
+        change_app_theme({"auto": Theme.AUTO, "light": Theme.LIGHT, "dark": Theme.DARK}[theme])
         self.warehouses_page.set_display_preferences(
             only_220k=self._gui_preferences.only_220k,
             group_by_island=self._gui_preferences.group_by_island,
@@ -1164,7 +1225,24 @@ class MainWindow(FluentWindow):
         self.switchTo(self.tasks_page)
         self._request_task_refresh(account_id)
 
+    def _open_production_editor(self) -> None:
+        name = self.tasks_page.selected_task_name()
+        resource = {"modifyAcademyWorkers": "academy", "modifyTempleWorkers": "temple"}.get(name)
+        if resource is not None or self.production_page.resource_combo.currentData() in {"academy", "temple"}:
+            self.production_page.resource_combo.setCurrentIndex(
+                self.production_page.resource_combo.findData(resource or "all"))
+        self.production_page.set_command_accounts(
+            list(self.tasks_page._bulk_account_ids) if self.tasks_page._bulk_explicit else None
+        )
+        self.switchTo(self.production_page)
+        if self.client is not None and not self.production_page._loading:
+            self.production_page.refresh()
+
     def _configure_catalog_task(self, name: str) -> None:
+        if name in {"modifyProduction", "modifyAcademyWorkers", "modifyTempleWorkers"}:
+            self.tasks_page.select_task(name)
+            self._open_production_editor()
+            return
         self.tasks_page.select_task(name)
         self.switchTo(self.tasks_page)
         account_id = self.tasks_page.selected_account_id()
@@ -1184,7 +1262,7 @@ class MainWindow(FluentWindow):
             aid for aid in ids
             if (record := self.accounts_page.account_record(aid))
             and record.get("enabled") is True
-            and record.get("session_status") != "authenticated"
+            and record.get("session_status") not in {"authenticated", "verification_unavailable"}
         ]
         if (pending and isinstance(self._active_backend_url, str)
                 and self._active_backend_url.startswith("https://")
@@ -1228,7 +1306,7 @@ class MainWindow(FluentWindow):
         for aid in dict.fromkeys(ids):
             record = self.accounts_page.account_record(aid) if isinstance(aid, str) else None
             if (record and record.get("enabled") is True
-                    and record.get("session_status") != "authenticated"
+                    and record.get("session_status") not in {"authenticated", "verification_unavailable"}
                     and isinstance(record.get("world"), str)
                     and isinstance(record.get("player"), str)):
                 self._automatic_login_queue.append(aid)
@@ -1256,7 +1334,7 @@ class MainWindow(FluentWindow):
         self._advance_automatic_login()
 
     def _advance_automatic_login(self) -> None:
-        if not self._automatic_login_active or self._worker is not None:
+        if self._closing_requested or not self._automatic_login_active or self._worker is not None:
             return
         if self._automatic_login_cancelled:
             self._automatic_login_queue.clear()
@@ -1566,7 +1644,7 @@ class MainWindow(FluentWindow):
             return
         if self._automatic_login_needs_credentials:
             self._automatic_login_needs_credentials = False
-            QTimer.singleShot(0, self._prompt_automatic_login_credentials)
+            QTimer.singleShot(0, self, self._prompt_automatic_login_credentials)
             return
         if self._retry_rejected_handoff_visibly():
             return
@@ -1574,7 +1652,7 @@ class MainWindow(FluentWindow):
         # arrive in either order. Advance exactly once after BOTH are idle.
         if self._worker is None and self._automatic_login_pending_advance:
             self._automatic_login_pending_advance = False
-            QTimer.singleShot(0, self._advance_automatic_login)
+            QTimer.singleShot(0, self, self._advance_automatic_login)
 
     def _cancel_selenium_handoff(self, challenge: dict[str, object]) -> None:
         if self._automatic_login_cancel_sent:
@@ -1724,10 +1802,11 @@ class MainWindow(FluentWindow):
         visible = self._authorized_accounts if self._manage_all else scoped
         self._applying_scope = True
         try:
-            self.accounts_page.set_accounts(visible)
-            self.accounts_page.set_report_exclusions(
-                {str(row["id"]) for row in visible} - {str(row["id"]) for row in scoped}
-            )
+            if visible != self.accounts_page._accounts:
+                self.accounts_page.set_accounts(visible)
+            excluded = {str(row["id"]) for row in visible} - {str(row["id"]) for row in scoped}
+            if excluded != self.accounts_page.report_exclusions():
+                self.accounts_page.set_report_exclusions(excluded)
             self.accounts_page.manage_all_button.setText(
                 "Show working scope" if self._manage_all else "Manage all accounts"
             )
@@ -1781,6 +1860,27 @@ class MainWindow(FluentWindow):
         self._save_gui_preferences()
 
     def _apply_working_scope(self) -> None:
+        rows = self._scope_rows()
+        ids = [str(row["id"]) for row in rows]
+        names = account_player_names([{k: row[k] for k in ("id", "player", "world") if k in row} for row in self._authorized_accounts])
+        self.scope_button.setText(
+            f"All accounts ({len(ids)})" if self._working_ids is None
+            else names[ids[0]] if len(ids) == 1 else f"{len(ids)} accounts selected"
+        )
+        self._render_scope_accounts()
+        self.appearance_page.set_report_scope(len(self._authorized_accounts), len(ids))
+        # Identical authorization/session observations (including reordered
+        # account rows) are not a new editing context. In particular a periodic
+        # assistance poll must not destroy in-progress drafts or valid tickets.
+        attached = self.accounts_page._connected_ids
+        identity = (self._active_backend_url, frozenset(
+            (str(row["id"]), str(row.get("world", "")), str(row.get("player", "")),
+             str(row.get("label", "")), row.get("enabled") is True,
+             str(row.get("session_status", "unknown"))) for row in rows
+        ), None if attached is None else frozenset(attached.intersection(ids)))
+        if identity == self._working_scope_identity:
+            return
+        self._working_scope_identity = identity
         self._scope_generation += 1
         self._preflight_queue.clear()
         self._pending_task_refresh = None
@@ -1798,33 +1898,43 @@ class MainWindow(FluentWindow):
         self._pending_shrine = None
         self._pending_piracy = None
         self._pending_construction_preview = None
-        rows = self._scope_rows()
-        ids = [str(row["id"]) for row in rows]
-        names = account_player_names([{k: row[k] for k in ("id", "player", "world") if k in row} for row in self._authorized_accounts])
-        self.scope_button.setText(
-            f"All accounts ({len(ids)})" if self._working_ids is None
-            else names[ids[0]] if len(ids) == 1 else f"{len(ids)} accounts selected"
-        )
-        self._render_scope_accounts()
-        self.warehouses_page.clear_reports()
+        warehouse_identity = (self._active_backend_url, frozenset(
+            (str(row["id"]), str(row.get("world", "")), str(row.get("player", "")))
+            for row in rows
+        ))
+        warehouse_changed = warehouse_identity != self._warehouse_scope_identity
+        if warehouse_changed:
+            self.warehouses_page.clear_reports()
+        self._warehouse_scope_identity = warehouse_identity
         self.military_page.reset_backend_context()
         self.appearance_page.set_admin_accounts(rows)
         self.warehouses_page.set_accounts(rows)
         self.warehouses_page.set_selected_accounts(ids)
         self.military_page.set_accounts(rows)
         self.production_page.set_accounts(rows)
+        self.log_page.invalidate_server_activity()
         self.log_page.set_accounts(rows)
-        self.home_page._warehouse_report_note = "Not loaded"
-        self.home_page._task_report_note = "Not checked"
+        self.log_page.monitor.invalidate_scope()
+        self.home_page.reset_reports(warehouses=warehouse_changed, tasks=True)
         self.home_page.set_accounts(rows)
-        self.appearance_page.set_report_scope(len(self._authorized_accounts), len(ids))
         for view in self._task_views:
             view.set_accounts(rows)
             view.multi_table.setRowCount(0)
             view.multi_summary.setText("Refresh task status for the working scope.")
+        self._restore_batch_history()
+
+    def _restore_batch_history(self):
+        if not self._active_backend_url:
+            return
+        try:
+            history = BatchHistory(self._active_backend_url, self._scope_rows()).recent()
+        except (ValueError, OSError):
+            history = []
+        for view in self._task_views:
+            view.set_batch_history(history)
 
     def _auto_reconnect_securely(self) -> None:
-        if self.client is not None or self._worker is not None:
+        if self._closing_requested or self.client is not None or self._worker is not None:
             return
         try:
             saved = saved_connection()
@@ -1980,10 +2090,25 @@ class MainWindow(FluentWindow):
             self._launch(self.client, "assistance_pending")
 
     def _request_task_monitor(self, action, request):
+        if action == "logical_task_manage_action" and not self.log_page.monitor.management_dispatch_current(request):
+            self.log_page.monitor.unavailable(request, skipped=True)
+            return
+        if (action == "logical_task_manage_action" and self._worker is not None
+                and getattr(self._worker, "action", None) == "logical_task_management"):
+            # Management confirmation is issued inside the read completion
+            # callback. Queue exactly one write for that same connection/scope.
+            self._pending_monitor_action = (self.client, self._scope_generation, request)
+            return
         if self.client is None or self._worker is not None:
-            self.log_page.monitor.unavailable(request)
+            self.log_page.monitor.unavailable(request, skipped=self.client is not None)
             return
         self._request(action, task_payload=request)
+
+    def _request_server_activity_scope(self, request):
+        if self.client is None or self._worker is not None:
+            self.log_page.set_server_activity_scope_unavailable(request)
+            return
+        self._request("server_activity_scope", task_payload=request)
 
     def _request_server_activity(self, account_id, before, status):
         if self.client is None or self._worker is not None:
@@ -2050,7 +2175,7 @@ class MainWindow(FluentWindow):
             self.production_page.finish_refresh()
             return
         allowed = set(self.production_page.eligible_ids())
-        self._pending_production_reads = [(aid, None) for aid in dict.fromkeys(account_ids[:100]) if aid in allowed]
+        self._pending_production_reads = [(aid, None) for aid in dict.fromkeys(account_ids) if aid in allowed]
         self._run_next_production_read()
 
     def _run_next_production_read(self) -> None:
@@ -2070,10 +2195,12 @@ class MainWindow(FluentWindow):
         if kind not in {"military_overview", "military_movements"}:
             return
         if self.client is None:
+            for aid in account_ids:
+                self.military_page.set_unavailable(aid, kind)
             return
         valid = set(self.military_page.selected_account_ids())
         self._pending_military_reads = [
-            (aid, kind) for aid in dict.fromkeys(account_ids[:100])
+            (aid, kind) for aid in dict.fromkeys(account_ids)
             if aid in valid
         ]
         self._run_next_military_read()
@@ -2225,7 +2352,7 @@ class MainWindow(FluentWindow):
 
     def _queue_taverns(self, account_id: str) -> None:
         if (self.client is None or self.tasks_page.selected_account_id() != account_id
-                or self.tasks_page.selected_task_name() != "tavernManager"):
+                or self.tasks_page.selected_task_name() not in {"tavernManager", "alertLowWine"}):
             return
         self._pending_taverns = account_id
         self._run_next_taverns()
@@ -2236,7 +2363,7 @@ class MainWindow(FluentWindow):
         account_id = self._pending_taverns
         self._pending_taverns = None
         if (account_id and self.tasks_page.selected_account_id() == account_id
-                and self.tasks_page.selected_task_name() == "tavernManager"):
+                and self.tasks_page.selected_task_name() in {"tavernManager", "alertLowWine"}):
             self._launch(self.client, "task_taverns", account_id=account_id)
 
     def _queue_miracles(self, account_id: str) -> None:
@@ -2324,6 +2451,13 @@ class MainWindow(FluentWindow):
             client, action, account_id=account_id, task_payload=task_payload, parent=self,
         )
         worker.scope_generation = self._scope_generation
+        if action in {"production_start", "reviewed_batch", "task_start_batch"} and self._active_backend_url:
+            try:
+                worker.batch_history = BatchHistory(self._active_backend_url, self._scope_rows())
+            except (ValueError, OSError):
+                worker.deleteLater()
+                self._on_failed(action, "Batch account identity unavailable")
+                return
         self._worker = worker
         if action == "connect":
             self.connection_page.set_connecting(True)
@@ -2344,10 +2478,17 @@ class MainWindow(FluentWindow):
             action = "connect"
         if action == "connect":
             assert isinstance(payload, dict)
+            # A fresh client may have different authorization even at the same
+            # URL. Only an in-place handshake can retain its private report.
+            replacing_client = (
+                self._pending_client is not None and self._pending_client is not self.client
+            )
             if self._pending_client is not None:
                 if self.client is not None and self.client is not self._pending_client:
                     self.client.close()
                 self.client = self._pending_client
+                self.log_page.reset_backend_context()
+                self.appearance_page.reset_release_status()
                 self._pending_client = None
                 old_tunnel = self._ssh_tunnel
                 self._ssh_tunnel = self._pending_ssh_tunnel
@@ -2374,8 +2515,15 @@ class MainWindow(FluentWindow):
             health = payload.get("health") or {}
             demo = bool(health.get("synthetic_demo") is True)
             self.connection_page.set_connected(True, demo=demo)
+            preserve_report = (
+                not replacing_client
+                and self.client is not None
+                and self.home_page._demo == demo
+            )
+            report_note = self.home_page._warehouse_report_note
             self.home_page.set_connected(True, demo=demo)
-            logger.info("Connected to Daedalus API")
+            if preserve_report:
+                self.home_page._warehouse_report_note = report_note
             self._success_notice(
                 "Connected to Daedalus",
                 "Secure connection verified. You can now open Overview or Accounts.",
@@ -2385,13 +2533,15 @@ class MainWindow(FluentWindow):
                 not demo and browser_capability.get("enabled") is True
             )
             self.warehouses_page.set_demo(demo)
-            self.warehouses_page.clear_reports()
+            if not preserve_report:
+                self.warehouses_page.clear_reports()
             self.setWindowTitle("Daedalus for Ikariam — SYNTHETIC DEMO" if demo else "Daedalus for Ikariam")
             # Report selection must never leak across remote backends.
             self._syncing_report_preferences = True
             try:
                 # SSH forwarding uses a different random local port on every
                 # launch; scope private report choices by the trusted host.
+                self._working_scope_identity = None
                 prior_backend_url = self._active_backend_url
                 self._active_backend_url = (
                     "ssh://" + self._active_ssh_destination
@@ -2400,6 +2550,8 @@ class MainWindow(FluentWindow):
                 )
                 if (prior_backend_url is not None
                         and prior_backend_url != self._active_backend_url):
+                    self.warehouses_page.clear_reports()
+                    self.home_page._warehouse_report_note = "Not loaded"
                     # Equal account IDs on two servers are not equal authority.
                     # Never carry a prior backend's task review, preflight,
                     # selection or cached account summary into the new session.
@@ -2444,7 +2596,7 @@ class MainWindow(FluentWindow):
             self._seen_assistance_ids.clear()
             if enabled:
                 self._assistance_poll.start()
-                QTimer.singleShot(0, self._poll_pending_assistance)
+                QTimer.singleShot(0, self, self._poll_pending_assistance)
             else:
                 self._assistance_poll.stop()
             self.accounts_page.set_editable_config(
@@ -2527,21 +2679,20 @@ class MainWindow(FluentWindow):
             self.accounts_page.set_editable_config(payload)
             logger.info("Account metadata changed after explicit confirmation")
             self._notice("Account metadata saved", "Account metadata updated; refreshing views.")
-            QTimer.singleShot(0, lambda: self._request("accounts"))
+            QTimer.singleShot(0, self, lambda: self._request("accounts"))
         elif action == "monitor_attach":
             assert isinstance(payload, dict)
             self._notice(
                 "Session monitoring enabled",
                 "Existing IkaBot session validated; no new login or task was started.",
             )
-            QTimer.singleShot(0, lambda: self._request("accounts"))
+            QTimer.singleShot(0, self, lambda: self._request("accounts"))
         elif action == "assistance_pending":
             assert isinstance(payload, dict)
             rows = payload.get("accounts")
             if isinstance(rows, list):
                 self.accounts_page.set_connected_ids(payload.get("connected_accounts"))
-                if rows != self.accounts_page._accounts:
-                    self._show_accounts(rows)
+                self._show_accounts(rows)
                 self._recovery_followup = ("recovery_index", "")
             for ticket in payload.get("tickets", []):
                 ticket_id = ticket.get("ticket_id")
@@ -2664,6 +2815,7 @@ class MainWindow(FluentWindow):
         elif action == "connected_accounts":
             assert payload is None or isinstance(payload, list)
             self.accounts_page.set_connected_ids(payload)
+            self._apply_working_scope()
             logger.info("IkaBot existing-session status refreshed")
             self._recovery_followup = ("recovery_index", "")
         elif action == "capabilities":
@@ -2679,10 +2831,15 @@ class MainWindow(FluentWindow):
             self.warehouses_page.set_batch_snapshots(payload)
             successful = sum(
                 isinstance(item, dict) and isinstance(item.get("cities"), list)
-                and not item.get("error") for item in payload
+                and bool(item["cities"]) and not item.get("error") for item in payload
             )
             self.home_page.set_warehouse_report(successful, len(payload) - successful)
-            logger.info("Multi-account warehouse report updated")
+            if successful == len(payload) and successful:
+                logger.info("Multi-account warehouse report updated")
+            elif successful:
+                logger.warning("Multi-account warehouse report partial")
+            else:
+                logger.warning("Multi-account warehouse report unavailable")
         elif action in {"production_history", "production_reconcile_plan"}:
             generation = self._scope_generation
             handler = self.production_page.set_history if action == "production_history" else self.production_page.set_reconciliation
@@ -2690,16 +2847,17 @@ class MainWindow(FluentWindow):
                 if generation != self._scope_generation:
                     return
                 if self._worker is not None:
-                    QTimer.singleShot(50, show_when_idle)
+                    QTimer.singleShot(50, self, show_when_idle)
                     return
                 handler(payload)
-            QTimer.singleShot(0, show_when_idle)
+            QTimer.singleShot(0, self, show_when_idle)
         elif action == "production_reconcile":
             self.production_page.set_reconciled(payload)
         elif action == "production_preview":
             self.production_page.set_reviews(payload)
         elif action == "production_start":
             self.production_page.set_launch_result(payload)
+            self._restore_batch_history()
         elif action == "production_cities":
             aid = getattr(self._worker, "account_id", None)
             if isinstance(aid, str):
@@ -2721,6 +2879,10 @@ class MainWindow(FluentWindow):
             request = getattr(self._worker, "task_payload", None)
             if isinstance(request, dict) and isinstance(payload, dict):
                 self.log_page.monitor.accept(action, request, payload)
+        elif action == "server_activity_scope":
+            request = getattr(self._worker, "task_payload", None)
+            if isinstance(payload, dict) and isinstance(request, dict):
+                self.log_page.set_server_activity_scope(payload, request)
         elif action == "server_activity":
             request = getattr(self._worker, "task_payload", None)
             if isinstance(payload, dict) and isinstance(request, dict):
@@ -2850,6 +3012,8 @@ class MainWindow(FluentWindow):
                     view.set_batch_launch_result(payload)
                 else:
                     view.finish_launch()
+            if payload.get("batch_id"):
+                self._restore_batch_history()
             ids = payload.get("account_ids", [])
             if isinstance(ids, list):
                 self._pending_batch_status = [aid for aid in ids if any(row["id"] == aid for row in self._scope_rows())]
@@ -2903,10 +3067,10 @@ class MainWindow(FluentWindow):
         for row in visible:
             if row.get("id") == account_id:
                 row["session_status"] = "authenticated"
-        self._show_accounts(visible)
         attached = set(self.accounts_page._connected_ids or ())
         attached.add(account_id)
         self.accounts_page.set_connected_ids(sorted(attached))
+        self._show_accounts(visible)
 
     def _show_accounts(self, data: object) -> None:
         assert isinstance(data, list)
@@ -2930,6 +3094,8 @@ class MainWindow(FluentWindow):
 
     def _stale_scope_read(self, action: str) -> bool:
         generation = getattr(self._worker, "scope_generation", self._scope_generation)
+        if action in {"production_start", "production_reconcile"}:
+            return getattr(self._worker, "client", self.client) is not self.client
         return generation != self._scope_generation and (
             action.startswith("task_") and action not in {
                 "task_start", "task_stop", "task_start_batch", "task_reconcile", "task_queue_change",
@@ -2946,16 +3112,16 @@ class MainWindow(FluentWindow):
             )
         self.accounts_page.set_monitoring_enabled(bool(data.get("session_monitoring", False)))
         self.log_page.set_telemetry_enabled(data.get("task_telemetry_version") == 2)
+        self.log_page.monitor.set_management_enabled(bool(data.get("structured_engine_dispatch", False)))
 
     def _on_failed(self, action: str, error: str) -> None:
         if self._stale_scope_read(action):
             return
         if action in {"accounts", "assistance_pending"}:
             self.accounts_page.set_connected_ids(None)
-            rows = [dict(row, session_status="unknown")
-                    for row in self.accounts_page._accounts]
-            if rows != self.accounts_page._accounts:
-                self._show_accounts(rows)
+            rows = [dict(row, session_status="unknown") for row in self._authorized_accounts]
+            self._show_accounts(rows)
+            self.home_page.mark_reports_stale()
         if action == "proxy_profiles":
             self.appearance_page.set_proxy_unavailable(getattr(self._worker, "account_id", None))
         if action == "world_reports":
@@ -2998,7 +3164,9 @@ class MainWindow(FluentWindow):
                 self._automatic_login_failures += 1
                 self._reset_automatic_attempt()
                 self._automatic_login_pending_advance = True
-        if action in {"production_preview", "production_start", "production_history", "production_reconcile_plan", "production_reconcile"}:
+        if action == "production_preview":
+            self.production_page.set_review_unavailable(f"{error}. No assignments started.")
+        elif action in {"production_start", "production_history", "production_reconcile_plan", "production_reconcile"}:
             self.production_page.set_review_unavailable()
         if action in {"production_cities", "production_inventory"}:
             aid = getattr(self._worker, "account_id", None)
@@ -3014,6 +3182,10 @@ class MainWindow(FluentWindow):
             request = getattr(self._worker, "task_payload", None)
             if isinstance(request, dict):
                 self.log_page.monitor.unavailable(request)
+        if action == "server_activity_scope":
+            request = getattr(self._worker, "task_payload", None)
+            if isinstance(request, dict):
+                self.log_page.set_server_activity_scope_unavailable(request)
         if action == "server_activity":
             request = getattr(self._worker, "task_payload", None)
             if isinstance(request, dict):
@@ -3134,13 +3306,15 @@ class MainWindow(FluentWindow):
             request = getattr(worker, "task_payload", None)
             city_id = request.get("city_id") if isinstance(request, dict) else None
             if isinstance(account_id, str) and type(city_id) is int:
-                self.tasks_page.set_construction_preview_unavailable(account_id, city_id)
+                self.tasks_page.set_construction_preview_unavailable(account_id, city_id, error)
         if action == "task_preflight":
             worker = self._worker
             request = getattr(worker, "task_payload", None)
             generation = request.get("generation") if isinstance(request, dict) else None
             if generation is None or generation == self.tasks_page._selection_generation:
                 self.tasks_page.set_preflight_unavailable()
+        if action in {"production_start", "task_start_batch", "reviewed_batch"}:
+            self._restore_batch_history()
         if action in {"task_start_batch", "reviewed_batch", "task_start"}:
             for view in self._task_views:
                 view.finish_launch()
@@ -3156,7 +3330,10 @@ class MainWindow(FluentWindow):
             account_id = getattr(self._worker, "account_id", None)
             if isinstance(account_id, str) and any(row["id"] == account_id for row in self._scope_rows()):
                 self._pending_task_refresh = account_id
+        if action == "task_list_batch":
+            self.home_page.mark_reports_stale(warehouses=False)
         if action in {"warehouses", "warehouses_batch", "warehouses_all"}:
+            self.home_page.mark_reports_stale(tasks=False)
             self.warehouses_page.status_label.setText(
                 "Warehouse refresh unavailable: no independently authenticated "
                 "game workers. If the game world is unreachable from the server, "
@@ -3226,6 +3403,16 @@ class MainWindow(FluentWindow):
         self.connection_page.set_connecting(False)
         if self._closing_requested:
             return
+        pending = getattr(self, "_pending_monitor_action", None)
+        self._pending_monitor_action = None
+        if pending is not None:
+            client, generation, request = pending
+            monitor = self.log_page.monitor
+            if (client is self.client and generation == self._scope_generation
+                    and monitor.management_dispatch_current(request)):
+                self._request_task_monitor("logical_task_manage_action", request)
+                return
+            monitor.unavailable(request, skipped=True)
         if self._retry_rejected_handoff_visibly():
             return
         pending_cancel, self._pending_selenium_cancel = self._pending_selenium_cancel, None
@@ -3237,9 +3424,9 @@ class MainWindow(FluentWindow):
         )
         if challenge is not None and self.client is not None:
             if self._automatic_login_active:
-                QTimer.singleShot(0, lambda: self._launch_headless_selenium(challenge))
+                QTimer.singleShot(0, self, lambda: self._launch_headless_selenium(challenge))
             else:
-                QTimer.singleShot(0, lambda: self._open_native_browser_login(challenge))
+                QTimer.singleShot(0, self, lambda: self._open_native_browser_login(challenge))
             return
         followup, self._recovery_followup = self._recovery_followup, None
         if followup is not None and self.client is not None:
@@ -3256,7 +3443,7 @@ class MainWindow(FluentWindow):
         if (self._worker is None and self._selenium_worker is None
                 and self._automatic_login_pending_advance):
             self._automatic_login_pending_advance = False
-            QTimer.singleShot(0, self._advance_automatic_login)
+            QTimer.singleShot(0, self, self._advance_automatic_login)
         if self._worker is None and not self._automatic_login_active:
             self._run_next_military_read()
         if self._worker is None and not self._automatic_login_active and self._pending_production_reads:
@@ -3330,14 +3517,14 @@ class MainWindow(FluentWindow):
                 # the supervisor exits; do not require another Cmd+Q.
                 event.ignore()
                 self._selenium_worker.finished.connect(
-                    lambda: QTimer.singleShot(0, self.close)
+                    lambda: QTimer.singleShot(0, self, self.close)
                 )
                 return
         if self._worker is not None and self._worker.isRunning():
             # API requests may be in flight; never block Qt for 9 seconds.
             # Once the bounded HTTP request finishes, close automatically.
             event.ignore()
-            self._worker.finished.connect(lambda: QTimer.singleShot(0, self.close))
+            self._worker.finished.connect(lambda: QTimer.singleShot(0, self, self.close))
             return
         if self.client is not None:
             self.client.close()

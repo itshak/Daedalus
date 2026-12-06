@@ -235,3 +235,22 @@ def test_worker_aggregate_api_rejects_foreign_city_and_preserves_projects(monkey
         assert result["preview_id"] and "config" not in result
     finally:
         controller.close()
+
+
+@pytest.mark.parametrize("fields,expected", [
+    ({"ini_value": 42}, 42), ({"ini_value": "42"}, 42),
+    ({"ini_value": "0"}, 0), ({"ini_value": 42, "value": "42"}, 42),
+    ({"ini_value": 42, "value": 25}, None), ({"ini_value": True}, None),
+    ({"ini_value": "4.2"}, None), ({"ini_value": -1}, None),
+    ({"ini_value": 121}, None), ({}, None),
+])
+def test_shared_current_slider_observation(monkeypatch, fields, expected):
+    from ikabot.function.productionWorkforce import _site
+
+    session, slider, _ = fake_game(monkeypatch)
+    slider.pop("value")
+    slider.update(fields)
+    plan = workers.preview_native_workers(session, "modifyProduction", 1, 100, "resource", True)
+    assert plan["current"] == expected
+    assert _site(slider, "resource")["current"] == expected
+    assert not any(call.kwargs for call in session.post.call_args_list)

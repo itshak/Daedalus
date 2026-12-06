@@ -249,3 +249,65 @@ def test_reviewed_multilevel_construction_telemetry_uses_existing_observations(g
     assert events[0]["correlation"] == events[1]["correlation"]
     assert events[2]["correlation"] == events[3]["correlation"]
     assert session.post.call_count == session.get.call_count == 2
+
+
+@pytest.mark.parametrize("duration,expected", [
+    ("1d 2h 3m 4s", 93784), ("1д. 2ч. 3мин. 4сек.", 93784),
+    ("12 ч 5 м", 43500), ("2h неизвестно 3m", None),
+    ("1h 2h", None), ("Unknown", None),
+])
+def test_construction_time_requires_complete_known_units(duration, expected):
+    row = '<td class="level">6</td><td class="costs">100</td><td class="costs">' + duration + '</td>'
+    assert engine._parseConstructionTime(row) == expected
+
+
+def test_resource_icon_digest_is_complete_and_unknown_fails_closed(monkeypatch):
+    import hashlib
+
+    response = Mock()
+    response.__enter__ = Mock(return_value=response)
+    response.__exit__ = Mock(return_value=False)
+    response.iter_content.return_value = [b"synthetic-", b"wood"]
+    monkeypatch.setattr(engine.requests, "get", Mock(return_value=response))
+    monkeypatch.setattr(engine.config, "material_img_hash", [hashlib.md5(b"synthetic-wood").hexdigest(), *["x"]*4])
+    engine.checkhash.cache_clear()
+    try:
+        assert engine.checkhash("https://example.invalid/wood.png") == "wood"
+        response.iter_content.return_value = [b"unknown"]
+        with pytest.raises(ValueError, match="icon unavailable"):
+            engine.checkhash("https://example.invalid/unknown.png")
+    finally:
+        engine.checkhash.cache_clear()
+
+
+@pytest.mark.parametrize("separator", ["", "&"])
+def test_construction_reference_reader_preserves_canonical_read_form(monkeypatch, separator):
+    import json
+
+    from ikabot.helpers.nativeReadForms import validate_url
+
+    session = Mock()
+    session.getSessionData.return_value = {"reduccion_inv_max": True}
+    link = "view=buildingDetail&buildingId=1&helpId=1" + separator
+    reference = ('<div class=" button_building townHall" '
+                 'onmouseover="$(this).addClass(\'hover\');" onmouseout="$(this).removeClass(\'hover\');" '
+                 'onclick="ajaxHandlerCall(\'?' + link + '\');">')
+    costs = ('<th class="costs"><img src="//example.invalid/wood.png"/></th>'
+             '<th class="costs"><img src="//example.invalid/time.png"/></th>'
+             '<td class="level">6</td>\n'
+             '<td class="costs"><div><div>1,000</div></div></td>\n'
+             '<td class="costs">2ч. 3мин.</td>')
+    replies = iter([reference, costs])
+
+    def post(url):
+        validate_url(url)
+        return json.dumps([[], [None, [None, next(replies)]]])
+
+    session.post.side_effect = post
+    monkeypatch.setattr(engine, "checkhash", lambda url: "wood")
+    target = {"building": "townHall"}
+    assert engine.getResourcesNeeded(session, {"id": "1"}, target, 5, 6, [0]*5,
+                                     noninteractive=True) == [1000, 0, 0, 0, 0]
+    assert target["constructionTimes"] == [7380]
+    session.setSessionData.assert_not_called()
+    assert session.post.call_count == 2

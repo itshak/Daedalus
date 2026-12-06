@@ -10,9 +10,11 @@ import json
 import re
 import time
 import uuid
+from typing import ClassVar
 
-from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtWidgets import (
+    QDialog,
     QDoubleSpinBox,
     QFormLayout,
     QGridLayout,
@@ -37,6 +39,7 @@ from qfluentwidgets import (
     ComboBox,
     DoubleSpinBox,
     LineEdit,
+    ListWidget,
     Pivot,
     PrimaryPushButton,
     PushButton,
@@ -133,6 +136,17 @@ def _category(name: str) -> str:
                  if name in names), "Advanced")
 
 
+class _AutomationActionList(ListWidget):
+    """Activate the selected command consistently with a Mac keyboard."""
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter) and self.currentItem() is not None:
+            self.itemActivated.emit(self.currentItem())
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class TasksPage(QWidget):
     refresh_requested = Signal(str)
     preflight_requested = Signal(str, str)
@@ -152,6 +166,7 @@ class TasksPage(QWidget):
     construction_supply_preview_requested = Signal(str, int, object, object)
     donation_preview_requested = Signal(str, object, str)
     worker_preview_requested = Signal(str, str, object, str)
+    production_editor_requested = Signal()
     layout_preview_requested = Signal(str, object, str)
     station_preview_requested = Signal(str, object, str)
     training_preview_requested = Signal(str, object, str)
@@ -170,11 +185,14 @@ class TasksPage(QWidget):
     shrine_requested = Signal(str)
     pirate_fortresses_requested = Signal(str)
 
-    def __init__(self, parent=None, *, workflow: str | None = None) -> None:
+    def __init__(self, parent=None, *, workflow: str | None = None, guided_workspace: bool = False) -> None:
         super().__init__(parent)
         if workflow not in {None, "wine", "construction"}:
             raise ValueError("Unsupported native task workflow")
         self._workflow = workflow
+        self.shared_production_editor = guided_workspace
+        self._guided_workspace = guided_workspace
+        self._editor_open = False
         self._template_filter: str | None = None
         self.setObjectName("tasks_page" if workflow is None else f"{workflow}_page")
         self._account_ids: list[str] = []
@@ -183,7 +201,10 @@ class TasksPage(QWidget):
         self._dispatch_enabled = False
         self._prereq_ready: bool | None = None
         self._selection_generation = 0
+        self._approval_revision = 0
+        self._confirming_launch = False
         self._unresolved = False
+        self._queue_positions: dict[str, tuple[int, int, str]] = {}
         self._config_fields_by_task: dict[str, list[dict[str, object]]] = {}
         self._catalog_operations: list[dict[str, object]] = []
         self._form_inputs: dict[str, QWidget] = {}
@@ -191,13 +212,25 @@ class TasksPage(QWidget):
         self._reviewed = False
         self._pending_launch = False
         self._review_queue = {}
+        self._shared_batch_policy = None
+        self._shared_city_names = {}
+        self._shared_building_targets = None
+        self._pending_building_mapping = None
+        self._pending_new_building = None
+        self._build_option_rows = []
+        self._pending_city_mapping = None
+        self._pending_compound_target = None
+        self._unmatched_city_fields = set()
         self._construction_ticket = None
         self._bulk_account_ids: list[str] = []
         self._bulk_explicit = False
+        self._command_scopes: dict[str, list[str] | None] = {}
+        self._scope_task: str | None = None
         self._account_metadata: list[dict[str, object]] = []
         self._all_account_metadata: list[dict[str, object]] = []
         self._account_names: dict[str, str] = {}
         self._status_account_ids: list[str] = []
+        self._status_selected_ids: list[str] | None = None
         # Authenticated, account-bound read-only city options; never invent IDs.
         self._cities_by_account: dict[str, list[dict[str, object]]] = {}
         self._buildings_scope: tuple[str, int] | None = None
@@ -208,6 +241,7 @@ class TasksPage(QWidget):
         self._city_review_plan: dict[str, object] | None = None
         self._city_review_expires = 0.0
         self._building_rows: list[dict[str, object]] = []
+        self._building_order: list[int] = []
 
         # Large native forms must scroll instead of clipping at 900x650.
         outer = QVBoxLayout(self)
@@ -227,7 +261,19 @@ class TasksPage(QWidget):
         # approval/launch actions visible in a compact, keyboard-reachable
         # footer instead of burying them beneath large live-data tables.
         configure_root = QWidget(self.stack)
-        configure_layout = QVBoxLayout(configure_root)
+        workspace_layout = QHBoxLayout(configure_root)
+        workspace_layout.setContentsMargins(0, 0, 0, 0)
+        workspace_layout.setSpacing(12)
+        self.chooser_panel = QWidget(configure_root)
+        self.chooser_panel.setMaximumWidth(320)
+        chooser_layout = QVBoxLayout(self.chooser_panel)
+        chooser_layout.setContentsMargins(4, 8, 4, 8)
+        chooser_layout.setSpacing(8)
+        workspace_layout.addWidget(self.chooser_panel)
+        self.chooser_panel.hide()
+        self.editor_panel = QWidget(configure_root)
+        workspace_layout.addWidget(self.editor_panel, 1)
+        configure_layout = QVBoxLayout(self.editor_panel)
         configure_layout.setContentsMargins(0, 0, 0, 0)
         configure_layout.setSpacing(0)
         configure_layout.addWidget(scroll, 1)
@@ -244,9 +290,8 @@ class TasksPage(QWidget):
             "Construction automation" if workflow == "construction" else
             "Automations"
         )
-        layout.addWidget(PageHeading(
-            title, "Choose an account and action, then review and start."
-        ))
+        self.command_heading = PageHeading(title, "Choose an action, select its accounts, then review and start.")
+        layout.addWidget(self.command_heading)
         self.status_label = CaptionLabel(
             "Connect to your backend to configure an automation."
         )
@@ -286,7 +331,8 @@ class TasksPage(QWidget):
                 button.hide()
 
         account_row = QHBoxLayout()
-        account_row.addWidget(BodyLabel("Account"))
+        self.account_label = BodyLabel("Edit account")
+        account_row.addWidget(self.account_label)
         self.account_combo = ComboBox()
         self.account_combo.setAccessibleName("Player account for automation")
         self.account_combo.currentIndexChanged.connect(self._account_changed)
@@ -303,7 +349,7 @@ class TasksPage(QWidget):
         self.choose_bulk_button.setAccessibleName("Choose accounts for automation actions")
         self.choose_bulk_button.clicked.connect(self._choose_bulk_accounts)
         account_row.addWidget(self.choose_bulk_button)
-        layout.addLayout(account_row)
+        self.command_scope_row = account_row
         self.view_all_button = PushButton("View all task statuses")
         self.view_all_button.setToolTip("Read-only task status for every configured account, including disabled accounts")
         self.view_all_button.clicked.connect(self._refresh_all)
@@ -312,7 +358,7 @@ class TasksPage(QWidget):
         self.view_selected_button.clicked.connect(self._refresh_selected)
         scope_row.addWidget(self.view_selected_button)
         self.overview_choose_button = PushButton("Choose accounts…")
-        self.overview_choose_button.clicked.connect(self._choose_bulk_accounts)
+        self.overview_choose_button.clicked.connect(self._choose_status_accounts)
         scope_row.addWidget(self.overview_choose_button)
         scope_row.addStretch(1)
 
@@ -329,7 +375,14 @@ class TasksPage(QWidget):
                 onClick=lambda _checked=False, index=index: self.category_combo.setCurrentIndex(index),
             )
         self.group_tabs.setCurrentItem("group-0")
-        layout.addWidget(self.group_tabs)
+        if guided_workspace:
+            self.group_tabs.hide()
+            chooser_layout.addWidget(SubtitleLabel("Choose an automation"))
+            self.category_combo.setAccessibleName("Automation category")
+            chooser_layout.addWidget(self.category_combo)
+            self.category_combo.show()
+        else:
+            layout.addWidget(self.group_tabs)
         filter_row = QHBoxLayout()
         self.search_input = SearchLineEdit()
         self.search_input.setPlaceholderText("Search automations")
@@ -344,7 +397,21 @@ class TasksPage(QWidget):
         self._gallery_open = False
         self.browse_button.clicked.connect(self._toggle_gallery)
         filter_row.addWidget(self.browse_button)
-        layout.addLayout(filter_row)
+        self.action_list = _AutomationActionList(self.chooser_panel)
+        self.action_list.setAccessibleName("Available automation commands")
+        self.action_list.setWordWrap(False)
+        self.action_list.setSpacing(2)
+        self.action_list.itemActivated.connect(self._open_action_item)
+        self.action_list.itemClicked.connect(self._open_action_item)
+        self.action_count = CaptionLabel("")
+        self.action_count.setWordWrap(True)
+        if guided_workspace:
+            chooser_layout.addLayout(filter_row)
+            self.browse_button.hide()
+            chooser_layout.addWidget(self.action_list, 1)
+            chooser_layout.addWidget(self.action_count)
+        else:
+            layout.addLayout(filter_row)
         self.discovery_scroll = QScrollArea(self)
         self.discovery_scroll.setWidgetResizable(True)
         self.discovery_scroll.setFrameShape(QScrollArea.NoFrame)
@@ -363,16 +430,30 @@ class TasksPage(QWidget):
         layout.addWidget(self.discovery_note)
 
         task_row = QHBoxLayout()
-        task_row.addWidget(BodyLabel("Action"))
+        self.action_label = BodyLabel("Action")
+        task_row.addWidget(self.action_label)
         self.task_combo = ComboBox()
         task_row.addWidget(self.task_combo, 1)
         layout.addLayout(task_row)
+        self.editor_back = PushButton("‹ All automations")
+        self.editor_back.setAccessibleName("Back to automation list")
+        self.editor_back.clicked.connect(self.show_action_chooser)
+        layout.addWidget(self.editor_back)
+        self.editor_back.hide()
+        if guided_workspace:
+            self.action_label.hide()
+            self.task_combo.hide()
+        layout.addLayout(self.command_scope_row)
         self.task_description = CaptionLabel(
             "Choose an automation. The game engine checks all parameters before launch."
         )
         self.task_description.setWordWrap(True)
         layout.addWidget(self.task_description)
         self.task_description.hide()
+        self.production_editor_button = PrimaryPushButton("Configure resource workers…")
+        self.production_editor_button.clicked.connect(self.production_editor_requested.emit)
+        self.production_editor_button.hide()
+        layout.addWidget(self.production_editor_button)
         self.expert_note = CaptionLabel("")
         self.expert_note.setWordWrap(True)
         self.expert_note.hide()
@@ -380,7 +461,8 @@ class TasksPage(QWidget):
         self.prerequisite_label = CaptionLabel("Select an automation to check readiness.")
         self.prerequisite_label.setWordWrap(True)
         layout.addWidget(self.prerequisite_label)
-        layout.addWidget(SubtitleLabel("Parameters"))
+        self.parameter_heading = SubtitleLabel("Settings")
+        layout.addWidget(self.parameter_heading)
 
         self.parameter_scroll = QScrollArea()
         self.parameter_scroll.setWidgetResizable(True)
@@ -399,13 +481,30 @@ class TasksPage(QWidget):
         self.building_header = SubtitleLabel("Buildings in this city")
         layout.addWidget(self.building_header)
         self.building_table = _table([
-            "Choose", "Building", "Slot", "Current level", "Target level", "Status"
+            "Choose", "Building", "Slot", "Current level", "Target level", "Status", "Order"
         ])
         self.building_table.setAccessibleName("Read-only verified city building levels and draft targets")
         self.building_table.setMinimumHeight(180)
         self.building_table.setMaximumHeight(320)
-        self.building_table.itemChanged.connect(self._mark_form_dirty)
+        self.building_table.itemChanged.connect(self._building_choice_changed)
+        self.building_table.currentCellChanged.connect(self._update_building_order_controls)
         layout.addWidget(self.building_table)
+        self.building_order_panel = QWidget()
+        order_layout = QHBoxLayout(self.building_order_panel)
+        order_layout.setContentsMargins(0, 0, 0, 0)
+        self.building_up = PushButton("Move earlier")
+        self.building_down = PushButton("Move later")
+        self.building_up.setAccessibleName("Move selected building earlier in construction queue")
+        self.building_down.setAccessibleName("Move selected building later in construction queue")
+        self.building_up.clicked.connect(lambda: self._move_building(-1))
+        self.building_down.clicked.connect(lambda: self._move_building(1))
+        order_layout.addWidget(self.building_up)
+        order_layout.addWidget(self.building_down)
+        order_layout.addStretch(1)
+        self.building_up.setEnabled(False)
+        self.building_down.setEnabled(False)
+        layout.addWidget(self.building_order_panel)
+        self.building_order_panel.hide()
         self.construction_supply_panel = QWidget()
         supply_layout = QVBoxLayout(self.construction_supply_panel)
         supply_layout.setContentsMargins(0, 0, 0, 0)
@@ -438,6 +537,19 @@ class TasksPage(QWidget):
         )
         self.building_note.setWordWrap(True)
         layout.addWidget(self.building_note)
+        self.layout_moves = _table(["Step", "Building", "From slot", "To slot", "Displaced building"])
+        self.layout_moves.setAccessibleName("Verified layout swaps in execution order")
+        self.layout_moves.setMinimumHeight(145)
+        self.layout_moves.setMaximumHeight(260)
+        self.layout_moves.hide()
+        layout.addWidget(self.layout_moves)
+        self.layout_slots = _table(["Slot", "Current city", "Template city", "Projected city", "Status"])
+        self.layout_slots.setAccessibleName("Verified current, template and projected building slots")
+        self.layout_slots.setMinimumHeight(180)
+        self.layout_slots.setMaximumHeight(360)
+        self.layout_slots.hide()
+        layout.addWidget(self.layout_slots)
+        layout.addStretch(1)
         self.building_header.hide()
         self.building_table.hide()
         self.building_note.hide()
@@ -464,6 +576,11 @@ class TasksPage(QWidget):
         footer_layout = QVBoxLayout(self.configure_footer)
         footer_layout.setContentsMargins(16, 9, 16, 9)
         footer_layout.setSpacing(5)
+        self.validation_note = CaptionLabel("")
+        self.validation_note.setWordWrap(True)
+        self.validation_note.setAccessibleName("Automation settings validation")
+        self.validation_note.hide()
+        footer_layout.addWidget(self.validation_note)
         footer_layout.addLayout(launch_row)
 
         batch_row = QHBoxLayout()
@@ -481,7 +598,13 @@ class TasksPage(QWidget):
         batch_row.addWidget(self.start_selected_button)
         footer_layout.addLayout(batch_row)
         footer_layout.addWidget(self.bulk_note)
+        self.match_city_names = CheckBox("Suggest matching owned city names")
+        self.match_city_names.setToolTip("Resolve named targets in each account’s verified inventory; review or override each suggestion. Missing or duplicate names require manual selection. Never copy account-specific IDs.")
+        self.match_city_names.hide()
+        footer_layout.addWidget(self.match_city_names)
         configure_layout.addWidget(self.configure_footer)
+        if guided_workspace:
+            footer_layout.insertWidget(0, self.construction_preview_button)
 
         running_panel = QWidget(self.stack)
         layout = QVBoxLayout(running_panel)
@@ -602,6 +725,23 @@ class TasksPage(QWidget):
             self.multi_table.setColumnWidth(column, 120)
         self.multi_table.setColumnWidth(3, 160)
         layout.addWidget(self.multi_table, 1)
+        self._batch_history = []
+        self.batch_receipt_heading = SubtitleLabel("Batch receipts · this device")
+        self.batch_receipt_heading.hide()
+        layout.addWidget(self.batch_receipt_heading)
+        self.batch_history_picker = ComboBox()
+        self.batch_history_picker.setAccessibleName("Previously confirmed batches")
+        self.batch_history_picker.currentIndexChanged.connect(self._show_history_receipts)
+        self.batch_history_picker.hide()
+        layout.addWidget(self.batch_history_picker)
+        self.batch_receipt_summary = CaptionLabel("")
+        self.batch_receipt_summary.setWordWrap(True)
+        self.batch_receipt_summary.hide()
+        layout.addWidget(self.batch_receipt_summary)
+        self.batch_receipt_table = _table(["Account", "Dispatch status", "Detail"])
+        self.batch_receipt_table.setAccessibleName("Independent account launch receipts")
+        self.batch_receipt_table.hide()
+        layout.addWidget(self.batch_receipt_table, 1)
         layout.addWidget(SubtitleLabel("Independently reviewed account batch"))
         self.review_queue_note = CaptionLabel("Configure and approve each account separately, then add its review. Tickets expire after two minutes.")
         self.review_queue_note.setWordWrap(True)
@@ -610,13 +750,17 @@ class TasksPage(QWidget):
         self.review_queue_table.setMinimumHeight(110)
         layout.addWidget(self.review_queue_table, 1)
         queue_actions = QHBoxLayout()
+        self.review_queue_edit = PushButton("Revise selected review")
+        self.review_queue_edit.setAccessibleName("Reopen selected account for independent review")
+        self.review_queue_edit.clicked.connect(self._revise_review)
+        self.review_queue_table.itemSelectionChanged.connect(self._update_review_queue_controls)
         self.review_queue_remove = PushButton("Remove selected review")
         self.review_queue_remove.clicked.connect(self._remove_review)
         self.review_queue_clear = PushButton("Clear reviews")
         self.review_queue_clear.clicked.connect(self._clear_review_queue)
         self.review_queue_start = PrimaryPushButton("Review and start batch…")
         self.review_queue_start.clicked.connect(self._start_reviewed_batch)
-        for button in (self.review_queue_remove, self.review_queue_clear, self.review_queue_start):
+        for button in (self.review_queue_edit, self.review_queue_remove, self.review_queue_clear, self.review_queue_start):
             queue_actions.addWidget(button)
         layout.addLayout(queue_actions)
 
@@ -633,6 +777,35 @@ class TasksPage(QWidget):
         self.catalog_panel.configure_requested.connect(self.select_task)
         self._show_section(0)
         self._set_controls()
+        self._update_workspace_layout()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_workspace_layout()
+
+    def _update_workspace_layout(self):
+        if not getattr(self, "_guided_workspace", False) or not hasattr(self, "editor_back"):
+            return
+        wide = self.width() >= 950
+        self.chooser_panel.setMaximumWidth(310 if wide else 16777215)
+        self.chooser_panel.setVisible(wide or not self._editor_open)
+        self.editor_panel.setVisible(wide or self._editor_open)
+        self.editor_back.setVisible(not wide and self._editor_open)
+
+    def show_action_chooser(self):
+        self._editor_open = False
+        self._update_workspace_layout()
+        self.search_input.setFocus()
+
+    def _open_action_item(self, item):
+        name = item.data(Qt.UserRole)
+        if name not in self._task_names:
+            return
+        if self.selected_task_name() != name:
+            self.task_combo.setCurrentIndex(self._task_names.index(name))
+        self._editor_open = True
+        self._update_workspace_layout()
+        self._show_section(0)
 
     def _toggle_gallery(self) -> None:
         self._gallery_open = not self._gallery_open
@@ -664,10 +837,14 @@ class TasksPage(QWidget):
         self._unresolved = False
         self._bulk_account_ids.clear()
         self._bulk_explicit = False
+        self._command_scopes.clear()
+        self._scope_task = None
+        self._status_selected_ids = None
         self._template_filter = None
         self.set_accounts([])
         self.set_capabilities([], False)
         self.multi_table.setRowCount(0)
+        self.set_batch_history([])
         self.multi_summary.setText(
             "Connect to view authoritative task status for configured accounts."
         )
@@ -683,16 +860,20 @@ class TasksPage(QWidget):
             if isinstance(a.get("id"), str) and a["id"]
         ]
         self._status_account_ids = [str(a["id"]) for a in self._all_account_metadata]
+        if self._status_selected_ids is not None:
+            self._status_selected_ids = [aid for aid in self._status_selected_ids if aid in self._status_account_ids]
         self._account_names = account_player_names(self._all_account_metadata)
         # A metadata refresh may represent a changed session, so discard city caches.
         self._cities_by_account.clear()
         self._buildings_scope = None
         self._building_rows = []
+        self._building_order.clear()
         self._construction_ticket = None
         self._construction_prepared = None
         self._construction_preview_ready = False
         self._pending_preview_key = None
         self.building_table.setRowCount(0)
+        self._update_building_order_controls()
         self._account_metadata = [
             a for a in self._all_account_metadata if a.get("enabled") is True
         ]
@@ -700,6 +881,9 @@ class TasksPage(QWidget):
         self._bulk_account_ids = [
             aid for aid in self._bulk_account_ids if aid in self._status_account_ids
         ]
+        if self.shared_production_editor:
+            self._command_scopes = {task: None if ids is None else [aid for aid in ids if aid in self._status_account_ids]
+                                    for task, ids in self._command_scopes.items()}
         self.account_combo.blockSignals(True)
         try:
             self.account_combo.clear()
@@ -739,8 +923,10 @@ class TasksPage(QWidget):
         self._template_filter = None
         self.category_combo.setCurrentIndex(0)
         self.search_input.clear()
-        self._filter_tasks()
+        self._filter_tasks(force=True)
         self.task_combo.setCurrentIndex(self._task_names.index(task_name))
+        self._editor_open = True
+        self._update_workspace_layout()
         self._show_section(0)
         return True
 
@@ -793,9 +979,25 @@ class TasksPage(QWidget):
                 entry.setCheckState(Qt.Unchecked)
                 widget.addItem(entry)
         widget.setToolTip(
-            "Leave every city unchecked to use engine defaults" if cities else
+            ("Choose every intended source; empty selection is not allowed in selected-source mode."
+             if widget.property("explicit_source_scope") else "Leave every city unchecked to use engine defaults") if cities else
             "City list unavailable — connect the account and refresh"
         )
+
+    def _refresh_city_list(self, key: str, widget: QListWidget) -> None:
+        selected = {widget.item(i).data(Qt.UserRole) for i in range(widget.count())
+                    if widget.item(i).checkState() == Qt.Checked}
+        self._populate_city_list(widget)
+        if not self._guided_workspace or not selected:
+            return
+        available = {widget.item(i).data(Qt.UserRole) for i in range(widget.count())}
+        if not selected <= available:
+            self._unmatched_city_fields.add(key)
+            return
+        with QSignalBlocker(widget):
+            for i in range(widget.count()):
+                item = widget.item(i)
+                item.setCheckState(Qt.Checked if item.data(Qt.UserRole) in selected else Qt.Unchecked)
 
     def _populate_island_list(self, widget: QListWidget) -> None:
         cities = self._cities_by_account.get(self.selected_account_id() or "", [])
@@ -848,6 +1050,7 @@ class TasksPage(QWidget):
             if self.selected_task_name() in CITY_REVIEW_TASKS:
                 self._city_review_plan = None
                 self._city_review_nonce = None
+                self._clear_layout_moves()
             picker = self._form_inputs.get("city_id")
             if self.selected_task_name() == "constructionList" and isinstance(picker, ComboBox):
                 self._populate_city_picker(picker)
@@ -855,7 +1058,7 @@ class TasksPage(QWidget):
             for key, input_widget in self._form_inputs.items():
                 if isinstance(input_widget, QListWidget):
                     if input_widget.property("city_scope") is True:
-                        self._populate_city_list(input_widget)
+                        self._refresh_city_list(key, input_widget)
                     elif input_widget.property("island_scope") is True:
                         self._populate_island_list(input_widget)
                     else:
@@ -876,7 +1079,10 @@ class TasksPage(QWidget):
                 )):
                     # Account-scoped read data are never portable between cities/worlds.
                     input_widget.set_cities(self._cities_by_account.get(account_id, []))
+                    if isinstance(input_widget, (DonationPoliciesEditor, WorkshopUpgradesEditor, TrainableUnitsEditor, IslandMonitorEditor)):
+                        self._restore_pending_compound_target(input_widget)
                     self._invalidate_review()
+            self._apply_city_name_suggestions()
 
     def _field_is_required(self, key: str) -> bool:
         return any(field["name"] == key and field["required"]
@@ -891,11 +1097,14 @@ class TasksPage(QWidget):
         return cities[index - 1]["id"] if 1 <= index <= len(cities) else None
 
     def _construction_city_changed(self, *_args: object) -> None:
+        self._pending_building_mapping = None
         self._mark_form_dirty()
         self._building_rows = []
+        self._building_order.clear()
         self._buildings_scope = None
         self._reset_construction_preview()
         self.building_table.setRowCount(0)
+        self._update_building_order_controls()
         self.construction_preview_button.setEnabled(False)
         city_id = self._selected_construction_city()
         account_id = self.selected_account_id()
@@ -930,10 +1139,13 @@ class TasksPage(QWidget):
         mode = self.construction_supply_mode.currentIndex()
         if mode == 0:
             return None
+        sources = [self.construction_suppliers.item(i).data(Qt.UserRole)
+                   for i in range(self.construction_suppliers.count())
+                   if self.construction_suppliers.item(i).checkState() == Qt.Checked]
+        if not sources:
+            raise ValueError("Choose at least one verified construction supplier city")
         return validated_construction_supply(self._selected_construction_city(), {
-            "source_ids": [self.construction_suppliers.item(i).data(Qt.UserRole)
-                           for i in range(self.construction_suppliers.count())
-                           if self.construction_suppliers.item(i).checkState() == Qt.Checked],
+            "source_ids": sources,
             "useFreighters": self.construction_freighters.isChecked(),
             "round_up": self.construction_round_up.isChecked(), "supply_only": mode == 2,
         })
@@ -945,6 +1157,8 @@ class TasksPage(QWidget):
         self._reset_construction_preview()
         self._buildings_scope = (account_id, city_id)
         self._building_rows = [dict(item) for item in buildings]
+        self._building_order.clear()
+        self.building_table.clearContents()
         self.building_table.setRowCount(len(self._building_rows))
         for row_index, item in enumerate(self._building_rows):
             position, level = item["position"], item["level"]
@@ -977,9 +1191,53 @@ class TasksPage(QWidget):
         )
         self.construction_preview_button.setEnabled(bool(self._building_rows))
         self._invalidate_review()
+        self._apply_building_suggestions()
+        self._update_building_order_controls()
+
+    def _building_choice_changed(self, item):
+        if item.column() == 0:
+            self._update_building_order_controls()
+            self._mark_form_dirty()
+
+    def _update_building_order_controls(self, *_):
+        chosen = []
+        for i, row in enumerate(self._building_rows):
+            item = self.building_table.item(i, 0)
+            if item is not None and item.checkState() == Qt.Checked:
+                chosen.append(row["position"])
+        self._building_order = [pos for pos in self._building_order if pos in chosen]
+        self._building_order.extend(pos for pos in chosen if pos not in self._building_order)
+        with QSignalBlocker(self.building_table):
+            for i, row in enumerate(self._building_rows):
+                pos = row["position"]
+                label = QTableWidgetItem(str(self._building_order.index(pos) + 1)
+                                         if pos in self._building_order else "—")
+                label.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                self.building_table.setItem(i, 6, label)
+        index = self.building_table.currentRow()
+        slot = self._building_rows[index]["position"] if 0 <= index < len(self._building_rows) else None
+        order = self._building_order.index(slot) if slot in self._building_order else -1
+        self.building_up.setEnabled(order > 0)
+        self.building_down.setEnabled(0 <= order < len(self._building_order) - 1)
+
+    def _move_building(self, direction):
+        self._update_building_order_controls()
+        row = self.building_table.currentRow()
+        if not 0 <= row < len(self._building_rows):
+            return
+        slot = self._building_rows[row]["position"]
+        if slot not in self._building_order or direction not in (-1, 1):
+            return
+        index = self._building_order.index(slot)
+        other = index + direction
+        if not 0 <= other < len(self._building_order):
+            return
+        self._building_order[index], self._building_order[other] = (
+            self._building_order[other], self._building_order[index])
+        self._update_building_order_controls()
+        self._mark_form_dirty()
 
     def _reset_construction_preview(self) -> None:
-        self._construction_ticket = None
         self._construction_ticket = None
         self._construction_prepared = None
         self._construction_preview_ready = False
@@ -1003,23 +1261,54 @@ class TasksPage(QWidget):
             upgrades.append({"position": building["position"], "target_level": desired})
         if not 0 < len(upgrades) <= 12:
             raise ValueError("Select 1 to 12 real buildings before preview")
-        return upgrades
+        self._update_building_order_controls()
+        by_slot = {row["position"]: row for row in upgrades}
+        return [by_slot[slot] for slot in self._building_order]
+
+    def _settings_error(self, title: str, detail: str) -> None:
+        """Report local validation inline, retaining the draft for correction."""
+        if not self._guided_workspace:
+            QMessageBox.warning(self, title, detail)
+            return
+        # These are local editor validation messages, not server exceptions.
+        # Translate known field identifiers without touching the typed payload.
+        fields = self._config_fields_by_task.get(self.selected_task_name() or "", [])
+        for field in sorted(fields, key=lambda f: len(str(f["name"])), reverse=True):
+            key = str(field["name"])
+            label = str(field.get("label") or key.replace("_", " "))
+            detail = re.sub(r"(?<!\w)" + re.escape(key) + r"(?!\w)", lambda _, label=label: label, detail)
+        self._city_review_plan = None
+        self._city_review_nonce = None
+        if self.selected_task_name() == "constructionList":
+            self._reset_construction_preview()
+        else:
+            self._invalidate_review()
+        self.validation_note.setText(f"{detail[:500]}. No automation started.")
+        self.validation_note.show()
 
     def _request_native_preview(self) -> None:
         task = self.selected_task_name()
+        if task == "alertLowWine":
+            account = self.selected_account_id()
+            if account:
+                self.building_note.setText("Refreshing read-only wine observations…")
+                self.taverns_requested.emit(account)
+            return
         if task not in CITY_REVIEW_TASKS:
             self._request_construction_preview()
             return
         account = self.selected_account_id()
         if account is None:
             return
+        if task == "reorganizeCityBuildings":
+            self._clear_layout_moves()
         if task == "attackBarbarians":
             editor = self._form_inputs.get("waves")
             picker = self._form_inputs.get("city_id")
             cities = self._cities_by_account.get(account, [])
             index = picker.currentIndex() if isinstance(picker, ComboBox) else -1
             if not 1 <= index <= len(cities):
-                QMessageBox.warning(self, "Choose origin city", "Choose an actual city first.")
+                self._settings_error("Choose origin city", "Choose an actual city first.")
                 return
             if not isinstance(editor, BarbarianWavesEditor) or not editor.loaded:
                 self._city_review_nonce = str(uuid.uuid4())
@@ -1032,7 +1321,7 @@ class TasksPage(QWidget):
             cities = self._cities_by_account.get(account, [])
             index = picker.currentIndex() if isinstance(picker, ComboBox) else -1
             if not 1 <= index <= len(cities):
-                QMessageBox.warning(self, "Choose construction city", "Choose an actual city first.")
+                self._settings_error("Choose construction city", "Choose an actual city first.")
                 return
             if not isinstance(choice, ComboBox) or choice.currentIndex() <= 0:
                 self._city_review_nonce = str(uuid.uuid4())
@@ -1044,8 +1333,9 @@ class TasksPage(QWidget):
             if task in WORKER_TASKS:
                 validated_worker_draft(task, {k: v for k, v in draft.items() if k != "city_id"})
         except ValueError as exc:
-            QMessageBox.warning(self, "Choose operation settings", str(exc))
+            self._settings_error("Choose operation settings", str(exc))
             return
+        self.validation_note.hide()
         self._city_review_plan = None
         self._invalidate_review()
         self._city_review_nonce = str(uuid.uuid4())
@@ -1086,6 +1376,7 @@ class TasksPage(QWidget):
     def set_reward_distribution_preview(self, result, nonce):
         from daedalus.daily_distribution_review import (
             daily_draft,
+            distribution_balances,
             distribution_draft,
             validate_ticket,
         )
@@ -1119,6 +1410,13 @@ class TasksPage(QWidget):
             for row in observation["routes"]:
                 lines.append(f"{row['origin_name']} → {row['destination_name']}: {sum(row['resources']):,}; "
                              f"first load ≤ {row['first_load_limit']:,}; minimum loads {row['minimum_loads']}.")
+            balances = distribution_balances(clean, observation)
+            if balances:
+                lines.append("City balances if all reviewed cargo arrives (excluding production, consumption and other cargo):")
+                lines.extend(f"{row['name']}: {row['stock']:,} − {row['sent']:,} + {row['received']:,} → {row['after']:,}"
+                             for row in balances)
+            else:
+                lines.append("Per-city stock balances unavailable from this controller; only reviewed routes are shown.")
             lines.append("Exact allocation; a changed plan requires a new review. No combined ETA.")
         elif task in POLICY_TASKS:
             lines = [configuration_summary(original), policy_summary(task, clean, observation),
@@ -1130,7 +1428,14 @@ class TasksPage(QWidget):
         else:
             lines = [f"{observation['mode'].replace('_', ' ')} · quoted total {observation['gold_total']:,} gold."]
             if observation["gold_available"] is not None:
-                lines.append(f"Observed available gold: {observation['gold_available']:,}.")
+                lines.append(f"Observed available gold: {observation['gold_available']:,}; "
+                             f"after quoted cost: {observation['gold_available']-observation['gold_total']:,}.")
+            else:
+                lines.append("Gross quoted proceeds, not guaranteed net gold or a completed sale.")
+            if observation["mode"] == "create_offer":
+                lines.append("Creates a listing; gold is not received merely by creating the offer.")
+            lines.append("Fleet, arrival storage and transaction costs not included in this quote summary; "
+                         "actual conditions are checked by the engine.")
             for row in observation["rows"]:
                 lines.append(f"{row['city']} {row['player']}: {row['amount']:,} × {row['unit_price']:,} gold.")
             lines.append("Quoted allocation, not a completion receipt. Changed quotes halt execution; no automatic replay.")
@@ -1210,15 +1515,29 @@ class TasksPage(QWidget):
         if any(result.get(key) != draft.get(key) for key in ("city_id", "project", "amount")):
             return
         self._city_review_nonce = None
-        self._city_review_plan = result if result.get("ready") and result.get("preview_id") else None
+        self._city_review_plan = result if (result.get("ready") and result.get("preview_id")
+            and not result.get("upgrading") and result["amount"] <= min(result["stock"], result["remaining"])) else None
         self._city_review_expires = time.monotonic() + int(result.get("expires_in") or 0)
-        self.building_note.setText(
-            f"{result['city_name']} · {result['project_name']} (level {result['level']}). "
-            f"Wood available: {result['stock']:,}; project remaining: {result['remaining']:,}. "
-            f"Donate {result['amount']:,} wood once. "
-            + ("Ready for review." if self._city_review_plan else
-               "Project is upgrading or the amount is unavailable; adjust and preview again.")
-        )
+        stock, remaining, amount = result["stock"], result["remaining"], result["amount"]
+        lines = [
+            f"{result['city_name']} · {result['project_name']} (level {result['level']}).",
+            f"Wood available: {stock:,}; project remaining: {remaining:,}.",
+            f"Donate {amount:,} wood once.",
+        ]
+        if self._city_review_plan:
+            lines.append(f"Projected wood after donation: {stock - amount:,}; "
+                         f"project wood still required: {remaining - amount:,}.")
+            lines.append("Snapshot only; other donations and stock changes can invalidate this review.")
+            lines.append("Ready for review.")
+        else:
+            if result.get("upgrading"):
+                lines.append("The project is currently upgrading.")
+            if amount > stock:
+                lines.append(f"Wood stock shortfall: {amount - stock:,}.")
+            if amount > remaining:
+                lines.append(f"Requested amount exceeds remaining project need by {amount - remaining:,}.")
+            lines.append("Adjust and preview again; no approval available.")
+        self.building_note.setText(" ".join(lines))
         self._invalidate_review()
 
     def set_donation_preview_unavailable(self, nonce: str) -> None:
@@ -1408,6 +1727,8 @@ class TasksPage(QWidget):
     def _clear_build_options(self, *_args: object) -> None:
         choice = self._form_inputs.get("position")
         if self.selected_task_name() == "constructBuilding" and isinstance(choice, ComboBox):
+            self._pending_new_building = None
+            self._build_option_rows = []
             with QSignalBlocker(choice):
                 choice.clear()
                 choice.addItem("Load actual building options first…")
@@ -1424,18 +1745,31 @@ class TasksPage(QWidget):
         if (not isinstance(choice, ComboBox) or not 1 <= index <= len(cities)
                 or result.get("city_id") != cities[index-1]["id"]):
             return
+        self._build_option_rows = [dict(row) for row in result["options"]]
+        pending = self._pending_new_building
+        self._pending_new_building = None
+        suggestion = None
+        if pending and pending[:2] == (self.selected_account_id(), result["city_id"]):
+            matches = [i for i, row in enumerate(self._build_option_rows, 1)
+                       if (row["name"], row["surface"]) == pending[2] and row["ready"]]
+            if len(matches) == 1:
+                suggestion = matches[0]
         with QSignalBlocker(choice):
             choice.clear()
             choice.addItem("Choose an actual building and slot…")
-            for row in result["options"]:
+            for row in self._build_option_rows:
                 label = f"{row['name']} · slot {row['position']} ({row['surface']})"
                 if not row["ready"]:
                     label += " — not ready"
                 choice.addItem(label, userData={"position": row["position"], "building_id": row["building_id"]})
-            choice.setCurrentIndex(0)
+            choice.setCurrentIndex(suggestion or 0)
         self._city_review_nonce = None
         self._city_review_plan = None
         self.building_note.setText(
+            "Suggested building uses this city's verified empty slot. Review or override it and preview the cost."
+            if suggestion else
+            "Shared building has no unique ready slot here. Choose a verified option manually."
+            if pending else
             f"{len(result['options'])} actual building choices. Select one and preview the cost."
         )
         self._invalidate_review()
@@ -1462,10 +1796,25 @@ class TasksPage(QWidget):
 
     def set_build_unavailable(self, nonce: str) -> None:
         if self.selected_task_name() == "constructBuilding" and nonce == self._city_review_nonce:
+            self._clear_build_options()
             self._city_review_nonce = None
             self._city_review_plan = None
             self.building_note.setText("Building inventory or preview unavailable. Retry after refresh.")
             self._invalidate_review()
+
+    def _clear_layout_moves(self):
+        self.layout_moves.setRowCount(0)
+        self.layout_moves.hide()
+        self.layout_slots.setRowCount(0)
+        self.layout_slots.hide()
+
+    def _review_summary(self):
+        summary = self.building_note.text()
+        if self.selected_task_name() == "reorganizeCityBuildings" and self._city_review_plan:
+            summary += "\n" + "; ".join(
+                f"{m['building']} {m['from']} → {m['to']} (swap {m['displaced']})"
+                for m in self._city_review_plan["moves"])
+        return summary
 
     def set_layout_preview(self, result: dict[str, object], nonce: str) -> None:
         if (self.selected_task_name() != "reorganizeCityBuildings"
@@ -1478,14 +1827,45 @@ class TasksPage(QWidget):
             return
         if any(result.get(k) != v for k, v in draft.items()):
             return
+        projection = None
+        if "layout" in result:
+            from daedalus.reviewed_operations import validate_layout_projection
+
+            try:
+                projection = validate_layout_projection(result["layout"], result["moves"])
+            except (ValueError, TypeError, KeyError):
+                self.set_layout_preview_unavailable(nonce)
+                return
         self._city_review_nonce = None
         self._city_review_plan = result if result.get("ready") and result.get("preview_id") else None
         self._city_review_expires = time.monotonic() + int(result.get("expires_in") or 0)
         moves = result["moves"]
-        summary = "; ".join(f"{m['building']} {m['from']} → {m['to']} (swap {m['displaced']})" for m in moves)
+        self._clear_layout_moves()
+        if projection is not None:
+            maps = {k: {row["position"]: row for row in rows} for k, rows in projection.items()}
+
+            def describe(row):
+                if row is None:
+                    return "Not observed"
+                return f"{row['building']} · level {row['level']}" + (" · busy" if row["busy"] else "")
+
+            rows = []
+            for pos in sorted(set(maps["current"]) | set(maps["template"])):
+                current, template, projected = (maps[k].get(pos) for k in ("current", "template", "projected"))
+                status = ("No target slot" if current is None else "Changed" if current != projected else
+                          "Busy / unchanged" if current["busy"] else "Unchanged")
+                rows.append([pos, describe(current), describe(template), describe(projected), status])
+            _populate(self.layout_slots, rows)
+            self.layout_slots.show()
+        _populate(self.layout_moves, [[i, move["building"], move["from"], move["to"], move["displaced"]]
+                                      for i, move in enumerate(moves, 1)])
+        self.layout_moves.setVisible(bool(moves))
         self.building_note.setText(
             f"{result['template_name']} → {result['city_name']}: {len(moves)} swaps. "
-            + (summary if moves else "No applicable layout swaps.")
+            + ("Review the ordered swaps below; only verified moves are shown."
+               if moves else "No applicable layout swaps.")
+            + (" Slot comparison is schematic, not a physical city map; projected levels are retained from the target city."
+               if projection is not None else " Complete slot observations are unavailable from this controller.")
         )
         self._invalidate_review()
 
@@ -1493,6 +1873,7 @@ class TasksPage(QWidget):
         if self.selected_task_name() == "reorganizeCityBuildings" and nonce == self._city_review_nonce:
             self._city_review_nonce = None
             self._city_review_plan = None
+            self._clear_layout_moves()
             self.building_note.setText("Layout preview unavailable. Choose different owned cities.")
             self._invalidate_review()
 
@@ -1533,15 +1914,16 @@ class TasksPage(QWidget):
         account_id = self.selected_account_id()
         city_id = self._selected_construction_city()
         if not account_id or city_id is None or self._buildings_scope != (account_id, city_id):
-            QMessageBox.warning(self, "City data needed",
+            self._settings_error("City data needed",
                                 "Load real buildings for the selected city first.")
             return
         try:
             upgrades = self._selected_building_upgrades()
             supply = self._construction_supply_draft()
         except ValueError as exc:
-            QMessageBox.warning(self, "Choose upgrades", str(exc))
+            self._settings_error("Choose upgrades", str(exc))
             return
+        self.validation_note.hide()
         self._reset_construction_preview()
         self._pending_preview_key = (
             account_id, city_id,
@@ -1630,13 +2012,13 @@ class TasksPage(QWidget):
         self.construction_preview_button.setEnabled(True)
         self._invalidate_review()
 
-    def set_construction_preview_unavailable(self, account_id: str, city_id: int) -> None:
+    def set_construction_preview_unavailable(self, account_id: str, city_id: int, reason: str | None = None) -> None:
         if (account_id == self.selected_account_id()
                 and city_id == self._selected_construction_city()):
             self._reset_construction_preview()
             self.building_note.setText(
-                "IkaBot could not safely calculate this upgrade queue. "
-                "No upgrade has started; reconnect and recheck the building targets."
+                (reason + ". " if reason else "IkaBot could not safely calculate this upgrade queue. ")
+                + "No upgrade has started; reconnect and recheck the building targets."
             )
 
     def _workshop_city_requested(self, city_id: int) -> None:
@@ -1719,6 +2101,7 @@ class TasksPage(QWidget):
         editor = self._form_inputs.get("cities_ids")
         if isinstance(editor, AcademyResearchEditor):
             editor.set_academies(result["academies"], result.get("studies"))
+            self._restore_pending_compound_target(editor)
 
     def set_academies_unavailable(self, account_id: str) -> None:
         if account_id != self.selected_account_id():
@@ -1728,15 +2111,28 @@ class TasksPage(QWidget):
             editor.set_unavailable()
 
     def set_taverns(self, result: dict[str, object]) -> None:
-        if (result.get("account_id") != self.selected_account_id()
-                or self.selected_task_name() != "tavernManager"):
+        if result.get("account_id") != self.selected_account_id():
+            return
+        if self.selected_task_name() == "alertLowWine":
+            from daedalus.tavern_choices import wine_alert_snapshot
+
+            try:
+                self.building_note.setText(wine_alert_snapshot(result.get("taverns")))
+            except ValueError:
+                self.set_taverns_unavailable(self.selected_account_id())
+            return
+        if self.selected_task_name() != "tavernManager":
             return
         editor = self._form_inputs.get("cities_ids")
         if isinstance(editor, TavernCitiesEditor):
             editor.set_taverns(result["taverns"])
+            self._restore_pending_compound_target(editor)
 
     def set_taverns_unavailable(self, account_id: str) -> None:
         if account_id != self.selected_account_id():
+            return
+        if self.selected_task_name() == "alertLowWine":
+            self.building_note.setText("Current wine observations unavailable. No depletion estimate or donor is verified. Refresh when connected.")
             return
         editor = self._form_inputs.get("cities_ids")
         if isinstance(editor, TavernCitiesEditor):
@@ -1749,6 +2145,7 @@ class TasksPage(QWidget):
         editor = self._form_inputs.get("wonder")
         if isinstance(editor, MiracleTempleEditor):
             editor.set_miracles(result["miracles"])
+            self._restore_pending_compound_target(editor)
 
     def set_miracles_unavailable(self, account_id: str) -> None:
         if account_id != self.selected_account_id():
@@ -1764,6 +2161,7 @@ class TasksPage(QWidget):
         editor = self._form_inputs.get("godids")
         if isinstance(editor, OlympusShrineEditor):
             editor.set_shrine(result["shrine"])
+            self._restore_pending_compound_target(editor)
 
     def set_pirate_fortresses(self, result: dict[str, object]) -> None:
         if (result.get("account_id") != self.selected_account_id()
@@ -1772,6 +2170,7 @@ class TasksPage(QWidget):
         editor = self._form_inputs.get("pirateCount")
         if isinstance(editor, PiracyMissionsEditor):
             editor.set_fortresses(result["fortresses"])
+            self._restore_pending_compound_target(editor)
 
     def set_pirate_fortresses_unavailable(self, account_id: str) -> None:
         if account_id != self.selected_account_id():
@@ -1791,8 +2190,10 @@ class TasksPage(QWidget):
         if account_id == self.selected_account_id() and city_id == self._selected_construction_city():
             self._buildings_scope = None
             self._building_rows.clear()
+            self._building_order.clear()
             self._reset_construction_preview()
             self.building_table.setRowCount(0)
+            self._update_building_order_controls()
             self.construction_preview_button.setEnabled(False)
             self.building_note.setText(
                 "Building information is unavailable for this city. "
@@ -1803,6 +2204,12 @@ class TasksPage(QWidget):
     def set_cities_unavailable(self, account_id: str) -> None:
         self._cities_by_account.pop(account_id, None)
         if account_id == self.selected_account_id():
+            self._clear_layout_moves()
+            self._clear_build_options()
+            if self.selected_task_name() == "alertLowWine":
+                self.set_taverns_unavailable(account_id)
+            self._city_review_plan = None
+            self._city_review_nonce = None
             picker = self._form_inputs.get("city_id")
             if self.selected_task_name() == "constructionList" and isinstance(picker, ComboBox):
                 self._populate_city_picker(picker)
@@ -1810,7 +2217,7 @@ class TasksPage(QWidget):
             for key, input_widget in self._form_inputs.items():
                 if isinstance(input_widget, QListWidget):
                     if input_widget.property("city_scope") is True:
-                        self._populate_city_list(input_widget)
+                        self._refresh_city_list(key, input_widget)
                     elif input_widget.property("island_scope") is True:
                         self._populate_island_list(input_widget)
                     else:
@@ -1829,34 +2236,72 @@ class TasksPage(QWidget):
                     input_widget.set_cities(self._cities_by_account.get(account_id, []))
                     self._invalidate_review()
 
-    def _choose_bulk_accounts(self) -> None:
+    def _choose_status_accounts(self) -> None:
         from daedalus.desktop.account_scope import AccountSelectionDialog
 
         dialog = AccountSelectionDialog(
-            self._all_account_metadata, self._bulk_account_ids, self,
-            title="Choose automation accounts",
+            self._all_account_metadata, self._status_selection(), self,
+            title="Accounts for task status", allow_all=True,
+            display_names=self._account_names,
+            explanation="Read-only status selection. This does not change the accounts for any automation command.",
+        )
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._status_selected_ids = None if dialog.all_mode else dialog.selected_ids()
+            self._update_bulk_buttons()
+
+    def _status_selection(self):
+        return list(self._status_account_ids if self._status_selected_ids is None else self._status_selected_ids)
+
+    def _choose_bulk_accounts(self) -> None:
+        from daedalus.desktop.account_scope import AccountSelectionDialog
+
+        generation = self._selection_generation
+        task = self.selected_task_name()
+        dialog = AccountSelectionDialog(
+            self._account_metadata, self._bulk_account_ids, self,
+            title="Accounts for this command",
+            allow_all=True,
             display_names=self._account_names,
             explanation=(
-                "View task status for any chosen accounts, including disabled accounts. "
-                "Starting an automation is separate and requires explicit approval, "
-                "at most 32 enabled accounts, and individual backend preflights."
+                "Choose enabled accounts within the working scope. "
+                "Every account needs independent readiness checks. City-specific settings "
+                "must be reviewed separately; no job starts from this selection."
             ),
         )
-        if dialog.exec() == dialog.Accepted:
-            self._bulk_account_ids = dialog.selected_ids()
-            self._bulk_explicit = True
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            if generation != self._selection_generation or task != self.selected_task_name() or self._pending_launch:
+                self.bulk_note.setText("Account context changed. Choose the command accounts again.")
+                return
+            new_ids = dialog.selected_ids()
+            explicit = not dialog.all_mode
+            if new_ids != self._bulk_account_ids or explicit != self._bulk_explicit:
+                self._clear_review_queue()
+            self._bulk_account_ids = new_ids
+            self._bulk_explicit = explicit
+            if self.shared_production_editor and self.selected_task_name():
+                self._command_scopes[self.selected_task_name()] = list(new_ids) if self._bulk_explicit else None
+            if (self.selected_task_name() in BATCH_REVIEW_TASKS | BATCH_TASKS
+                    and self.selected_account_id() not in new_ids):
+                for aid in new_ids:
+                    if aid in self._account_ids:
+                        self.select_account(aid)
+                        break
             self._invalidate_review()
             self._update_bulk_buttons()
 
     def _update_bulk_buttons(self) -> None:
         count = len(self._bulk_account_ids)
         self.view_all_button.setEnabled(bool(self._status_account_ids))
-        self.view_selected_button.setEnabled(bool(count))
-        self.choose_bulk_button.setEnabled(bool(self._status_account_ids))
+        status_count = len(self._status_selection())
+        self.view_selected_button.setEnabled(bool(status_count))
+        self.choose_bulk_button.setEnabled(bool(self._account_ids) and not self._pending_launch and not self._confirming_launch)
         self.overview_choose_button.setEnabled(bool(self._status_account_ids))
-        self.choose_bulk_button.setText(f"Choose accounts ({count})…")
-        self.overview_choose_button.setText(f"Choose accounts ({count})…")
-        self.view_selected_button.setText(f"Refresh selected ({count})")
+        all_selected = not self._bulk_explicit and set(self._bulk_account_ids) == set(self._account_ids)
+        self.choose_bulk_button.setText(
+            f"All command accounts ({count})…" if all_selected else f"Selected command accounts ({count})…"
+        )
+        self.overview_choose_button.setText(f"Choose status accounts ({status_count})…")
+        self.view_selected_button.setText(f"Refresh selected ({status_count})")
         self.start_selected_button.setText(f"Start for selected ({count})…")
         ineligible = [aid for aid in self._bulk_account_ids
                       if aid not in self._account_ids]
@@ -1867,13 +2312,41 @@ class TasksPage(QWidget):
         if expert_configuration_needed(
                 self._config_fields_by_task.get(self.selected_task_name() or "", [])):
             can_start = False
+        task = self.selected_task_name()
+        compound_targets = {"research", "tavernManager", "activateMiracle", "activateShrine", "donationBot", "UpgradeUnits", "trainArmy", "searchForIslandSpaces"}
+        caption = ("Suggest matching cities and building target levels" if task == "constructionList"
+                   else "Suggest matching owned shipment routes and amounts" if task == "sendResources"
+                   else "Suggest matching named targets" if task in compound_targets
+                   else "Suggest matching owned city names")
+        self.match_city_names.setText(caption)
+        self.match_city_names.setVisible(self.shared_production_editor and count > 1
+                                         and (task in self._CITY_NAME_FIELDS or task in compound_targets))
+        self.match_city_names.setEnabled(not self._review_queue and not self._pending_launch)
+        if self.shared_production_editor:
+            self.choose_bulk_button.setVisible(task in BATCH_TASKS | BATCH_REVIEW_TASKS and task != "vacationMode")
+            if task in BATCH_TASKS:
+                self.start_button.setText(f"Review and start ({count})…")
+            else:
+                self.start_button.setText("Review and start…")
+        if self.shared_production_editor and task in BATCH_TASKS and not can_start:
+            self.start_button.setEnabled(False)
+        self.start_selected_button.setVisible(task in BATCH_TASKS and not self.shared_production_editor)
         self.start_selected_button.setEnabled(
             self._dispatch_enabled and can_start
             and not self._pending_launch and bool(self._task_names)
         )
-        if self.selected_task_name() not in BATCH_TASKS:
+        if self.shared_production_editor and (task not in BATCH_TASKS | BATCH_REVIEW_TASKS or task == "vacationMode"):
+            self.bulk_note.setText("This command applies only to the account shown above.")
+        elif self.shared_production_editor and task in BATCH_TASKS | BATCH_REVIEW_TASKS and ineligible:
+            self.bulk_note.setText(f"{len(ineligible)} selected accounts are disabled. Re-enable them or explicitly change the command selection.")
+        elif self.shared_production_editor and task in BATCH_REVIEW_TASKS and count > 32:
+            self.bulk_note.setText("This command supports at most 32 accounts per reviewed batch. Choose a smaller scope; no account is silently omitted.")
+        elif self.shared_production_editor and task in BATCH_REVIEW_TASKS:
+            self.bulk_note.setText(f"{len(self._review_queue)} of {count} accounts reviewed. Select each account’s own targets and approve its preview. "
+                                   "All selected accounts must be reviewed before launch." if count > 1 else "Review the selected account’s own targets before launch.")
+        elif self.selected_task_name() not in BATCH_TASKS:
             self.bulk_note.setText(
-                "Account-specific plans must be configured separately for each account."
+                "Choose accounts for this command. City-specific plans need independent previews."
             )
         elif count > 32:
             self.bulk_note.setText(
@@ -1899,12 +2372,11 @@ class TasksPage(QWidget):
             self.batch_status_requested.emit(list(self._status_account_ids))
 
     def _refresh_selected(self) -> None:
-        if self._bulk_account_ids:
+        ids = self._status_selection()
+        if ids:
             self._show_section(3)
-            self.multi_summary.setText(
-                f"Checking tasks for {len(self._bulk_account_ids)} selected accounts…"
-            )
-            self.batch_status_requested.emit(list(self._bulk_account_ids))
+            self.multi_summary.setText(f"Checking tasks for {len(ids)} selected accounts…")
+            self.batch_status_requested.emit(ids)
 
     def set_batch_status(self, rows: list[dict[str, object]]) -> None:
         # Read-only, from each backend account's independently authorized status.
@@ -1958,18 +2430,48 @@ class TasksPage(QWidget):
             return self._city_review_plan.get("preview_id"), self._city_review_expires
         return None
 
+    def _explicit_review_scope(self):
+        if self.shared_production_editor and self.selected_task_name() == "vacationMode":
+            return None
+        if (self._bulk_explicit or self.shared_production_editor) and (self.selected_task_name() in BATCH_REVIEW_TASKS or self._review_queue):
+            return set(self._bulk_account_ids)
+        return None
+
+    def _batch_scope_complete(self):
+        scope = self._explicit_review_scope()
+        return scope is None or (
+            bool(scope) and len(scope) <= 32 and scope <= set(self._account_ids)
+            and set(self._review_queue) == scope
+            and all(row["task"] == self.selected_task_name() for row in self._review_queue.values())
+        )
+
     def _update_review_queue_controls(self):
         ticket = self._current_review_ticket()
         task = self.selected_task_name()
         account = self.selected_account_id()
-        self.queue_review_button.setVisible(task in BATCH_REVIEW_TASKS)
+        scope = self._explicit_review_scope()
+        multi_review = scope is not None and len(scope) != 1
+        self.queue_review_button.setVisible(task in BATCH_REVIEW_TASKS and (not self.shared_production_editor or multi_review))
+        if self.shared_production_editor:
+            self.start_button.setVisible(not multi_review)
+            self.queue_review_button.setVisible(task in BATCH_REVIEW_TASKS and task != "vacationMode" and multi_review)
+        self.queue_review_button.setText("Approve account & continue" if scope is not None else "Add to batch")
         self.queue_review_button.setEnabled(bool(
             ticket and ticket[0] and ticket[1] > time.monotonic() and account
             and self.start_button.isEnabled() and self._reviewed and self.confirm_box.isChecked()
+            and (scope is None or (account in scope and len(scope) <= 32 and scope <= set(self._account_ids)))
             and (account in self._review_queue or len(self._review_queue) < 32)))
+        selected = self._selected_review_account()
+        self.review_queue_edit.setEnabled(bool(selected and selected in self._account_ids
+                                              and self._review_queue[selected]["task"] == task
+                                              and (scope is None or selected in scope)
+                                              and self._dispatch_enabled
+                                              and not self._pending_launch and not self._confirming_launch))
         self.review_queue_remove.setEnabled(bool(self._review_queue) and not self._pending_launch)
         self.review_queue_clear.setEnabled(bool(self._review_queue) and not self._pending_launch)
-        self.review_queue_start.setEnabled(bool(self._review_queue) and self._dispatch_enabled and not self._pending_launch)
+        self.review_queue_start.setEnabled(bool(self._review_queue) and self._batch_scope_complete()
+                                           and self._dispatch_enabled and not self._pending_launch
+                                           and all(row["expires"] > time.monotonic() for row in self._review_queue.values()))
 
     def _render_review_queue(self):
         _populate(self.review_queue_table, [
@@ -1979,17 +2481,419 @@ class TasksPage(QWidget):
         self.review_queue_note.setText(
             f"{len(self._review_queue)} independently approved accounts. Expired reviews block the whole batch; no job starts until all checks pass."
             if self._review_queue else "Configure and approve each account separately, then add its review. Tickets expire after two minutes.")
+        scope = self._explicit_review_scope()
+        if scope is not None:
+            self.review_queue_note.setText(
+                f"{len(set(self._review_queue) & scope)} of {len(scope)} selected accounts reviewed. "
+                "Each account needs an independent preview; all selected accounts must be approved before starting."
+            )
         self._update_review_queue_controls()
 
     def _clear_review_queue(self):
         self._review_queue.clear()
+        self._shared_batch_policy = None
+        self._shared_city_names = {}
+        self._shared_building_targets = None
+        self._pending_building_mapping = None
+        self._pending_new_building = None
+        self._pending_city_mapping = None
+        self._pending_compound_target = None
+        self._unmatched_city_fields.clear()
+        self.match_city_names.setChecked(False)
         self._render_review_queue()
+
+    def _selected_review_account(self):
+        if not self.review_queue_table.selectedItems():
+            return None
+        index = self.review_queue_table.currentRow()
+        return list(self._review_queue)[index] if 0 <= index < len(self._review_queue) else None
+
+    def _open_independent_review(self, account, task, policy, city_names):
+        self.select_account(account)
+        if self.selected_account_id() != account or self.selected_task_name() != task:
+            return
+        self._restore_shared_policy(policy)
+        self._invalidate_review()
+        self._show_section(0)
+        self.building_note.setText("Independent review: suggested settings only. Choose or override targets and prepare a fresh preview.")
+        if city_names:
+            self._pending_city_mapping = (account, task, dict(city_names))
+            self._apply_city_name_suggestions()
+
+    def _revise_review(self):
+        account = self._selected_review_account()
+        if (not self.review_queue_edit.isEnabled() or account is None
+                or self._pending_launch or self._confirming_launch):
+            return
+        row = self._review_queue[account]
+        task = self.selected_task_name()
+        scope = self._explicit_review_scope()
+        if (row["task"] != task or account not in self._account_ids
+                or (scope is not None and account not in scope)):
+            return
+        # Drop the old consent before reopening the editor. Keep other account
+        # tickets and the original common settings unchanged.
+        self._review_queue.pop(account)
+        policy = row.get("policy", self._shared_batch_policy or {})
+        names = row.get("city_names", self._shared_city_names)
+        self._render_review_queue()
+        if account == self.selected_account_id():
+            self._selected_task_changed()
+        self._open_independent_review(account, task, policy, names if task != "constructionList" else {})
 
     def _remove_review(self):
         index = self.review_queue_table.currentRow()
         if 0 <= index < len(self._review_queue):
             self._review_queue.pop(list(self._review_queue)[index])
-            self._render_review_queue()
+            if not self._review_queue:
+                self._clear_review_queue()
+            else:
+                self._render_review_queue()
+
+    # Only source-defined, account-independent policy fields are transferable.
+    # All live city IDs, offers, slots, coordinates, observed quantities and
+    # selections in inventory tables must be chosen afresh per account.
+    _SHARED_POLICY_FIELDS: ClassVar[dict[str, set[str]]] = {
+        "fillCityWarehouse": {"resource", "useFreighters", "selected_sources_only", "source_reserve", "target_stock"},
+        "sendResources": {"useFreighters"},
+        "consolidateResources": {"shipType", "intervalInHours", "limits"},
+        "donate": {"project", "amount"},
+        "donationBot": {"donate_method", "waiting_time"},
+        "distributeResources": {"resource", "mode", "useFreighters"},
+        "resourceTransportManager": {"mode", "send_mode", "interval_hours", "useFreighters", "notify", "resource_config"},
+        "searchForIslandSpaces": {"time", "fights"},
+        "dumpWorld": {"waiting_time", "shallow", "non_empty_islands"},
+        "loginDaily": {"favour_tasks", "collect_ambrosia"},
+        "stationArmy": {"ground", "all_origins", "both"},
+        "autoBarbarians": {"send_notifications"},
+    }
+    _SHARED_COMPOUND_FIELDS: ClassVar[dict[str, tuple[type, tuple[str, ...]]]] = {
+        "donationBot": (DonationPoliciesEditor, ()),
+        "research": (AcademyResearchEditor, ("count",)),
+        "tavernManager": (TavernCitiesEditor, ("mode", "percentage", "interval", "notifications", "all_cities")),
+        "activateMiracle": (MiracleTempleEditor, ("iterations",)),
+        "activateShrine": (OlympusShrineEditor, ("mode", "count")),
+        "buyResources": (MarketOffersEditor, ("resource", "mode", "amount")),
+        "sellResources": (MarketOffersEditor, ("resource", "mode", "amount")),
+        "trainArmy": (TrainableUnitsEditor, ("mode", "cycles")),
+        "UpgradeUnits": (WorkshopUpgradesEditor, ()),
+        "searchForIslandSpaces": (IslandMonitorEditor, ("all_owned",)),
+        "dumpWorld": (MapAreaEditor, ()),
+        "autoPirate": (PiracyMissionsEditor, ("count", "schedule", "day_start", "day_end",
+                                            "night_start", "night_end", "convert", "convert_all",
+                                            "convert_amount", "waiting")),
+    }
+
+    @staticmethod
+    def _policy_value(widget):
+        if isinstance(widget, ComboBox) and not widget.property("city_picker"):
+            return "choice", widget.currentText()
+        if isinstance(widget, CheckBox):
+            return "check", widget.isChecked()
+        if isinstance(widget, (QSpinBox, QDoubleSpinBox)):
+            return "number", widget.value()
+        if isinstance(widget, (ResourceLimitsEditor, ResourceAmountsEditor)):
+            return "amounts", tuple(field.value() for field in widget.values)
+        if isinstance(widget, QListWidget) and not widget.property("city_scope"):
+            # Only allowlisted static option lists (daily favour policy), not
+            # arbitrary inventory selections or identifiers.
+            return "options", tuple(widget.item(i).data(Qt.UserRole) for i in range(widget.count())
+                                    if widget.item(i).checkState() == Qt.Checked)
+        return None
+
+    @staticmethod
+    def _apply_policy_value(widget, snapshot):
+        kind, value = snapshot
+        if kind == "choice" and isinstance(widget, ComboBox) and not widget.property("city_picker"):
+            index = widget.findText(value)
+            if index >= 0:
+                widget.setCurrentIndex(index)
+        elif kind == "check" and isinstance(widget, CheckBox):
+            widget.setChecked(value)
+        elif kind == "number" and isinstance(widget, (QSpinBox, QDoubleSpinBox)):
+            widget.setValue(value)
+        elif kind == "amounts" and isinstance(widget, (ResourceLimitsEditor, ResourceAmountsEditor)):
+            for field, amount in zip(widget.values, value, strict=True):
+                field.setValue(amount)
+        elif kind == "options" and isinstance(widget, QListWidget) and not widget.property("city_scope"):
+            for i in range(widget.count()):
+                item = widget.item(i)
+                item.setCheckState(Qt.Checked if item.data(Qt.UserRole) in value else Qt.Unchecked)
+
+    def _shared_policy_values(self):
+        task = self.selected_task_name()
+        values = {}
+        for key in self._SHARED_POLICY_FIELDS.get(task, set()):
+            widget = self._form_inputs.get(key)
+            snapshot = self._policy_value(widget)
+            if task == "fillCityWarehouse" and key == "target_stock" and isinstance(widget, LineEdit):
+                raw = widget.text().strip()
+                if not raw:
+                    snapshot = ("optional_stock", None)
+                elif re.fullmatch(r"[0-9]{1,13}", raw) and int(raw) <= 10**12:
+                    snapshot = ("optional_stock", int(raw))
+            if snapshot is not None:
+                values[key] = snapshot
+        compound = self._SHARED_COMPOUND_FIELDS.get(task)
+        if compound is not None:
+            editor_type, fields = compound
+            for key, widget in self._form_inputs.items():
+                if isinstance(widget, editor_type):
+                    values[key] = ("compound", tuple((field, snapshot) for field in fields
+                        if (snapshot := self._policy_value(getattr(widget, field))) is not None))
+                    if task == "sellResources" and isinstance(widget, MarketOffersEditor):
+                        intent = widget.shared_listing_price()
+                        if intent is not None:
+                            values[key] = ("listing_policy", values[key][1], intent)
+                    if (self.match_city_names.isChecked() or isinstance(widget, MapAreaEditor)) and hasattr(widget, "shared_target"):
+                        values[key] = ("compound", values[key][1], widget.shared_target())
+        return values
+
+    def _restore_shared_policy(self, values):
+        task = self.selected_task_name()
+        compound = self._SHARED_COMPOUND_FIELDS.get(task)
+        for key, snapshot in values.items():
+            widget = self._form_inputs.get(key)
+            if key in self._SHARED_POLICY_FIELDS.get(task, set()):
+                if task == "fillCityWarehouse" and key == "target_stock" and isinstance(widget, LineEdit) and snapshot[0] == "optional_stock":
+                    widget.setText("" if snapshot[1] is None else str(snapshot[1]))
+                else:
+                    self._apply_policy_value(widget, snapshot)
+            elif (snapshot[0] in {"compound", "listing_policy"} and compound is not None
+                  and isinstance(widget, compound[0])):
+                for field, value in snapshot[1]:
+                    if field in compound[1]:
+                        self._apply_policy_value(getattr(widget, field), value)
+                if snapshot[0] == "listing_policy" and task == "sellResources" and isinstance(widget, MarketOffersEditor):
+                    widget.restore_listing_price(snapshot[2])
+                elif snapshot[0] == "compound" and len(snapshot) == 3 and snapshot[2] is not None:
+                    self._pending_compound_target = (self.selected_account_id(), task, snapshot[2])
+                    if (isinstance(widget, MapAreaEditor)
+                            or (isinstance(widget, (DonationPoliciesEditor, WorkshopUpgradesEditor, TrainableUnitsEditor, IslandMonitorEditor)) and widget._cities)
+                            or (isinstance(widget, PiracyMissionsEditor) and widget._fortresses is not None)):
+                        self._restore_pending_compound_target(widget)
+
+    def _restore_pending_compound_target(self, editor):
+        pending = self._pending_compound_target
+        if pending is None or pending[:2] != (self.selected_account_id(), self.selected_task_name()):
+            return
+        self._pending_compound_target = None
+        editor.restore_shared_target(pending[2])
+
+    _CITY_NAME_FIELDS: ClassVar[dict[str, tuple[str, ...]]] = {
+        "fillCityWarehouse": ("destination_city", "source_city_ids"),
+        "buyResources": ("city",),
+        "sellResources": ("mode",),
+        "sendResources": ("routes",),
+        "consolidateResources": ("destinationCityId", "sourceCityIds"),
+        "distributeResources": ("cities_ids",),
+        "donate": ("city_id",),
+        "loginDaily": ("wine_city", "wood_city", "luxury_city"),
+        "constructionList": ("city_id",),
+        "constructBuilding": ("city_id",),
+        "stationArmy": ("city_id", "destination_city_id"),
+        "autoBarbarians": ("city_id", "target_city_id"),
+        "attackBarbarians": ("city_id", "target_city_id"),
+        "reorganizeCityBuildings": ("city_id", "template_city_id"),
+        "resourceTransportManager": ("origin_city", "destination_cities", "origin_cities", "destination_city"),
+    }
+
+    def _capture_city_names(self):
+        cities = self._cities_by_account.get(self.selected_account_id(), [])
+        names = {}
+        task = self.selected_task_name()
+        keys = self._CITY_NAME_FIELDS.get(task, ())
+        if task == "fillCityWarehouse":
+            selector = self._form_inputs.get("selected_sources_only")
+            if not isinstance(selector, CheckBox) or not selector.isChecked():
+                keys = ("destination_city",)
+        if task == "resourceTransportManager":
+            mode = self._form_inputs.get("mode")
+            keys = ("origin_cities", "destination_city") if isinstance(mode, ComboBox) and mode.currentIndex() == 0 else ("origin_city", "destination_cities")
+        for key in keys:
+            widget = self._form_inputs.get(key)
+            if isinstance(widget, ShipmentRoutesEditor):
+                names[key] = widget.shared_owned_policy()
+            elif isinstance(widget, MarketOffersEditor):
+                selected = widget.city_picker.currentData()
+                owned = [city for city in cities if city["id"] == selected]
+                names[key] = (owned[0]["name"] if len(owned) == 1 and
+                              sum(city["name"] == owned[0]["name"] for city in cities) == 1 else None)
+            elif isinstance(widget, ExternalDestinationEditor):
+                # Only owned destinations are transferable as name suggestions.
+                # An external recipient must be chosen again from a fresh lookup.
+                selected = widget.picker.currentData()
+                if selected is not None:
+                    owned = next((city for city in cities if city["id"] == selected), None)
+                    names[key] = (owned["name"] if owned is not None and
+                                  sum(city["name"] == owned["name"] for city in cities) == 1 else None)
+            elif isinstance(widget, ComboBox) and 1 <= widget.currentIndex() <= len(cities):
+                name = cities[widget.currentIndex() - 1]["name"]
+                names[key] = name if sum(city["name"] == name for city in cities) == 1 else None
+            elif isinstance(widget, QListWidget) and widget.property("city_scope") is True:
+                # Empty optional lists intentionally mean the existing all-city
+                # policy. A nonempty selection must map in its entirety.
+                ids = {widget.item(i).data(Qt.UserRole) for i in range(widget.count())
+                       if widget.item(i).checkState() == Qt.Checked}
+                if ids:
+                    selected = tuple(city["name"] for city in cities if city["id"] in ids)
+                    names[key] = selected if len(selected) == len(ids) and all(
+                        sum(city["name"] == name for city in cities) == 1 for name in selected) else None
+        if task == "constructBuilding":
+            choice = self._form_inputs.get("position")
+            index = choice.currentIndex() if isinstance(choice, ComboBox) else 0
+            if 1 <= index <= len(self._build_option_rows):
+                row = self._build_option_rows[index - 1]
+                names["_new_building"] = (row["name"], row["surface"])
+        if task == "constructionList":
+            mode = self.construction_supply_mode.currentIndex()
+            if mode > 0:
+                selected = {self.construction_suppliers.item(i).data(Qt.UserRole)
+                            for i in range(self.construction_suppliers.count())
+                            if self.construction_suppliers.item(i).checkState() == Qt.Checked}
+                sources = tuple(city["name"] for city in cities if city["id"] in selected)
+                unique = (len(sources) == len(selected) and bool(sources)
+                          and all(sum(c["name"] == name for c in cities) == 1 for name in sources))
+                names["_construction_supply"] = (
+                    mode, self.construction_freighters.isChecked(),
+                    self.construction_round_up.isChecked(), sources if unique else None,
+                )
+        return names
+
+    def _apply_city_name_suggestions(self):
+        pending = self._pending_city_mapping
+        if pending is None:
+            return
+        aid, task, names = pending
+        if aid != self.selected_account_id() or task != self.selected_task_name():
+            self._pending_city_mapping = None
+            return
+        if aid not in self._cities_by_account:
+            return
+        self._pending_city_mapping = None
+        cities = self._cities_by_account[aid]
+        self._unmatched_city_fields.clear()
+        for key, name in names.items():
+            if key in {"_construction_supply", "_new_building"}:
+                continue
+            widget = self._form_inputs.get(key)
+            if isinstance(widget, ShipmentRoutesEditor):
+                if widget.apply_shared_owned_policy(name):
+                    continue
+            elif isinstance(widget, MarketOffersEditor) and isinstance(name, str):
+                matches = [city["id"] for city in cities if city["name"] == name]
+                if len(matches) == 1:
+                    index = widget.city_picker.findData(matches[0])
+                    if index > 0:
+                        widget.city_picker.setCurrentIndex(index)
+                        continue
+            elif isinstance(widget, ExternalDestinationEditor) and isinstance(name, str):
+                matching = [city["id"] for city in cities if city["name"] == name]
+                if len(matching) == 1:
+                    indices = [i for i in range(1, widget.picker.count())
+                               if widget.picker.itemData(i) == matching[0]]
+                    if len(indices) == 1:
+                        widget.picker.setCurrentIndex(indices[0])
+                        continue
+            elif isinstance(widget, ComboBox) and isinstance(name, str):
+                indices = [i + 1 for i, city in enumerate(cities) if city["name"] == name]
+                if len(indices) == 1:
+                    widget.setCurrentIndex(indices[0])
+                    continue
+            elif (isinstance(widget, QListWidget) and widget.property("city_scope") is True
+                  and isinstance(name, tuple) and name):
+                matches = [[city["id"] for city in cities if city["name"] == n] for n in name]
+                if all(len(ids) == 1 for ids in matches):
+                    ids = {ids[0] for ids in matches}
+                    for i in range(widget.count()):
+                        item = widget.item(i)
+                        item.setCheckState(Qt.Checked if item.data(Qt.UserRole) in ids else Qt.Unchecked)
+                    continue
+            self._unmatched_city_fields.add(key)
+            if isinstance(widget, QListWidget):
+                for i in range(widget.count()):
+                    widget.item(i).setCheckState(Qt.Unchecked)
+            elif isinstance(widget, MarketOffersEditor):
+                widget.city_picker.setCurrentIndex(0)
+                widget.description.setText("Shared market city missing or ambiguous. Choose a city and load fresh quotes.")
+            elif isinstance(widget, ExternalDestinationEditor):
+                widget.picker.setCurrentIndex(0)
+            elif isinstance(widget, ComboBox):
+                widget.setCurrentIndex(0)
+        if task == "constructionList" and "_construction_supply" in names:
+            mode, freighters, round_up, sources = names["_construction_supply"]
+            self.construction_supply_mode.setCurrentIndex(mode)
+            self.construction_freighters.setChecked(freighters)
+            self.construction_round_up.setChecked(round_up)
+            matches = [[city["id"] for city in cities if city["name"] == name]
+                       for name in sources or ()]
+            eligible = {self.construction_suppliers.item(i).data(Qt.UserRole)
+                        for i in range(self.construction_suppliers.count())}
+            valid = bool(matches) and all(len(ids) == 1 and ids[0] in eligible for ids in matches)
+            selected = {ids[0] for ids in matches} if valid else set()
+            for i in range(self.construction_suppliers.count()):
+                item = self.construction_suppliers.item(i)
+                item.setCheckState(Qt.Checked if item.data(Qt.UserRole) in selected else Qt.Unchecked)
+            if not valid:
+                self._unmatched_city_fields.add("_construction_supply")
+        self._invalidate_review()
+        self.building_note.setText(
+            "Shipment amounts retained. At least one route has a missing, ambiguous or external city; choose every route using this account’s inventory and a fresh external lookup if needed. No partial plan selected."
+            if task == "sendResources" and self._unmatched_city_fields else
+            "City suggestions use this account’s own inventory. Review or override, then preview."
+            if not self._unmatched_city_fields else
+            "City name missing or ambiguous. Choose this account’s own cities before preview; no partial list or all-city fallback is assumed.")
+        if (task == "constructBuilding" and "city_id" not in self._unmatched_city_fields
+                and "_new_building" in names):
+            picker = self._form_inputs.get("city_id")
+            index = picker.currentIndex() if isinstance(picker, ComboBox) else 0
+            if 1 <= index <= len(cities):
+                self._pending_new_building = (aid, cities[index - 1]["id"], names["_new_building"])
+                self.building_note.setText("Matching city selected. Load fresh empty-slot options to suggest the building.")
+        if (task == "constructionList" and "city_id" not in self._unmatched_city_fields
+                and self._shared_building_targets and self._selected_construction_city() is not None):
+            self._pending_building_mapping = (aid, self._selected_construction_city(), self._shared_building_targets)
+            self._apply_building_suggestions()
+
+    def _capture_building_targets(self):
+        """Store absolute target levels by unique building type, never slot."""
+        try:
+            upgrades = self._selected_building_upgrades()
+        except ValueError:
+            return None
+        by_slot = {row["position"]: row for row in self._building_rows}
+        targets = []
+        for upgrade in upgrades:
+            row = by_slot[upgrade["position"]]
+            kind = row.get("building")
+            if not isinstance(kind, str) or sum(b.get("building") == kind for b in self._building_rows) != 1:
+                return None
+            targets.append((kind, upgrade["target_level"]))
+        return tuple(targets)
+
+    def _apply_building_suggestions(self):
+        pending = self._pending_building_mapping
+        if pending is None or self._buildings_scope != pending[:2]:
+            return
+        self._pending_building_mapping = None
+        selected = []
+        for kind, target in pending[2]:
+            matches = [(i, row) for i, row in enumerate(self._building_rows) if row.get("building") == kind]
+            if len(matches) != 1:
+                break
+            i, row = matches[0]
+            if not row["can_upgrade"] or row["busy"] or not row["level"] < target <= min(150, row["level"] + 10):
+                break
+            selected.append((i, target))
+        if len(selected) != len(pending[2]):
+            self.building_note.setText("Building targets could not all be matched: missing, duplicate, busy, already reached or outside the permitted level range. Choose the desired upgrades manually; no partial plan was selected.")
+            return
+        for i, target in selected:
+            self.building_table.cellWidget(i, 4).setValue(target)
+            self.building_table.item(i, 0).setCheckState(Qt.Checked)
+        self._building_order = [self._building_rows[i]["position"] for i, _ in selected]
+        self._update_building_order_controls()
+        self.building_note.setText("Suggested building targets use this city's actual slots and levels. Review or override the order, then calculate the actual costs.")
 
     def _queue_review(self):
         ticket = self._current_review_ticket()
@@ -1998,23 +2902,40 @@ class TasksPage(QWidget):
                 or task not in BATCH_REVIEW_TASKS or time.monotonic() >= ticket[1]):
             return
         # For construction include the exact queue of named building targets.
-        summary = self.building_note.text()
+        summary = self._review_summary()
         if task == "constructionList" and self._construction_prepared:
             buildings = self._construction_prepared.get("buildings", [])
             summary = "; ".join(f"{b['name']} {b['level']} → {b['upgradeTo']}" for b in buildings) + ". " + summary
+        if (self._explicit_review_scope() is not None
+                and any(row["task"] != task for row in self._review_queue.values())):
+            self._clear_review_queue()
         row = {"account_id": account, "task": task, "preview_id": ticket[0]}
         validated_batch_entries([row])
-        self._review_queue[account] = {**row, "summary": summary, "expires": ticket[1]}
+        if self._shared_batch_policy is None:
+            self._shared_batch_policy = self._shared_policy_values()
+            self._shared_city_names = self._capture_city_names() if self.match_city_names.isChecked() else {}
+            if task == "constructionList" and self.match_city_names.isChecked():
+                self._shared_building_targets = self._capture_building_targets()
+        self._review_queue[account] = {**row, "summary": summary, "expires": ticket[1],
+                                       "policy": self._shared_policy_values(),
+                                       "city_names": self._capture_city_names() if self.match_city_names.isChecked() else {}}
         self._city_review_plan = None
         self._construction_ticket = None
         self._construction_prepared = None
         self._construction_preview_ready = False
         self._invalidate_review()
         self._render_review_queue()
+        scope = self._explicit_review_scope()
+        if scope is not None:
+            remaining = [aid for aid in self._bulk_account_ids
+                         if aid not in self._review_queue and aid in self._account_ids]
+            if remaining:
+                self._open_independent_review(remaining[0], task, self._shared_batch_policy, self._shared_city_names)
+                return
         self._show_section(3)
 
     def _start_reviewed_batch(self):
-        if not self.review_queue_start.isEnabled():
+        if self._confirming_launch or not self.review_queue_start.isEnabled():
             return
         if any(aid not in self._account_ids or row["expires"] <= time.monotonic()
                for aid,row in self._review_queue.items()):
@@ -2027,20 +2948,31 @@ class TasksPage(QWidget):
         summaries = "\n\n".join(self._account_description(aid) + " · " + _friendly_task(row["task"]) +
                                  "\n" + row["summary"] for aid,row in self._review_queue.items())
         generation = self._selection_generation
-        answer = QMessageBox.question(self, "Review independent account batch",
+        frozen = {aid: dict(row) for aid, row in self._review_queue.items()}
+        self._confirming_launch = True
+        try:
+            answer = QMessageBox.question(self, "Review independent account batch",
             summaries + "\n\nStart these exact independently approved operations? All tickets and prerequisites are checked first. Dispatch stops on uncertainty.",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        finally:
+            self._confirming_launch = False
         if (answer == QMessageBox.Yes and generation == self._selection_generation
+                and self._dispatch_enabled and not self._pending_launch
+                and self._batch_scope_complete() and frozen == self._review_queue
+                and all(row["expires"] > time.monotonic() for row in frozen.values())
                 and all(row["account_id"] in self._account_ids for row in entries)):
             self._pending_launch = True
             self._clear_review_queue()
             self.reviewed_batch_requested.emit(entries)
             self._invalidate_review()
+        elif answer == QMessageBox.Yes:
+            self.review_queue_note.setText("The scope or review changed, or a ticket expired. Prepare fresh reviews before starting.")
+            self._update_review_queue_controls()
 
     def _start_selected(self) -> None:
         # Preserve current form's explicit approval; all accounts get independent
         # server preflight and separate UUIDs inside the off-thread API worker.
-        if (not self._dispatch_enabled or self._pending_launch
+        if (not self._dispatch_enabled or self._pending_launch or self._confirming_launch
                 or self.selected_task_name() not in BATCH_TASKS
                 or not self._bulk_account_ids or len(self._bulk_account_ids) > 32
                 or any(aid not in self._account_ids for aid in self._bulk_account_ids)
@@ -2059,26 +2991,33 @@ class TasksPage(QWidget):
         try:
             config = self._form_config()
         except (ValueError, TypeError) as exc:
-            QMessageBox.warning(self, "Invalid automation settings", str(exc))
+            self._settings_error("Invalid automation settings", str(exc))
             return
         task = self.selected_task_name()
         # Display the *entire* approved scope, including worlds. Never hide
         # 20 accounts behind "and more" before an irreversible group action.
         targets = list(self._bulk_account_ids)
         generation = self._selection_generation
+        revision = self._approval_revision
         names = [self._account_description(aid) for aid in targets]
         summary = "\n".join(f"• {name}" for name in names)
-        answer = QMessageBox.question(
-            self, "Review multi-account automation",
-            f"Start {_friendly_task(task)} for {len(names)} selected accounts?\n\n"
+        self._confirming_launch = True
+        try:
+            answer = QMessageBox.question(
+                self, "Review multi-account automation",
+                f"Start {_friendly_task(task)} for {len(names)} selected accounts?\n\n"
             f"Accounts (review all):\n{summary}\n\n"
             f"Settings: {configuration_summary(config)}\n\n"
             "Daedalus checks every account's readiness before starting any. "
             "Each account gets its own validated request; on an uncertain result "
             "dispatch stops without retrying. Game state can change.",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-        )
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            )
+        finally:
+            self._confirming_launch = False
         if (answer == QMessageBox.Yes and generation == self._selection_generation
+                and revision == self._approval_revision and not self._pending_launch
+                and self._dispatch_enabled
                 and targets == self._bulk_account_ids and all(aid in self._account_ids for aid in targets)):
             self._pending_launch = True
             self.batch_launch_requested.emit(targets, task, config)
@@ -2087,9 +3026,68 @@ class TasksPage(QWidget):
     def set_batch_launch_result(self, data: dict[str, object]) -> None:
         self.finish_launch()
         self._show_section(3)
+        self._render_batch_receipts(data)
+
+    def set_batch_history(self, batches):
+        self._batch_history = list(batches)
+        with QSignalBlocker(self.batch_history_picker):
+            self.batch_history_picker.clear()
+            for batch in batches:
+                stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(batch["created_at"]))
+                names = sorted(set(batch.get("tasks", {}).values()))
+                label = _friendly_task(names[0]) if len(names) == 1 else "Multiple commands"
+                self.batch_history_picker.addItem(f"{stamp} · {label} · {len(batch['account_ids'])} accounts")
+            self.batch_history_picker.setCurrentIndex(0 if batches else -1)
+        self.batch_history_picker.setVisible(bool(batches))
+        self._show_history_receipts(self.batch_history_picker.currentIndex())
+
+    def _show_history_receipts(self, index):
+        if 0 <= index < len(self._batch_history):
+            self._render_batch_receipts(self._batch_history[index], historical=True)
+        else:
+            self.batch_receipt_table.setRowCount(0)
+            self.batch_receipt_table.hide()
+            self.batch_receipt_heading.hide()
+            self.batch_receipt_summary.hide()
+
+    def _render_batch_receipts(self, data, *, historical=False):
         submitted = data.get("submitted", [])
         blocked = data.get("blocked", [])
         halted = data.get("halted")
+        receipts = {row["account_id"]: row for row in submitted if isinstance(row, dict) and "account_id" in row}
+        blockers = {row["account_id"]: row for row in blocked if isinstance(row, dict) and "account_id" in row}
+        rows = []
+        for aid in data.get("account_ids", []):
+            if aid not in self._status_account_ids:
+                continue
+            if aid in receipts:
+                status = {"started": "Accepted", "running": "Accepted", "queued": "Queued"}.get(receipts[aid].get("status"), "Receipt received")
+                detail = "Check task history for current state"
+            elif aid in blockers:
+                status = "Blocked"
+                detail = {"prerequisites": "Prerequisites not met", "review_unavailable": "Review unavailable",
+                          "unavailable": "Backend unavailable"}.get(blockers[aid].get("reason"), "Account not ready")
+            elif isinstance(halted, dict) and halted.get("account_id") == aid:
+                status, detail = "Unconfirmed", "Check request history before retrying"
+            else:
+                status, detail = "Not attempted", "Batch blocked" if blocked else "Dispatch stopped"
+            if aid in receipts or isinstance(halted, dict) and halted.get("account_id") == aid:
+                receipt = receipts.get(aid, halted)
+                rid = receipt.get("request_id")
+                if isinstance(rid, str):
+                    detail += f" · Request {rid}"
+            rows.append([self._account_names.get(aid, aid), status, detail])
+        _populate(self.batch_receipt_table, rows)
+        self.batch_receipt_heading.setVisible(bool(rows))
+        self.batch_receipt_table.setVisible(bool(rows))
+        self.batch_receipt_summary.setVisible(bool(rows))
+        accepted = len(submitted)
+        uncertain = int(bool(halted))
+        remaining = max(0, len(data.get("account_ids", [])) - accepted - len(blocked) - uncertain)
+        self.batch_receipt_summary.setText(f"{accepted} receipts · {len(blocked)} blocked · {uncertain} unconfirmed · {remaining} not attempted. "
+                                           "Dispatch history only; check the server task ledger for current state.")
+        if historical:
+            return
         if blocked:
             details = ", ".join(
                 str(x.get("account_id") or "") for x in blocked[:8]
@@ -2168,10 +3166,10 @@ class TasksPage(QWidget):
         )
         self.status_label.setVisible(not (enabled and self._all_task_names))
         self._clear()
-        self._filter_tasks()
+        self._filter_tasks(force=True)
         self._update_bulk_buttons()
 
-    def _filter_tasks(self, *_args: object) -> None:
+    def _filter_tasks(self, *_args: object, force: bool = False) -> None:
         old = self.selected_task_name()
         category = self.category_combo.currentText() or _CATEGORIES[0]
         self.group_tabs.setCurrentItem(f"group-{self.category_combo.currentIndex()}")
@@ -2191,8 +3189,22 @@ class TasksPage(QWidget):
                 self.task_combo.setCurrentIndex(self._task_names.index(old))
         finally:
             self.task_combo.blockSignals(False)
-        self._selected_task_changed()
-        self._render_discovery()
+        if force or not self._guided_workspace or old != self.selected_task_name():
+            self._selected_task_changed()
+        if self._guided_workspace:
+            with QSignalBlocker(self.action_list):
+                self.action_list.clear()
+                for name in sorted(self._task_names, key=lambda n: (_category(n), _friendly_task(n))):
+                    item = QListWidgetItem(_friendly_task(name))
+                    item.setSizeHint(QSize(0, 38))
+                    item.setData(Qt.UserRole, name)
+                    item.setToolTip(f"{_category(name)} — {task_explanation(name)}")
+                    self.action_list.addItem(item)
+                    if name == self.selected_task_name():
+                        self.action_list.setCurrentItem(item)
+            self.action_count.setText(f"{len(self._task_names)} matching commands" if self._task_names else "No matching commands. Try another search or category.")
+        else:
+            self._render_discovery()
         self._update_bulk_buttons()
 
     def _render_discovery(self) -> None:
@@ -2261,10 +3273,12 @@ class TasksPage(QWidget):
 
     def _approval_changed(self, *_args: object) -> None:
         # Consent is scoped to the current account, task and configuration.
+        self._approval_revision += 1
         self._reviewed = self.confirm_box.isChecked()
         self._set_controls()
 
     def _invalidate_review(self) -> None:
+        self._approval_revision += 1
         self._reviewed = False
         self.confirm_box.blockSignals(True)
         try:
@@ -2275,9 +3289,11 @@ class TasksPage(QWidget):
 
     def _mark_form_dirty(self, *_args: object) -> None:
         self._form_dirty = True
+        self.validation_note.hide()
         if self.selected_task_name() in CITY_REVIEW_TASKS:
             self._city_review_plan = None
             self._city_review_nonce = None
+            self._clear_layout_moves()
             self.building_note.setText("Preview the chosen city and settings before approval.")
         if self.selected_task_name() == "constructionList":
             self._construction_ticket = None
@@ -2291,6 +3307,15 @@ class TasksPage(QWidget):
         # A response from a prior visit to the same account/task must not
         # unlock the new draft merely because its identifiers match again.
         self._selection_generation += 1
+        self._approval_revision += 1
+        self.validation_note.hide()
+        self._pending_city_mapping = None
+        self._pending_compound_target = None
+        self._pending_building_mapping = None
+        self._pending_new_building = None
+        self._build_option_rows = []
+        self._clear_layout_moves()
+        self._unmatched_city_fields.clear()
         self._city_review_plan = None
         self._city_review_nonce = None
         while self.parameter_layout.rowCount():
@@ -2298,21 +3323,37 @@ class TasksPage(QWidget):
         self._form_inputs.clear()
         self._buildings_scope = None
         self._building_rows = []
+        self._building_order.clear()
         self._construction_ticket = None
         self._construction_prepared = None
         self._construction_preview_ready = False
         self._pending_preview_key = None
         self.building_table.setRowCount(0)
+        self._update_building_order_controls()
         name = self.selected_task_name()
+        if self.shared_production_editor and self._scope_task != name:
+            self._scope_task = name
+            saved_scope = self._command_scopes.get(name)
+            self._bulk_explicit = saved_scope is not None
+            self._bulk_account_ids = list(self._account_ids) if saved_scope is None else [aid for aid in saved_scope if aid in self._status_account_ids]
+            self._clear_review_queue()
+            if (name in BATCH_TASKS | BATCH_REVIEW_TASKS and name != "vacationMode"
+                    and self._bulk_account_ids and self.selected_account_id() not in self._bulk_account_ids):
+                candidates = [aid for aid in self._bulk_account_ids if aid in self._account_ids]
+                if candidates:
+                    self.select_account(candidates[0])
+                    return
         show_buildings = name == "constructionList"
         self.building_header.setVisible(show_buildings)
         self.building_table.setVisible(show_buildings)
+        self.building_order_panel.setVisible(show_buildings)
         self.construction_supply_panel.setVisible(show_buildings)
         if show_buildings:
             self._populate_construction_suppliers()
-        self.building_note.setVisible(show_buildings or name in CITY_REVIEW_TASKS)
-        self.construction_preview_button.setVisible(show_buildings or name in CITY_REVIEW_TASKS)
+        self.building_note.setVisible(show_buildings or name in CITY_REVIEW_TASKS or name == "alertLowWine")
+        self.construction_preview_button.setVisible(show_buildings or name in CITY_REVIEW_TASKS or name == "alertLowWine")
         self.construction_preview_button.setText(
+            "Refresh wine observations…" if name == "alertLowWine" else
             "Preview island donation…" if name == "donate" else
             "Preview worker assignment…" if name in WORKER_TASKS else
             "Preview layout changes…" if name == "reorganizeCityBuildings" else
@@ -2327,18 +3368,26 @@ class TasksPage(QWidget):
             "Preview recruitment rounds…" if name == "trainArmy" else
             "Preview deployment…" if name == "stationArmy" else
             "Load options / preview building…" if name == "constructBuilding" else "Calculate actual upgrade costs & queue…")
-        self.construction_preview_button.setEnabled(name in CITY_REVIEW_TASKS)
+        self.construction_preview_button.setEnabled(name in CITY_REVIEW_TASKS or (name == "alertLowWine" and bool(self.selected_account_id())))
+        if name == "alertLowWine":
+            self.building_note.setText("Read-only wine observations are optional context for the selected account; other accounts are checked independently at launch.")
         if name in CITY_REVIEW_TASKS:
             self.building_note.setText("Choose a city, then preview.")
 
         if show_buildings:
             self.building_note.setText("Choose a city to load its actual buildings.")
         fields = self._config_fields_by_task.get(name or "", [])
+        if self._guided_workspace:
+            self.command_heading.title.setText(_friendly_task(name) if name else "Choose an automation")
+            for i in range(self.action_list.count()):
+                if self.action_list.item(i).data(Qt.UserRole) == name:
+                    self.action_list.setCurrentRow(i)
+                    break
         self.task_description.setText(
             f"{_friendly_task(name)}  ·  {_category(name)}. {task_explanation(name)}"
             if name else "No automations match this filter."
         )
-        self.task_description.setVisible(not bool(name))
+        self.task_description.setVisible(True)
         self.task_combo.setToolTip(self.task_description.text())
         self.task_combo.setAccessibleDescription(self.task_description.text())
         self.task_description.setAccessibleName(
@@ -2354,6 +3403,33 @@ class TasksPage(QWidget):
                 "Not yet available in the desktop app: this action needs a dedicated "
                 "game-data editor. Starting is disabled until that editor is supported."
             )
+        shared_production = self.shared_production_editor and name in WORKER_TASKS
+        self.production_editor_button.setVisible(shared_production)
+        self.browse_button.setVisible(not self.shared_production_editor and not self._guided_workspace)
+        if shared_production:
+            self.account_label.hide()
+            self.account_combo.hide()
+            self.only_account_label.hide()
+            self.refresh_button.hide()
+        else:
+            self.account_label.show()
+            self.account_combo.setVisible(len(self._account_ids) != 1)
+            self.only_account_label.setVisible(len(self._account_ids) == 1)
+            self.refresh_button.show()
+        self.parameter_heading.setVisible(not shared_production and bool(fields))
+        self.configure_footer.setVisible(not shared_production)
+        if shared_production:
+            self.production_editor_button.setText(f"Configure {_friendly_task(name).lower()}…")
+            self.task_description.setText(
+                "Set normal or maximum including extra workers automatically for one or more accounts. "
+                "The Production editor reviews city capacity and any donor workforce changes." if name == "modifyProduction" else
+                "Set one percentage across selected cities with this building. The Production editor reviews each city’s actual capacity.")
+            self.building_note.hide()
+            self.construction_preview_button.hide()
+            self.prerequisite_label.hide()
+            fields = []
+        else:
+            self.prerequisite_label.show()
         for field in fields:
             key = str(field["name"])
             if name == "constructionList" and key not in {"city_id", "city_name"}:
@@ -2428,10 +3504,12 @@ class TasksPage(QWidget):
             elif kind == "city_list":
                 widget = QListWidget(self)
                 widget.setProperty("city_scope", True)
+                widget.setProperty("explicit_source_scope", name == "fillCityWarehouse" and key == "source_city_ids")
                 widget.setAccessibleName(f"Choose account cities for {label}")
                 widget.setMinimumHeight(105)
                 widget.setMaximumHeight(135)
                 self._populate_city_list(widget)
+
                 widget.itemChanged.connect(self._mark_form_dirty)
             elif kind == "choices_list":
                 widget = QListWidget(self)
@@ -2542,6 +3620,12 @@ class TasksPage(QWidget):
             self.shrine_requested.emit(self.selected_account_id())
         if name == "autoPirate" and self.selected_account_id():
             self.pirate_fortresses_requested.emit(self.selected_account_id())
+        if name == "alertLowWine":
+            transfer = self._form_inputs.get("auto_transfer")
+            amount = self._form_inputs.get("transfer_amount")
+            if isinstance(transfer, CheckBox) and amount is not None:
+                amount.setEnabled(transfer.isChecked())
+                transfer.toggled.connect(amount.setEnabled)
         if name == "donationBot":
             method = self._form_inputs.get("donate_method")
             policy = self._form_inputs.get("cities_dict")
@@ -2554,8 +3638,9 @@ class TasksPage(QWidget):
                 )
                 policy.update_method([1, 2, 3][method.currentIndex()]
                                      if 0 <= method.currentIndex() < 3 else 1)
-        if name in {"autoPirate", "activateShrine", "resourceTransportManager"}:
-            driver = self._form_inputs.get("pirateSchedule" if name == "autoPirate" else "mode")
+        if name in {"autoPirate", "activateShrine", "resourceTransportManager", "fillCityWarehouse"}:
+            driver = self._form_inputs.get("selected_sources_only" if name == "fillCityWarehouse"
+                                           else "pirateSchedule" if name == "autoPirate" else "mode")
             if isinstance(driver, ComboBox):
                 driver.currentIndexChanged.connect(self._update_native_visibility)
             elif isinstance(driver, CheckBox):
@@ -2590,7 +3675,7 @@ class TasksPage(QWidget):
         )
         self._set_controls()
         account_id = self.selected_account_id()
-        if self._dispatch_enabled and account_id and name:
+        if self._dispatch_enabled and account_id and name and not shared_production:
             self.preflight_requested.emit(account_id, name)
         if (account_id and account_id not in self._cities_by_account
                 and (name == "constructionList"
@@ -2606,7 +3691,10 @@ class TasksPage(QWidget):
         """Hide irrelevant options in multi-mode upstream planners."""
         name = self.selected_task_name()
         visible: dict[str, bool] = {}
-        if name == "autoPirate":
+        if name == "fillCityWarehouse":
+            selector = self._form_inputs.get("selected_sources_only")
+            visible["source_city_ids"] = isinstance(selector, CheckBox) and selector.isChecked()
+        elif name == "autoPirate":
             schedule = self._form_inputs.get("pirateSchedule")
             active = isinstance(schedule, CheckBox) and schedule.isChecked()
             visible["pirateMissionChoice"] = not active
@@ -2661,14 +3749,18 @@ class TasksPage(QWidget):
             )
         else:
             self.prerequisite_label.setText("Not ready: check this account in Accounts.")
-        self._set_controls()
+        if not self._prereq_ready or self._unresolved:
+            self._invalidate_review()
+        else:
+            self._set_controls()
 
     def set_preflight_unavailable(self) -> None:
-        if self._prereq_ready is None and self._dispatch_enabled:
+        self._prereq_ready = None
+        if self._dispatch_enabled:
             self.prerequisite_label.setText(
                 "Could not check task readiness. Refresh your connection; no task was started."
             )
-            self._set_controls()
+        self._invalidate_review()
 
     def _form_config(self) -> dict[str, object]:
         name = self.selected_task_name() or ""
@@ -2686,6 +3778,11 @@ class TasksPage(QWidget):
                     raise ValueError("This action needs a dedicated native editor before it can start")
                 # An optional opaque game value is intentionally left unset.
                 continue
+            if name == "fillCityWarehouse":
+                if key == "selected_sources_only":
+                    continue
+                if key == "source_city_ids" and not self._form_inputs["selected_sources_only"].isChecked():
+                    continue
             if name == "autoPirate":
                 schedule_widget = self._form_inputs.get("pirateSchedule")
                 scheduled = isinstance(schedule_widget, CheckBox) and schedule_widget.isChecked()
@@ -2769,6 +3866,8 @@ class TasksPage(QWidget):
                           for i in range(widget.count())
                           if widget.item(i).checkState() == Qt.Checked]
                 if not chosen:
+                    if key in self._unmatched_city_fields:
+                        raise ValueError(f"Choose cities for {key}; the previous selection or shared city names did not match this account")
                     if field["required"] and kind != "island_list":
                         raise ValueError(f"Choose at least one option for {key}")
                     continue
@@ -2788,7 +3887,7 @@ class TasksPage(QWidget):
                 index = widget.currentIndex()
                 if 1 <= index <= len(cities):
                     config[key] = cities[index - 1]["id"]
-                elif field["required"]:
+                elif field["required"] or key in self._unmatched_city_fields:
                     raise ValueError(f"Select an actual city for {key}")
                 continue
             if isinstance(widget, ComboBox):
@@ -2838,6 +3937,16 @@ class TasksPage(QWidget):
         if (name == "research" and type(config.get("qty")) is int and config["qty"] > 0
                 and len(config.get("cities_ids", [])) != 1):
             raise ValueError("Choose exactly one academy city for a fixed number of experiments")
+        if (name == "fillCityWarehouse" and self._form_inputs.get("selected_sources_only") is not None
+                and self._form_inputs["selected_sources_only"].isChecked()):
+            if not config.get("source_city_ids"):
+                raise ValueError("Choose at least one source city")
+            if str(config["destination_city"]) in config["source_city_ids"]:
+                raise ValueError("Destination cannot also be a source city")
+        if name == "fillCityWarehouse":
+            from daedalus.fill_warehouse_review import draft_fill
+
+            draft_fill(config)
         if name == "consolidateResources":
             destination = config.get("destinationCityId")
             if destination is not None and str(destination) in config.get("sourceCityIds", []):
@@ -2863,6 +3972,8 @@ class TasksPage(QWidget):
                 raise ValueError("Select a city loaded from this account before starting construction")
             config["city_id"] = cities[index - 1]["id"]
             config["city_name"] = cities[index - 1]["name"]
+        if name == "alertLowWine" and config.get("auto_transfer") is False:
+            config["transfer_amount"] = 0
         if (name == "alertLowWine" and config.get("auto_transfer") is True
                 and (type(config.get("transfer_amount")) is not int
                      or config["transfer_amount"] < 1)):
@@ -2892,8 +4003,17 @@ class TasksPage(QWidget):
         # Waiting requests follow the authoritative server order, not receipt
         # creation order, so move-up/down visibly changes the queue.
         queue_entries = data.get("queue_entries")
-        order = {row["request_id"]: i for i, row in enumerate(queue_entries)
-                 if isinstance(row, dict) and isinstance(row.get("request_id"), str)} if isinstance(queue_entries, list) else {}
+        self._queue_positions.clear()
+        lanes: dict[str, list[str]] = {}
+        if isinstance(queue_entries, list):
+            for entry in queue_entries:
+                if (isinstance(entry, dict) and isinstance(entry.get("request_id"), str)
+                        and entry.get("lane") in {"transport", "production"}):
+                    lanes.setdefault(entry["lane"], []).append(entry["request_id"])
+        for lane, ids in lanes.items():
+            for index, rid in enumerate(ids, 1):
+                self._queue_positions[rid] = (index, len(ids), lane)
+        order = {rid: i for i, rid in enumerate(self._queue_positions)}
         requests.sort(key=lambda row: (0, order.get(row.get("request_id"), 10**6))
                       if row.get("status") == "queued" else (1, 0))
         self._unresolved = any(
@@ -2918,7 +4038,7 @@ class TasksPage(QWidget):
             [_friendly_task(str(row.get("task", ""))),
              str(row.get("status", "unknown")).replace("_", " ").capitalize(),
              "Tracked" if row.get("task_id") else
-             "Waiting" if row.get("status") == "queued" else
+             self._queue_position_label(row) if row.get("status") == "queued" else
              "Canceled" if row.get("status") == "canceled" else "Not confirmed",
              "Needs reconciliation" if row.get("status") in
              {"dispatching", "unconfirmed"} else "Recorded"]
@@ -2933,7 +4053,15 @@ class TasksPage(QWidget):
             )
         self._set_controls()
 
+    def _queue_position_label(self, row: dict) -> str:
+        position = self._queue_positions.get(row.get("request_id"))
+        if position is None:
+            return "Queue position unavailable"
+        index, total, lane = position
+        return f"{lane.capitalize()} · {index}/{total}"
+
     def _clear(self, *_args: object) -> None:
+        self._queue_positions.clear()
         self.task_table.setRowCount(0)
         self.request_table.setRowCount(0)
         self._unresolved = False
@@ -2943,6 +4071,7 @@ class TasksPage(QWidget):
         enabled = self._dispatch_enabled and bool(self._account_ids)
         self.start_button.setEnabled(
             enabled and bool(self._task_names)
+            and not (self.shared_production_editor and self.selected_task_name() in WORKER_TASKS)
             and self._prereq_ready is True and not self._unresolved
             and not self._pending_launch
             and self.selected_task_name() != "webServer"
@@ -2974,8 +4103,10 @@ class TasksPage(QWidget):
             and bool(selected_request.get("request_id"))
         )
         queued = enabled and isinstance(selected_request, dict) and selected_request.get("status") == "queued"
-        for button in (self.cancel_queued_button, self.queue_up_button, self.queue_down_button):
-            button.setEnabled(queued)
+        position = self._queue_positions.get(selected_request.get("request_id")) if queued else None
+        self.cancel_queued_button.setEnabled(queued)
+        self.queue_up_button.setEnabled(position is not None and position[0] > 1)
+        self.queue_down_button.setEnabled(position is not None and position[0] < position[1])
         self._update_bulk_buttons()
         self._update_review_queue_controls()
 
@@ -2997,18 +4128,26 @@ class TasksPage(QWidget):
         account_id = self.selected_account_id()
         task = self.selected_task_name()
         if (not self._dispatch_enabled or account_id is None or task is None
-                or self._pending_launch or not self.start_button.isEnabled()):
+                or self._pending_launch or self._confirming_launch or not self.start_button.isEnabled()):
+            return
+        if self.shared_production_editor and task in BATCH_TASKS and self._bulk_account_ids != [account_id]:
+            self._start_selected()
+            return
+        scope = self._explicit_review_scope()
+        if task in BATCH_REVIEW_TASKS and scope is not None and scope != {account_id}:
+            QMessageBox.information(self, "Review selected accounts",
+                "Use Approve account & continue to review each selected account before starting the batch.")
             return
         if self._unresolved:
-            QMessageBox.warning(self, "Request needs review",
+            self._settings_error("Request needs review",
                 "Resolve the earlier unconfirmed request before starting another task.")
             return
         if self._prereq_ready is not True:
-            QMessageBox.warning(self, "Task not ready",
+            self._settings_error("Task not ready",
                 "Check the setup message above. No game task was started.")
             return
         if not self._reviewed or not self.confirm_box.isChecked():
-            QMessageBox.warning(self, "Confirm automation",
+            self._settings_error("Confirm automation",
                 "Check the authorization box before starting this automation.")
             return
         try:
@@ -3032,9 +4171,9 @@ class TasksPage(QWidget):
             else:
                 config = self._form_config()
         except (ValueError, TypeError) as exc:
-            QMessageBox.warning(self, "Invalid automation settings", str(exc))
+            self._settings_error("Invalid automation settings", str(exc))
             return
-        params = self.building_note.text() if task in CITY_REVIEW_TASKS | {"constructionList"} else configuration_summary(config)
+        params = self._review_summary() if task in CITY_REVIEW_TASKS | {"constructionList"} else configuration_summary(config)
         if task == "resourceTransportManager" and config.get("mode") == "consolidate":
             editor = self._form_inputs.get("destination_city")
             names = {c["id"]:c["name"] for c in self._cities_by_account.get(account_id, [])}
@@ -3057,17 +4196,29 @@ class TasksPage(QWidget):
                 f"wine/hour {r['current_wine']} → {r['target_wine']}" for r in draft["rows"])
         if task in {"testTelegramBot", "testDiscordBot"}:
             params = "Send one fixed test message to the existing configured provider. Check task Activity for acceptance."
-        answer = QMessageBox.question(
-            self, "Review automation",
-            f"Start {_friendly_task(task)} for "
+        generation = self._selection_generation
+        revision = self._approval_revision
+        ticket = self._current_review_ticket()
+        self._confirming_launch = True
+        try:
+            answer = QMessageBox.question(
+                self, "Review automation",
+                f"Start {_friendly_task(task)} for "
             f"{self._account_description(account_id)}?\n\n"
             f"Settings: {params if task in {'sendResources', 'stationArmy', 'trainArmy', 'constructionList', 'tavernManager', 'searchForIslandSpaces', 'distributeResources', 'loginDaily', 'buyResources', 'sellResources'} | WORKER_TASKS | POLICY_TASKS else params[:600]}\n\n"
             "This automation can change game state. "
             "You can stop a running task on this page.",
             QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No,
-        )
-        if answer != QMessageBox.Yes:
+                QMessageBox.No,
+            )
+        finally:
+            self._confirming_launch = False
+        if (answer != QMessageBox.Yes or generation != self._selection_generation
+                or revision != self._approval_revision or self._pending_launch
+                or not self._reviewed or self.selected_account_id() != account_id
+                or not self._dispatch_enabled or self._prereq_ready is not True or self._unresolved
+                or (ticket is not None and (ticket != self._current_review_ticket()
+                                           or ticket[1] <= time.monotonic()))):
             return
         self._pending_launch = True
         self._set_controls()
@@ -3145,9 +4296,18 @@ class TasksPage(QWidget):
         if (account_id is None or not self._dispatch_enabled or not record
                 or record.get("status") != "queued" or not isinstance(record.get("request_id"), str)):
             return
+        position = self._queue_positions.get(record["request_id"])
+        if action not in {"cancel", "up", "down"}:
+            return
+        if action == "up" and (position is None or position[0] <= 1):
+            return
+        if action == "down" and (position is None or position[0] >= position[1]):
+            return
         if action == "cancel" and QMessageBox.question(
                 self, "Cancel queued task", "Cancel this waiting task without starting it?",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        if self.selected_account_id() != account_id or self._selected_request_record() != record:
             return
         self.queue_change_requested.emit(account_id, record["request_id"], action)
 

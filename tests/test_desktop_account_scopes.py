@@ -881,6 +881,119 @@ def test_server_activity_history_account_scope_and_filter(app):
     page.close()
 
 
+@pytest.mark.parametrize("empty", [False, True])
+def test_server_receipts_keep_last_successful_page_on_failed_refresh(app, empty):
+    from daedalus.desktop.log_page import LogPage
+
+    page = LogPage()
+    try:
+        rows = accounts(2)
+        page.set_accounts(rows)
+        calls = []
+        page.server_activity_requested.connect(lambda *args: calls.append(args))
+        page.server_refresh.click()
+        assert calls == [("account-0", None, "all")]
+        event = {"request_id": "a" * 36, "task": "alertAttacks", "status": "started",
+                 "created_at": None, "updated_at": None}
+        page.set_server_activity({"account_id": "account-0", "events": [] if empty else [event],
+                                  "next_before": None if empty else 2}, None, "all")
+        displayed = page.server_timeline.toPlainText()
+        page.set_accounts(list(reversed(rows)))
+        assert page.server_timeline.toPlainText() == displayed
+        page.server_refresh.click()
+        assert not page.server_refresh.isEnabled()
+        assert "last successful page" in page.server_note.text()
+        assert page.server_timeline.toPlainText() == displayed
+        page.set_server_activity_unavailable("account-0", None, "all")
+        assert page.server_timeline.toPlainText() == displayed
+        assert "stale" in page.server_note.text()
+        assert page.server_refresh.isEnabled()
+        assert page.server_copy.isEnabled() is not empty
+        page.server_refresh.click()
+        page.invalidate_server_activity()
+        assert page.server_refresh.isEnabled()
+        assert "stale" in page.server_note.text()
+        page.set_server_activity({"account_id": "account-0", "events": [event],
+                                  "next_before": None}, None, "all")
+        assert page.server_timeline.toPlainText() == displayed
+        page.server_refresh.click()
+        page.set_server_activity({"account_id": "account-0", "events": [],
+                                  "next_before": None}, None, "all")
+        assert "No matching" in page.server_timeline.toPlainText()
+        assert "stale" not in page.server_note.text()
+    finally:
+        _dispose(page, app)
+
+
+def test_server_receipts_failed_pagination_preserves_cursor_and_page(app):
+    from daedalus.desktop.log_page import LogPage
+
+    page = LogPage()
+    try:
+        page.set_accounts(accounts(2))
+        calls = []
+        page.server_activity_requested.connect(lambda *args: calls.append(args))
+        event = {"request_id": "c" * 36, "task": "alertAttacks", "status": "started",
+                 "created_at": None, "updated_at": None}
+        page.server_refresh.click()
+        page.set_server_activity({"account_id": "account-0", "events": [event],
+                                  "next_before": 2}, None, "all")
+        page.server_older.click()
+        assert calls[-1] == ("account-0", 2, "all")
+        assert not page.server_older.isEnabled()
+        assert not page.server_copy.isEnabled()
+        page._server_load_older()
+        page._server_refresh_current()
+        assert calls == [("account-0", None, "all"), ("account-0", 2, "all")]
+        page.set_server_activity_unavailable("account-0", 2, "all")
+        assert event["request_id"] in page.server_timeline.toPlainText()
+        assert "stale" in page.server_note.text()
+        assert page.server_older.isEnabled()
+        page.server_older.click()
+        assert calls[-1] == ("account-0", 2, "all")
+        page.set_server_activity({"account_id": "account-0", "events": [],
+                                  "next_before": None}, 2, "all")
+        assert "No matching" in page.server_timeline.toPlainText()
+        assert not page.server_older.isEnabled()
+        assert not page.server_copy.isEnabled()
+        assert "stale" not in page.server_note.text()
+    finally:
+        _dispose(page, app)
+
+
+def test_server_receipts_clear_on_filter_identity_or_backend_change(app):
+    from daedalus.desktop.log_page import LogPage
+
+    page = LogPage()
+    try:
+        rows = accounts(2)
+        page.set_accounts(rows)
+        event = {"request_id": "b" * 36, "task": "alertAttacks", "status": "started",
+                 "created_at": None, "updated_at": None}
+        result = {"account_id": "account-0", "events": [event], "next_before": 2}
+        page.server_refresh.click()
+        page.set_server_activity(result, None, "all")
+        assert page.server_copy.isEnabled()
+        page.server_status.setCurrentIndex(1)
+        assert event["request_id"] not in page.server_timeline.toPlainText()
+        page.set_server_activity(result, None, "all")
+        assert not page.server_copy.isEnabled()
+        page.set_server_activity(result, None, "started")
+        assert page.server_copy.isEnabled()
+        page.set_accounts([{**rows[0], "player": "Different player"}, rows[1]])
+        assert event["request_id"] not in page.server_timeline.toPlainText()
+        page.server_refresh.click()
+        page.set_server_activity(result, None, "started")
+        assert page.server_copy.isEnabled()
+        page.reset_backend_context()
+        assert not page.server_copy.isEnabled()
+        assert not page.server_older.isEnabled()
+        page.set_server_activity(result, None, "started")
+        assert event["request_id"] not in page.server_timeline.toPlainText()
+    finally:
+        _dispose(page, app)
+
+
 def test_warehouse_selected_action_is_keyboard_accessible(app):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -892,6 +1005,9 @@ def test_warehouse_selected_action_is_keyboard_accessible(app):
         selected=[]
         page.load_selected_requested.connect(selected.append)
         page.show()
+        page.raise_()
+        page.activateWindow()
+        QTest.qWaitForWindowActive(page, 1500)
         page.load_selected_button.setFocus(Qt.TabFocusReason)
         app.processEvents()
         assert page.load_selected_button.accessibleName()=="Load warehouses for selected accounts"
@@ -1029,9 +1145,229 @@ def test_production_default_fallback_and_scoped_native_review(app):
                    for rows in requests[1].values())
         page.set_review_unavailable()
         page.resource_combo.setCurrentIndex(6)
-        calls = []
-        page.configure_workers.connect(calls.append)
-        page.configure_button.click()
-        assert calls == ["modifyAcademyWorkers"]
+        assert not page.workforce_percentage.isHidden()
+        assert page.mode.isHidden()
+        assert not page.preview_button.isEnabled()  # No verified academies.
     finally:
         _dispose(page, app)
+
+
+def test_direct_batch_durable_receipts_are_restored_without_replay(app, tmp_path):
+    from daedalus.desktop.batch_history import BatchHistory
+
+    rows = accounts(3)
+    history = BatchHistory("https://synthetic.example", rows, tmp_path / "batch.sqlite3")
+    ids = [row["id"] for row in rows]
+    calls = []
+
+    class Backend:
+        def task_preflight(self, aid, task):
+            return {"ready": True, "unresolved_request": False}
+
+        def start_task(self, aid, task, config, rid, *, confirmed):
+            calls.append(aid)
+            assert history.recent()[0]["halted"]["request_id"] == rid
+            return {"account_id": aid, "task": task, "request_id": rid,
+                    "status": "started" if aid == ids[0] else "unconfirmed"}
+
+    worker = APIWorker(Backend(), "task_start_batch", task_payload={
+        "account_ids": ids, "task": "alertAttacks", "config": {"minutes": 20}})
+    worker.batch_history = history
+    result = _run_batch(worker)
+    assert calls == ids[:2]
+    saved = history.recent()[0]
+    assert saved["batch_id"] == result["batch_id"]
+    assert saved["submitted"] == result["submitted"]
+    assert saved["halted"] == result["halted"]
+    assert calls == ids[:2]
+
+
+def test_server_receipt_search_is_local_scoped_and_exports_only_visible_rows(app):
+    from PySide6.QtWidgets import QApplication
+
+    from daedalus.desktop.log_page import LogPage
+
+    page = LogPage()
+    try:
+        page.set_accounts(accounts(2))
+        calls = []
+        page.server_activity_requested.connect(lambda *args: calls.append(args))
+        rows = [{"request_id": char * 36, "task": task, "status": status,
+                 "created_at": None, "updated_at": None}
+                for char, task, status in (("a", "alertAttacks", "started"),
+                                           ("b", "constructionList", "queued"))]
+        page.server_refresh.click()
+        page.set_server_activity({"account_id": "account-0", "events": rows,
+                                  "next_before": 2}, None, "all")
+        page.server_search.setText("CONSTRUCTION")
+        assert "1 of 2 receipts" in page.server_timeline.toPlainText()
+        assert rows[0]["request_id"] not in page.server_timeline.toPlainText()
+        assert rows[1]["request_id"] in page.server_timeline.toPlainText()
+        page.server_copy.click()
+        csv = QApplication.clipboard().text()
+        assert rows[0]["request_id"] not in csv
+        assert rows[1]["request_id"] in csv
+        page.server_search.setText("no match")
+        assert "0 of 2 receipts" in page.server_timeline.toPlainText()
+        assert not page.server_copy.isEnabled()
+        assert calls == [("account-0", None, "all")]
+        page.server_search.setText("a" * 36)
+        page.server_refresh.click()
+        page.set_server_activity_unavailable("account-0", None, "all")
+        assert "stale" in page.server_note.text()
+        assert rows[0]["request_id"] in page.server_timeline.toPlainText()
+        page.server_account.setCurrentIndex(1)
+        assert not page.server_search.text()
+        assert not page.server_search.isEnabled()
+        assert rows[0]["request_id"] not in page.server_timeline.toPlainText()
+    finally:
+        _dispose(page, app)
+
+
+def test_combined_receipt_scope_is_bounded_and_never_exports_partial_or_foreign_data(app):
+    from daedalus.desktop.log_page import LogPage
+
+    page = LogPage()
+    try:
+        page.set_accounts(accounts(2))
+        requests = []
+        page.server_activity_scope_requested.connect(requests.append)
+        page.server_account.setCurrentIndex(page.server_account.findData(":all"))
+        request = requests[-1]
+        assert request["account_ids"] == ["account-0", "account-1"]
+        assert not page.server_refresh.isEnabled()
+        assert not page.server_older.isEnabled()
+        event = {"request_id": "12345678-1234-4234-8234-123456789abc",
+                 "task": "getStatus", "status": "started", "created_at": None, "updated_at": None}
+        first = {"account_id": "account-0", "events": [event], "next_before": 2}
+        second = {"account_id": "account-1", "events": [], "next_before": None}
+        page.set_server_activity_scope({"pages": [first], "unavailable": ["account-1"]}, request)
+        assert event["request_id"] in page.server_timeline.toPlainText()
+        assert "1/2 accounts available" in page.server_note.text()
+        assert not page.server_copy.isEnabled()
+        page.server_refresh.click()
+        request = requests[-1]
+        page.set_server_activity_scope({"pages": [first, second], "unavailable": []}, request)
+        assert page.server_copy.isEnabled()
+        page.server_copy.click()
+        assert app.clipboard().text().startswith("account_id,request_id,")
+        assert "account-0," + event["request_id"] in app.clipboard().text()
+        assert not page.server_older.isEnabled()
+        page.server_refresh.click()
+        stale_request = requests[-1]
+        page.server_status.setCurrentIndex(1)
+        request = requests[-1]
+        page.set_server_activity_scope({"pages": [first, second], "unavailable": []}, stale_request)
+        assert not page.server_copy.isEnabled()
+        assert event["request_id"] not in page.server_timeline.toPlainText()
+        page.set_server_activity_scope({"pages": [first, dict(second, account_id="foreign")],
+                                        "unavailable": []}, request)
+        assert "unavailable" in page.server_note.text()
+        assert not page.server_copy.isEnabled()
+        page.server_refresh.click()
+        stale_request = requests[-1]
+        page.set_accounts(accounts(1))
+        page.set_server_activity_scope({"pages": [first, second], "unavailable": []}, stale_request)
+        assert event["request_id"] not in page.server_timeline.toPlainText()
+        assert not page.server_copy.isEnabled()
+    finally:
+        _dispose(page, app)
+
+
+def test_combined_receipt_worker_uses_read_only_scope_method(app):
+    class ReadOnlyBackend:
+        def activity_scope(self, ids, *, status):
+            assert ids == ["account-0", "account-1"]
+            assert status == "queued"
+            return {"pages": [], "unavailable": ids}
+
+    result = _run_batch(APIWorker(ReadOnlyBackend(), "server_activity_scope", task_payload={
+        "account_ids": ["account-0", "account-1"], "status": "queued", "nonce": "fixture",
+    }))
+    assert result == {"pages": [], "unavailable": ["account-0", "account-1"]}
+
+
+def test_warehouse_report_survives_status_poll_and_same_client_handshake(app, monkeypatch):
+    import daedalus.desktop.app as module
+    from daedalus.gui_preferences import GuiPreferences
+
+    monkeypatch.setattr(module, "load_gui_preferences", lambda: GuiPreferences())
+    window = MainWindow()
+    monkeypatch.setattr(window, "_save_gui_preferences", lambda: None)
+    monkeypatch.setattr(window, "_success_notice", lambda *_: None)
+
+    class FakeClient:
+        _server = "https://example.invalid"
+
+        def close(self):
+            pass
+
+    try:
+        rows = accounts(2)
+        window.client = FakeClient()
+        handshake = {"accounts": rows, "capabilities": {"operations": []}}
+        window._on_completed("connect", handshake)
+        page = window.warehouses_page
+        page.only_220k.setChecked(False)
+        window._on_completed("warehouses_all", [
+            {"account_id": row["id"], "cities": [
+                {"city_name": row["label"], "resources": {"unsecured": {"wood": 300_000}}}
+            ]} for row in rows
+        ])
+        assert page.table.rowCount() == 2
+        assert page.print_button.isEnabled()
+        assert window.home_page._warehouse_report_note == "2 account reports"
+
+        changed = [dict(row, session_status="needs_assistance") for row in rows]
+        window._on_completed("assistance_pending", {
+            "enabled": True, "tickets": [], "accounts": changed, "connected_accounts": [],
+        })
+        assert page.table.rowCount() == 2
+        assert page.print_button.isEnabled()
+        assert window.accounts_page._accounts[0]["session_status"] == "needs_assistance"
+
+        window._on_completed("connect", handshake)
+        assert page.table.rowCount() == 2
+        assert page.print_button.isEnabled()
+        assert window.home_page._warehouse_report_note == "Last report stale · refresh required"
+
+        window._set_working_scope(["account-0"])
+        assert page.table.rowCount() == 0
+        assert not page.print_button.isEnabled()
+    finally:
+        _dispose(window, app)
+
+
+def test_new_client_clears_warehouse_report_even_with_same_account_ids(app, monkeypatch):
+    import daedalus.desktop.app as module
+    from daedalus.gui_preferences import GuiPreferences
+
+    monkeypatch.setattr(module, "load_gui_preferences", lambda: GuiPreferences())
+    window = MainWindow()
+    monkeypatch.setattr(window, "_save_gui_preferences", lambda: None)
+    monkeypatch.setattr(window, "_success_notice", lambda *_: None)
+
+    class FakeClient:
+        _server = "https://example.invalid"
+
+        def close(self):
+            pass
+
+    try:
+        rows = accounts(1)
+        window.client = FakeClient()
+        handshake = {"accounts": rows, "capabilities": {"operations": []}}
+        window._on_completed("connect", handshake)
+        page = window.warehouses_page
+        page.only_220k.setChecked(False)
+        page.set_snapshots("account-0", [
+            {"city_name": "Synthetic", "resources": {"unsecured": {"wood": 300_000}}}
+        ])
+        assert page.table.rowCount() == 1
+
+        window._pending_client = FakeClient()
+        window._on_completed("connect", handshake)
+        assert page.table.rowCount() == 0
+        assert not page.print_button.isEnabled()
+    finally:
+        _dispose(window, app)

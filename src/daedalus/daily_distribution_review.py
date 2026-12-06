@@ -65,7 +65,45 @@ def validate_distribution(draft, plan):
         if any(a > b for a, b in zip(amounts, space)):
             raise ValueError("Distribution exceeds observed destination space")
         destinations[dest] = (space, amounts)
+    if "city_balances" in plan:
+        _distribution_balances(draft, plan)
     return ship["routes"]
+
+
+def _distribution_balances(draft, plan):
+    """Validate complete optional observations and derive exact cargo deltas."""
+    rows = plan["city_balances"]
+    ids = draft["cities_ids"]
+    if not isinstance(rows, list) or len(rows) != len(ids):
+        raise ValueError("Incomplete distribution balances")
+    by_id = {}
+    for row in rows:
+        if (not isinstance(row, dict) or set(row) != {"city_id", "name", "stock", "space"}
+                or type(row["city_id"]) is not int or row["city_id"] not in ids or row["city_id"] in by_id
+                or not isinstance(row["name"], str) or not 0 < len(row["name"]) <= 120
+                or any(ord(c) < 32 or c in "<>" for c in row["name"])
+                or any(type(row[k]) is not int or not 0 <= row[k] <= 10**15 for k in ("stock", "space"))):
+            raise ValueError("Invalid distribution balance")
+        by_id[row["city_id"]] = {**row, "sent": 0, "received": 0}
+    index = ("wood", "wine", "marble", "crystal", "sulfur").index(draft["resource"])
+    for route in plan["routes"]:
+        origin, dest = by_id[route["from"]], by_id[route["to"]]
+        if (origin["stock"] != route["stock"][index] or dest["space"] != route["destination_space"][index]
+                or origin["name"] != route["origin_name"] or dest["name"] != route["destination_name"]):
+            raise ValueError("Distribution balance differs from route observation")
+        origin["sent"] += route["resources"][index]
+        dest["received"] += route["resources"][index]
+    for row in by_id.values():
+        if row["sent"] > row["stock"] or row["received"] > row["space"]:
+            raise ValueError("Distribution balance exceeds observed capacity")
+        row["after"] = row["stock"] - row["sent"] + row["received"]
+    return [by_id[cid] for cid in ids]
+
+
+def distribution_balances(draft, plan):
+    """Old controllers may omit balances; never invent their missing stocks."""
+    validate_distribution(draft, plan)
+    return _distribution_balances(draft, plan) if "city_balances" in plan else []
 
 
 def validate_daily(draft, value):

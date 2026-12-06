@@ -187,6 +187,10 @@ def test_existing_ipc_bridge_accounts_and_cities_are_authenticated(account_file)
                 {"world": "s999-en", "player": "OtherUnconfigured"},
             ]
 
+        def validate_account(self, account):
+            self.calls.append(("validate", account.id))
+            return True
+
         def cities(self, account):
             self.calls.append((account.id, account.world, account.player))
             return [{"id": 42, "name": "Athens", "coords": "1:2", "tradegood": "wine"}]
@@ -206,7 +210,8 @@ def test_existing_ipc_bridge_accounts_and_cities_are_authenticated(account_file)
     result = client.get("/api/v1/accounts/alpha/cities", headers=auth)
     assert result.status_code == 200
     assert result.json()["cities"][0]["id"] == 42
-    assert connector.calls == ["list_sessions", ("alpha", "s301-en", "ExamplePlayer")]
+    assert connector.calls == ["list_sessions", ("validate", "alpha"),
+                               ("alpha", "s301-en", "ExamplePlayer")]
     assert client.post("/api/v1/accounts/alpha/cities", headers=auth).status_code == 405
     assert client.get("/api/v1/accounts/not-configured/cities", headers=auth).status_code == 404
 
@@ -241,6 +246,9 @@ def test_readonly_warehouse_provider_uses_existing_ipc_if_explicitly_attached(ac
     from daedalus.warehouse import CityWarehouseSnapshot, WarehouseResources
 
     class MockExisting:
+        def validate_account(self, account):
+            return True
+
         def warehouses(self, account):
             assert account.id == "alpha"
             return [CityWarehouseSnapshot(
@@ -639,6 +647,9 @@ def test_attached_but_invalid_worker_not_reported_connected(account_file, tmp_pa
         def list_sessions(self):
             return [{"world": account.world, "player": account.player}]
 
+        def validate_account(self, _account):
+            return True
+
     app = create_app(accounts_path=account_file, api_token=TOKEN, ipc_client=IPC(),
                      session_coordinator=owner)
     client = TestClient(app)
@@ -653,3 +664,72 @@ def test_attached_but_invalid_worker_not_reported_connected(account_file, tmp_pa
             "connected_account_ids"] == []
     finally:
         lease.close()
+
+
+@pytest.mark.parametrize("failure", ["expired", "inconclusive", "empty"])
+def test_warehouse_refresh_rejects_unverified_or_empty_account(account_file, failure):
+    class IPC:
+        def list_sessions(self):
+            return [{"world": "s301-en", "player": "ExamplePlayer"}]
+
+        def validate_account(self, account):
+            if failure == "inconclusive":
+                raise EngineIPCUnavailable("private detail")
+            return failure != "expired"
+
+        def warehouses(self, account):
+            assert failure == "empty", "Unverified session must not fetch warehouses"
+            return []
+
+    client = TestClient(create_app(accounts_path=account_file, api_token=TOKEN, ipc_client=IPC()))
+    auth = {"Authorization": f"Bearer {TOKEN}"}
+    assert client.get("/api/v1/warehouses/alpha", headers=auth).status_code == 503
+    result = client.get("/api/v1/engine/connected-accounts", headers=auth).json()
+    assert result["connected_account_ids"] == (["alpha"] if failure == "empty" else [])
+
+
+def test_nine_attached_accounts_one_expired_never_counts_as_success(tmp_path):
+    from daedalus.account_sessions import AccountSessionCoordinator, SessionPhase
+    from daedalus.accounts import load_accounts
+
+    path = tmp_path / "accounts.toml"
+    path.write_text("schema = 1\n" + "".join(
+        f'[[accounts]]\nid = "test{i}"\nworld = "s301-en"\nplayer = "Player{i}"\n'
+        for i in range(9)
+    ))
+    accounts = load_accounts(path)
+    owner = AccountSessionCoordinator(accounts, state_dir=tmp_path / "leases")
+    leases = [owner.acquire(a.id) for a in accounts]
+    for lease in leases:
+        lease.transition(SessionPhase.AUTHENTICATED)
+
+    class IPC:
+        def list_sessions(self):
+            return [{"world": a.world, "player": a.player} for a in accounts]
+
+        def validate_account(self, account):
+            return account.id != "test8"
+
+        def warehouses(self, account):
+            assert account.id != "test8"
+            return [CityWarehouseSnapshot(
+                account_id=account.id, city_id=42, city_name="Example",
+                captured_at="2026-12-06T00:00:00+00:00",
+                resources=WarehouseResources(unsecured={"wood": 100}, capacity=1000),
+            )]
+
+    client = TestClient(create_app(accounts_path=path, api_token=TOKEN,
+                                   ipc_client=IPC(), session_coordinator=owner))
+    auth = {"Authorization": f"Bearer {TOKEN}"}
+    try:
+        connected = client.get("/api/v1/engine/connected-accounts", headers=auth).json()
+        assert len(connected["connected_account_ids"]) == 8
+        assert "test8" not in connected["connected_account_ids"]
+        statuses = client.get("/api/v1/accounts", headers=auth).json()["accounts"]
+        assert sum(a["session_status"] == "authenticated" for a in statuses) == 8
+        assert next(a for a in statuses if a["id"] == "test8")["session_status"] == "needs_assistance"
+        results = [client.get(f"/api/v1/warehouses/{a.id}", headers=auth) for a in accounts]
+        assert [r.status_code for r in results] == [200] * 8 + [503]
+    finally:
+        for lease in leases:
+            lease.close()

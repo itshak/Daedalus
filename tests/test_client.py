@@ -48,7 +48,8 @@ def test_client_supports_capability_and_warehouse_calls():
 
     client = mock_client(handler)
     assert client.capabilities()["structured_engine_dispatch"] is False
-    assert client.warehouses("alpha") == []
+    with pytest.raises(APIConnectionError, match="invalid warehouse"):
+        client.warehouses("alpha")
     assert client.account_session("alpha")["session_status"] == "paused"
     client.close()
 
@@ -471,3 +472,179 @@ def test_client_trainable_catalog_wrong_account_rejected():
         "city": {}, "units": [], "available": [0] * 5, "free_citizens": 0,
     })) as client, pytest.raises(APIConnectionError, match="invalid trainable"):
         client.trainable_units("alpha", 42, train_troops=True)
+
+
+@pytest.mark.parametrize("path, status, detail", [
+    ("accounts/alpha/cities/1/worker-plan", 503, "Protected production journal unavailable"),
+    ("accounts/alpha/cities/1/worker-plan", 503, "Current worker allocations unavailable"),
+    ("accounts/alpha/cities/1/construction-preview", 503, "Authenticated construction preview unavailable"),
+    ("accounts/alpha/cities/1/worker-plan", 422, "Worker preview rejected"),
+])
+def test_planner_errors_are_audited(path, status, detail):
+    with (
+        mock_client(lambda _: httpx.Response(status, json={"detail": detail})) as client,
+        pytest.raises(APIConnectionError, match=detail),
+    ):
+        client._write(path, {})
+
+
+def test_planner_error_never_discloses_untrusted_detail():
+    with mock_client(lambda _: httpx.Response(503, json={"detail": "private-session-data"})) as client:
+        with pytest.raises(APIConnectionError, match="Backend task request was rejected") as error:
+            client._write("accounts/alpha/cities/1/worker-plan", {})
+        assert "private-session-data" not in str(error.value)
+
+
+@pytest.mark.parametrize("preset", ["legacy", "normal", "extra"])
+def test_worker_http_contract_preserves_typed_drafts_and_scope(preset):
+    from ikabot.function.productionWorkforce import plan_city_production
+
+    task = "modifyProduction"
+    if preset == "legacy":
+        draft = {"percentage": 100, "project": "resource", "overcharge": False}
+        preview = {"task": task, "city_id": 7, "city_name": "Synthetic", "percentage": 100,
+                   "project": "resource", "overcharge": False, "maximum": 700, "extra": 100,
+                   "current": 400, "target": 700, "ready": True}
+    else:
+        policy = {"resource": "crystal", "mode": "maximum", "amount": None,
+                  "overcharge": preset == "extra", "available_only": False, "allow_fallback": True}
+        draft = {"priority": [{"city_id": 7, "draft": policy}]}
+        observed = {"city_id": 7, "island_id": 2, "luxury": "crystal", "free_citizens": 200,
+                    "sites": {"resource": {"available": True, "maximum": 700, "extra": 100, "current": 600},
+                              "tradegood": {"available": True, "maximum": 750, "extra": 150, "current": 400}}}
+        preview = {"task": task, "city_id": 7, "ready": True, "plans": [plan_city_production(observed, policy)]}
+    wrong_scope = [False]
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        assert request.method == "POST"
+        assert request.url.path == "/api/v1/accounts/alpha/cities/7/worker-plan"
+        assert json.loads(request.content) == {"task": task, "draft": draft}
+        return httpx.Response(200, json={**preview, "account_id": "beta" if wrong_scope[0] else "alpha",
+                                         "preview_id": "x" * 43, "expires_in": 120})
+
+    with mock_client(handler) as client:
+        assert client.worker_preview("alpha", 7, task, draft)["account_id"] == "alpha"
+        wrong_scope[0] = True
+        with pytest.raises(APIConnectionError, match="invalid worker preview"):
+            client.worker_preview("alpha", 7, task, draft)
+        count = len(calls)
+        with pytest.raises(ValueError):
+            client.worker_preview("alpha", True, task, draft)
+        with pytest.raises(ValueError):
+            client.worker_preview("alpha", 7, task, {"percentage": "100", "project": "resource", "overcharge": False})
+        assert len(calls) == count
+
+
+def _review_route_cases():
+    from daedalus.reviewed_batch import REVIEW_ENDPOINTS
+
+    return sorted(REVIEW_ENDPOINTS.items())
+
+
+@pytest.mark.parametrize("task,endpoint", _review_route_cases())
+def test_each_reviewed_command_uses_its_scoped_route_and_receipts(task, endpoint):
+    from uuid import UUID
+
+    from daedalus.reviewed_batch import dispatch_reviewed_batch
+
+    rows = [{"account_id": aid, "task": task, "preview_id": char * 43}
+            for aid, char in (("alpha", "a"), ("beta", "b"))]
+    calls = []
+    sent = []
+
+    def handler(request):
+        assert request.method == "POST"
+        data = json.loads(request.content)
+        calls.append(request.url.path)
+        if request.url.path == "/api/v1/tasks/reviewed-batch-check":
+            assert data == {"entries": rows}
+            return httpx.Response(200, json={"account_ids": ["alpha", "beta"], "blocked": []})
+        row = rows[len(sent)]
+        aid = row["account_id"]
+        assert request.url.path == f"/api/v1/accounts/{aid}/tasks/{endpoint}"
+        rid = data["request_id"]
+        assert UUID(rid).version == 4
+        expected = {"preview_id": row["preview_id"], "request_id": rid, "confirmed": True}
+        if endpoint == "worker-start":
+            expected["task"] = task
+        assert data == expected
+        sent.append(rid)
+        return httpx.Response(200, json={"account_id": aid, "task": task, "request_id": rid,
+                                         "status": "started" if aid == "alpha" else "queued"})
+
+    with mock_client(handler) as client:
+        result = dispatch_reviewed_batch(client, rows)
+    assert len(calls) == 3 and len(set(sent)) == 2
+    assert result["account_ids"] == ["alpha", "beta"]
+    assert result["submitted"] == [{"account_id": aid, "request_id": rid, "status": status}
+                                   for aid, rid, status in zip(("alpha", "beta"), sent, ("started", "queued"), strict=True)]
+    assert result["halted"] is None and not result["blocked"]
+
+@pytest.mark.parametrize("status,body,retainable", [
+    (200, {"schema_version": 2, "account_ids": ["alpha"], "pages": [],
+           "unavailable_account_ids": ["alpha"]}, ["alpha"]),
+    (200, {"schema_version": 2, "account_ids": ["beta"], "pages": [],
+           "unavailable_account_ids": ["beta"]}, []),
+    (401, {}, []),
+    (503, {}, []),
+])
+def test_logical_scope_retains_only_authorized_group_unavailability(status, body, retainable):
+    with mock_client(lambda _: httpx.Response(status, json=body)) as client:
+        result = client.logical_tasks_scope(["alpha"])
+    assert result == {"pages": [], "unavailable": ["alpha"], "retainable": retainable}
+
+
+def test_combined_receipt_scope_reads_only_requested_accounts_and_rejects_foreign_pages():
+    seen = []
+
+    def handler(request):
+        seen.append((request.method, request.url.path, dict(request.url.params)))
+        aid = request.url.path.split("/")[-2]
+        if aid == "gamma":
+            return httpx.Response(503)
+        return httpx.Response(200, json={"account_id": aid if aid == "alpha" else "foreign",
+                                         "events": [], "next_before": None})
+
+    with mock_client(handler) as client:
+        result = client.activity_scope(["alpha", "beta", "gamma"], status="started")
+        assert result == {"pages": [{"account_id": "alpha", "events": [], "next_before": None}],
+                          "unavailable": ["beta", "gamma"]}
+        with pytest.raises(ValueError):
+            client.activity_scope(["alpha", "alpha"])
+        with pytest.raises(ValueError):
+            client.activity_scope(["../foreign"])
+    assert seen == [("GET", f"/api/v1/accounts/{aid}/activity", {"limit": "10", "status": "started"})
+                    for aid in ("alpha", "beta", "gamma")]
+
+
+@pytest.mark.parametrize("failure", ["transport", "authorization"])
+def test_combined_receipt_scope_stops_on_connection_wide_failure(failure):
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.path)
+        if failure == "transport":
+            raise httpx.ConnectError("synthetic unavailable", request=request)
+        return httpx.Response(401)
+
+    with mock_client(handler) as client:
+        assert client.activity_scope(["alpha", "beta"]) == {
+            "pages": [], "unavailable": ["alpha", "beta"],
+        }
+    assert seen == ["/api/v1/accounts/alpha/activity"]
+
+
+def test_combined_receipt_scope_discards_prior_pages_on_revocation():
+    def handler(request):
+        if request.url.path.endswith("/alpha/activity"):
+            return httpx.Response(200, json={"account_id": "alpha", "events": [], "next_before": None})
+        return httpx.Response(401)
+
+    with mock_client(handler) as client:
+        assert client.activity_scope(["alpha", "beta", "gamma"]) == {
+            "pages": [], "unavailable": ["alpha", "beta", "gamma"],
+        }
+        with pytest.raises(ValueError):
+            client.activity_scope([f"account-{i}" for i in range(33)])

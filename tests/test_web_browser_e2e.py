@@ -44,7 +44,7 @@ def web_stack(tmp_path):
              "hidden_accounts": set(), "hold_alpha": False,
              "alpha_started": threading.Event(), "alpha_release": threading.Event(),
              "alpha_finished": threading.Event()}
-    state.update(role="owner", telemetry=False, wrong_telemetry_scope=False, production_reviews={}, invalid_production=False, production_blocked=False, distribution_mode=False, distribution_reviews={}, distribution_blocked=False, queue_distribution=False, task_queue={})
+    state.update(role="owner", telemetry=False, wrong_telemetry_scope=False, production_reviews={}, invalid_production=False, production_blocked=False, distribution_mode=False, distribution_reviews={}, distribution_blocked=False, queue_distribution=False, task_queue={}, queue_unavailable=False, telemetry_unavailable=set())
     accounts = [{"id":name,"email":name+"@example.invalid","player":"Same player","world":world,"enabled":True,"session_status":"authenticated"} for name,world in [("alpha","s1-en"),("beta","s2-en")]]
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*_):
@@ -174,8 +174,9 @@ def web_stack(tmp_path):
                         "next_cursor":None,"generated_at":1700000001,"observation_degraded":False}
                 if path=="/api/v1/logical-tasks":
                     ids=query["accounts"][0].split(",")
-                    return self.reply({"schema_version":2,"account_ids":ids,"pages":[telemetry_page(a) for a in ids],
-                                       "unavailable_account_ids":[]})
+                    return self.reply({"schema_version":2,"account_ids":ids,
+                                       "pages":[telemetry_page(a) for a in ids if a not in state["telemetry_unavailable"]],
+                                       "unavailable_account_ids":[a for a in ids if a in state["telemetry_unavailable"]]})
                 aid=path.split("/")[4]
                 data=telemetry_page(aid)
                 logical=data["tasks"][0]["logical_task_id"]
@@ -230,6 +231,8 @@ def web_stack(tmp_path):
                 return self.reply({"account_id":path.split("/")[-3],"task":parse_qs(urlsplit(self.path).query).get("task",[""])[0],"ready":True,"reason":"Fixture ready","unresolved_request":False})
             if path.endswith("/task-queue"):
                 aid=path.split("/")[-2]
+                if state["queue_unavailable"]:
+                    return self.reply({},503)
                 return self.reply({"account_id":aid,"entries":state["task_queue"].get(aid,[])})
             if path.endswith("/activity"):
                 aid=path.split("/")[-2]
@@ -627,7 +630,15 @@ def test_persistent_queue_receipt_and_management_browser(web_stack):
     state["task_queue"]["alpha"].append({"request_id":second,"task":"fillCityWarehouse","lane":"transport"})
     page.get_by_role("navigation",name="Main navigation").get_by_role("button",name="Tasks").click()
     panel=page.locator("section").filter(has=page.get_by_role("heading",name="Task queue",exact=True))
-    panel.get_by_text(second,exact=False).wait_for()
+    panel.get_by_text("Queue position: 2/2",exact=False).wait_for()
+    assert panel.get_by_role("button",name="Move up").first.is_disabled()
+    assert panel.get_by_role("button",name="Move down").last.is_disabled()
+    state["queue_unavailable"]=True
+    panel.get_by_role("button",name="Refresh",exact=True).click()
+    panel.get_by_text("Queue data is stale. Refresh before changing it.").wait_for()
+    assert panel.get_by_role("button",name="Cancel queued task").first.is_disabled()
+    state["queue_unavailable"]=False
+    panel.get_by_role("button",name="Refresh",exact=True).click()
     panel.get_by_role("button",name="Move up").last.click()
     page.get_by_text("Queue order updated.",exact=True).wait_for()
     assert [row["request_id"] for row in state["task_queue"]["alpha"]]==[second,first]
@@ -666,6 +677,16 @@ def test_logical_tasks_viewer_revocation_and_responsive_details(web_stack,tmp_pa
     assert detail.get_by_text("Unknown",exact=True).count()>0
     assert page.get_by_role("button",name="Stop",exact=True).count()==0
     page.screenshot(path=str(tmp_path/"tasks-light.png"),full_page=True)
+    state["telemetry_unavailable"].add("alpha")
+    monitor.get_by_role("button",name="Refresh",exact=True).click()
+    monitor.get_by_text("Retained observations are stale",exact=False).wait_for()
+    assert card.is_disabled()
+    assert detail.count()==0
+    assert monitor.get_by_role("button",name="Export CSV",exact=True).is_disabled()
+    state["telemetry_unavailable"].clear()
+    monitor.get_by_role("button",name="Refresh",exact=True).click()
+    card.click()
+    detail.get_by_text("Shipment accepted",exact=True).wait_for()
     page.get_by_role("button",name="Switch appearance").click()
     page.get_by_label("Language").select_option("ru")
     assert monitor.get_by_role("heading",name="Монитор задач").count()==1

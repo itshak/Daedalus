@@ -64,6 +64,13 @@ class EngineIPCUnavailable(RuntimeError):
     """A safe, nonsecret reason why no compatible engine is reachable."""
 
 
+class ProductionAllocationsUnavailable(EngineIPCUnavailable):
+    """A fixed reason, never a raw worker exception or game response."""
+
+    def __init__(self):
+        super().__init__("Current worker allocations unavailable")
+
+
 class FillPreviewUnavailable(EngineIPCUnavailable):
     """Only fixed, nonsecret warehouse preview errors are permitted."""
 
@@ -321,6 +328,11 @@ class ExistingIPCClient:
         if (payload.get("action") == "preview_fill_existing" and isinstance(reply, dict)
                 and reply.get("status") == "error" and "reason" in reply):
             raise FillPreviewUnavailable(reply["reason"])
+        if (payload.get("action") == "preview_workers_existing"
+                and payload.get("task") == "modifyProduction" and "priority" in payload
+                and isinstance(reply, dict) and reply.get("status") == "error"
+                and reply.get("reason") == "production_current_unknown"):
+            raise ProductionAllocationsUnavailable()
         if not isinstance(reply, dict) or reply.get("status") != "ok":
             # Engine errors may contain account data or cookie fragments.
             raise EngineIPCUnavailable("IkaBot IPC request failed")
@@ -412,7 +424,9 @@ class ExistingIPCClient:
             owned = {r["id"] for r in self.cities(account)}
         except EngineIPCUnavailable:
             raise FillPreviewUnavailable("fill_inventory_unavailable") from None
-        if clean["destination_city"] not in owned or not account.enabled:
+        eligible = owned - {clean["destination_city"]}
+        expected = set(clean["source_city_ids"]) if "source_city_ids" in clean else eligible
+        if clean["destination_city"] not in owned or not account.enabled or not expected <= eligible:
             raise FillPreviewUnavailable("fill_scope_changed")
         try:
             response = self._exchange({"action": "preview_fill_existing", "world": account.world,
@@ -425,7 +439,7 @@ class ExistingIPCClient:
             raise FillPreviewUnavailable("fill_scope_changed")
         try:
             result = validate_fill(clean, response.get("result"))
-            if {r["city_id"] for r in result["sources"]} != owned - {clean["destination_city"]}:
+            if {r["city_id"] for r in result["sources"]} != expected:
                 raise ValueError("Owned city scope changed")
             return result
         except (ValueError, KeyError, TypeError):
@@ -1170,6 +1184,13 @@ class ExistingIPCClient:
                         record["serving_options"], servings, consumption)
                 except ValueError as exc:
                     raise EngineIPCUnavailable("Invalid tavern serving choices") from exc
+            if "alert_inputs" in record:
+                from daedalus.tavern_choices import validate_wine_alert_inputs
+
+                try:
+                    result[-1]["alert_inputs"] = validate_wine_alert_inputs(record["alert_inputs"])
+                except ValueError as exc:
+                    raise EngineIPCUnavailable("Invalid wine alert observations") from exc
         return {"account_id": account.id, "taverns": result}
 
     def miracles(self, account: Account) -> dict[str, object]:
@@ -1510,7 +1531,7 @@ class ExistingIPCClient:
         ):
             raise EngineIPCUnavailable("IkaBot IPC returned another account's data")
         rows = response.get("cities")
-        if not isinstance(rows, list) or len(rows) > 100:
+        if not isinstance(rows, list) or not rows or len(rows) > 100:
             raise EngineIPCUnavailable("Invalid warehouse snapshot collection")
         snapshots: list[CityWarehouseSnapshot] = []
         seen: set[int] = set()
