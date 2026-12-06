@@ -580,3 +580,16 @@ def test_each_reviewed_command_uses_its_scoped_route_and_receipts(task, endpoint
     assert result["submitted"] == [{"account_id": aid, "request_id": rid, "status": status}
                                    for aid, rid, status in zip(("alpha", "beta"), sent, ("started", "queued"), strict=True)]
     assert result["halted"] is None and not result["blocked"]
+
+@pytest.mark.parametrize("status,body,retainable", [
+    (200, {"schema_version": 2, "account_ids": ["alpha"], "pages": [],
+           "unavailable_account_ids": ["alpha"]}, ["alpha"]),
+    (200, {"schema_version": 2, "account_ids": ["beta"], "pages": [],
+           "unavailable_account_ids": ["beta"]}, []),
+    (401, {}, []),
+    (503, {}, []),
+])
+def test_logical_scope_retains_only_authorized_group_unavailability(status, body, retainable):
+    with mock_client(lambda _: httpx.Response(status, json=body)) as client:
+        result = client.logical_tasks_scope(["alpha"])
+    assert result == {"pages": [], "unavailable": ["alpha"], "retainable": retainable}

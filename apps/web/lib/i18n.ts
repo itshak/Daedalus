@@ -63,6 +63,7 @@ export const RU: Readonly<Record<string, string>> = {
   "Account or operation": "Аккаунт или операция",
   "From date": "С даты",
   "To date": "По дату",
+  "Retained observations are stale; counts exclude unavailable accounts.": "Сохранённые наблюдения устарели; недоступные аккаунты не включены в счётчики.",
   "Unavailable accounts": "Недоступные аккаунты",
   "Queue position": "Позиция в очереди",
   "Observed metrics available in details": "Наблюдаемые показатели доступны в деталях",

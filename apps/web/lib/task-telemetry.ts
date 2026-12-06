@@ -140,3 +140,27 @@ export function safeCsv(rows:{account:string;task:TaskRow}[]):string{
     ...rows.map(r=>[r.account,r.task.logical_task_id,r.task.operation,r.task.receipt_status,r.task.execution_status,
       new Date(r.task.last_observed_at*1000).toISOString()])].map(r=>r.map(cell).join(",")).join("\r\n");
 }
+
+/** Retain observations only after a validated, authorized group marks them unavailable. */
+export function mergeTaskRefresh(previous:readonly TaskPage[],fresh:readonly TaskPage[],
+  retainable:readonly string[],scope:readonly string[],category:Category):TaskPage[]{
+  const old=new Map(previous.map(p=>[p.account_id,p]));
+  const current=new Map(fresh.map(p=>[p.account_id,p]));
+  const result:TaskPage[]=[];
+  for(const id of scope){
+    const page=current.get(id),prior=old.get(id);
+    if(page){
+      if(prior&&prior.tasks.length>20&&(category==="all"||category==="history")){
+        const known=new Set(page.tasks.map(t=>t.logical_task_id));
+        // Only completed history from earlier pages survives a refresh.
+        // Do not retain potentially running or waiting rows as current data.
+        const history=prior.tasks.slice(20).filter(t=>t.category==="history"&&!known.has(t.logical_task_id));
+        const tasks=[...page.tasks,...history].slice(0,500);
+        result.push({...page,tasks,next_cursor:history.length&&tasks.length<500?prior.next_cursor:page.next_cursor});
+      }else result.push(page);
+    }else if(prior&&retainable.includes(id)){
+      result.push(prior);
+    }
+  }
+  return result;
+}

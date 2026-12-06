@@ -294,7 +294,7 @@ class DaedalusClient:
         if (not accounts or len(accounts) != len(set(accounts))
                 or not all(_ACCOUNT_ID.fullmatch(a) for a in accounts) or status not in CATEGORIES):
             raise ValueError("Invalid task scope")
-        result = {"pages": [], "unavailable": []}
+        result = {"pages": [], "unavailable": [], "retainable": []}
         for start in range(0, len(accounts), 32):
             chunk = accounts[start:start+32]
             params = {"accounts": ",".join(chunk), "status": status}
@@ -304,8 +304,11 @@ class DaedalusClient:
             except (ValueError, APIConnectionError):
                 result["unavailable"].extend(chunk)
             else:
-                for key, values in result.items():
-                    values.extend(data[key])
+                result["pages"].extend(data["pages"])
+                result["unavailable"].extend(data["unavailable"])
+                # Only the validated, authorized group response can establish
+                # that an account's telemetry is temporarily unavailable.
+                result["retainable"].extend(data["unavailable"])
         return result
 
     def logical_task_detail(self, account_id, logical_id, *, cursor=None):

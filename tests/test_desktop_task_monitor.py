@@ -83,3 +83,65 @@ def test_native_task_monitor_compact_theme_and_detail(dark, size, tmp_path):
     finally:
         monitor.close()
         change_app_theme(Theme.LIGHT)
+
+def test_same_scope_authorized_stale_refresh_and_pagination_retry():
+    app = QApplication.instance() or QApplication([])
+    monitor = LogicalTaskMonitor()
+    calls = []
+    monitor.requested.connect(lambda action, request: calls.append((action, request)))
+    try:
+        monitor.set_accounts([{"id": "test", "player": "Test", "world": "s1"},
+                              {"id": "other", "player": "Other", "world": "s2"}])
+        monitor.set_enabled(True)
+        monitor.world.setCurrentIndex(1)
+        action, request = calls[-1]
+        row = {"logical_task_id": "12345678-1234-4234-8234-123456789abc",
+               "operation": "fillCityWarehouse", "receipt_status": "queued",
+               "execution_status": None, "queue": {"position": 1}, "last_observed_at": 1700000000}
+        page = {"account_id": "test", "tasks": [row], "summary": {
+            "active": 0, "waiting": 1, "attention": 0, "history": 0},
+            "next_cursor": "next", "observation_degraded": False}
+        monitor.accept(action, request, {"pages": [page], "unavailable": []})
+        monitor._reload()
+        assert monitor.table.rowCount() == 1
+        action, request = calls[-1]
+        monitor.accept(action, request, {"pages": [], "unavailable": ["test"],
+                                         "retainable": ["test"]})
+        assert monitor.table.rowCount() == 1
+        assert monitor.table.item(0, 4).text() == "Stale"
+        assert not monitor.older.isEnabled()
+        assert not monitor.export.isEnabled()
+        assert "Waiting 1" not in monitor.summary.text()
+        monitor._reload()
+        action, request = calls[-1]
+        monitor.accept(action, request, {"pages": [page], "unavailable": []})
+        monitor._load_older()
+        assert monitor._older
+        action, request = calls[-1]
+        monitor.unavailable(request, skipped=True)
+        assert not monitor._older
+        assert monitor.older.isEnabled()
+        monitor._load_older()
+        action, request = calls[-1]
+        monitor.accept(action, request, {**page, "tasks": [], "next_cursor": None})
+        assert not monitor._older
+        monitor._reload()
+        action, request = calls[-1]
+        monitor.accept(action, request, {"pages": [{**page, "next_cursor": "next"}], "unavailable": []})
+        monitor._load_older()
+        action, request = calls[-1]
+        assert action == "logical_task_page"
+        monitor.unavailable(request)
+        assert not monitor._older
+        assert monitor.table.rowCount() == 0
+        monitor._reload()
+        action, request = calls[-1]
+        monitor.accept(action, request, {"pages": [], "unavailable": ["test"]})
+        assert monitor.table.rowCount() == 0
+        monitor.world.setCurrentIndex(2)
+        monitor.accept(action, request, {"pages": [page], "unavailable": []})
+        assert monitor.table.rowCount() == 0
+    finally:
+        monitor.close()
+        monitor.deleteLater()
+        app.processEvents()

@@ -2077,7 +2077,7 @@ class MainWindow(FluentWindow):
 
     def _request_task_monitor(self, action, request):
         if self.client is None or self._worker is not None:
-            self.log_page.monitor.unavailable(request)
+            self.log_page.monitor.unavailable(request, skipped=self.client is not None)
             return
         self._request(action, task_payload=request)
 

@@ -62,6 +62,9 @@ class LogicalTaskMonitor(QWidget):
         self._enabled = False
         self._older = False
         self._detail_next = False
+        self._scope_key = None
+        self._request_action = None
+        self._refresh_failed = False
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         controls = QHBoxLayout()
@@ -175,6 +178,9 @@ class LogicalTaskMonitor(QWidget):
         self._selected = None
         self._older = False
         self._detail_next = False
+        self._scope_key = None
+        self._request_action = None
+        self._refresh_failed = False
         self._clear_detail()
         self._render()
 
@@ -198,13 +204,22 @@ class LogicalTaskMonitor(QWidget):
     def _send(self, action, **payload):
         self._nonce += 1
         self._busy = True
+        self._request_action = action
+        self.older.setEnabled(False)
+        self.more_events.setEnabled(False)
         self.requested.emit(action, {"nonce": self._nonce, **payload})
 
     def _reload(self, *_):
-        self._invalidate()
         filters = self._filters()
-        if self._enabled and self._scope() and filters is not None:
-            self._send("logical_tasks_scope", account_ids=self._scope(), **filters)
+        scope = self._scope()
+        key = (tuple(scope), tuple(filters.items())) if filters is not None else None
+        if key != self._scope_key or key is None:
+            self._invalidate()
+            self._scope_key = key
+        if filters is None:
+            self.summary.setText("Enter a valid date range (YYYY-MM-DD).")
+        elif self._enabled and scope and not self._busy:
+            self._send("logical_tasks_scope", account_ids=scope, **filters)
 
     def _poll(self):
         if self._enabled and self.isVisible() and not self._busy and not self._older and self._scope():
@@ -213,14 +228,13 @@ class LogicalTaskMonitor(QWidget):
                 self._detail()
             else:
                 self._detail_next = bool(self._selected)
-                filters = self._filters()
-                if filters is not None:
-                    self._send("logical_tasks_scope", account_ids=self._scope(), **filters)
+                self._reload()
 
     def _load_older(self):
         if self._busy:
             return
-        page = next((p for p in self._pages if p["next_cursor"]), None)
+        page = next((p for p in self._pages if p["next_cursor"]
+                     and p["account_id"] not in self._unavailable), None)
         filters = self._filters()
         if page and filters is not None:
             self._older = True
@@ -237,7 +251,9 @@ class LogicalTaskMonitor(QWidget):
         with QSignalBlocker(self.table):
             _populate(self.table, [[names.get(a, a)+" · "+worlds.get(a,""), r["operation"],
                                    r["execution_status"] or "Unknown", r["receipt_status"],
-                                   r["queue"]["position"] if r["queue"] else (r.get("latest_run_metrics") or {}).get("stage"),
+                                   ("Stale" if a in self._unavailable else
+                                    r["queue"]["position"] if r["queue"] else
+                                    (r.get("latest_run_metrics") or {}).get("stage")),
                                    _date(r["last_observed_at"])] for a, r in rows])
             selected = next((i for i, (a, r) in enumerate(rows)
                              if (a, r["logical_task_id"]) == self._selected), None)
@@ -248,17 +264,24 @@ class LogicalTaskMonitor(QWidget):
                 if self._selected is not None:
                     self._selected = None
                     self._clear_detail()
-        counts = [sum(p["summary"][c] for p in self._pages) for c in CATEGORIES[1:]]
+        fresh = [p for p in self._pages if p["account_id"] not in self._unavailable]
+        counts = [sum(p["summary"][c] for p in fresh) for c in CATEGORIES[1:]]
         notes = ["Partial observations — not proof of game effects."]
-        if self._pages:
+        if fresh:
             notes.insert(0, f"Active {counts[0]} · Waiting {counts[1]} · Attention {counts[2]} · History {counts[3]}")
         if self._unavailable:
-            notes.append(f"{len(self._unavailable)} account(s) unavailable.")
+            notes.append(f"{len(self._unavailable)} account(s) unavailable; retained rows are stale.")
+        if self._refresh_failed:
+            notes.append("Refresh failed; refresh to retry.")
         if any(p["observation_degraded"] for p in self._pages):
             notes.append("Observation gaps reported.")
         self.summary.setText(" ".join(notes))
-        self.older.setEnabled(any(p["next_cursor"] for p in self._pages))
-        self.export.setEnabled(bool(rows))
+        self.older.setEnabled(not self._busy and any(
+            p["next_cursor"] and p["account_id"] not in self._unavailable for p in self._pages))
+        self.more_events.setEnabled(not self._busy and bool(self._event_cursor)
+                                   and self._selected is not None
+                                   and self._selected[0] not in self._unavailable)
+        self.export.setEnabled(bool(rows) and not self._unavailable)
 
     def _clear_detail(self):
         for view in self.views.values():
@@ -276,15 +299,27 @@ class LogicalTaskMonitor(QWidget):
         self._detail()
 
     def _detail(self, cursor=None):
-        if self._selected:
+        if self._selected and self._selected[0] not in self._unavailable:
             self._send("logical_task_detail", account_id=self._selected[0], logical_id=self._selected[1], cursor=cursor)
 
     def accept(self, action, request, result):
         if request["nonce"] != self._nonce:
             return
         self._busy = False
+        self._older = False
+        self._request_action = None
+        self._refresh_failed = False
         if action == "logical_tasks_scope":
-            self._pages, self._unavailable = result["pages"], result["unavailable"]
+            scope = set(self._scope())
+            self._unavailable = [aid for aid in result["unavailable"] if aid in scope]
+            retainable = set(result.get("retainable", [])) & set(self._unavailable)
+            previous = {p["account_id"]: p for p in self._pages}
+            fresh = {p["account_id"]: p for p in result["pages"] if p["account_id"] in scope}
+            self._pages = [fresh[aid] if aid in fresh else previous[aid]
+                           for aid in self._scope()
+                           if aid in fresh or (aid in retainable and aid in previous)]
+            if self._selected and self._selected[0] in self._unavailable:
+                self._clear_detail()
             self._render()
         elif action == "logical_task_page":
             for page in self._pages:
@@ -330,14 +365,34 @@ class LogicalTaskMonitor(QWidget):
             for key in ("receipt_status", "execution_status", "observation_gap", "timeline_truncated", "observation_degraded"):
                 _tree(self.views["Technical receipts"], key, detail[key])
             self._event_cursor = timeline["next_cursor"] if self.views["Activities"].topLevelItemCount()<500 else None
-            self.more_events.setEnabled(bool(self._event_cursor))
+            self._render()
 
-    def unavailable(self, request):
+    def unavailable(self, request, *, skipped=False):
         if request["nonce"] == self._nonce:
             self._busy = False
-            self.summary.setText("Task observation unavailable; refresh to retry. No game action was taken.")
+            self._older = False
+            action, self._request_action = self._request_action, None
+            self._refresh_failed = True
+            # The caller cannot distinguish authorization failure from a
+            # transport error here. Do not retain unverified account data.
+            if not skipped and action == "logical_tasks_scope":
+                self._pages = []
+                self._unavailable = self._scope()
+                self._selected = None
+                self._clear_detail()
+            elif not skipped and action in {"logical_task_page", "logical_task_detail"}:
+                account = request.get("account_id")
+                if account in self._scope():
+                    self._pages = [p for p in self._pages if p["account_id"] != account]
+                    self._unavailable = list(dict.fromkeys([*self._unavailable, account]))
+                    if self._selected and self._selected[0] == account:
+                        self._selected = None
+                        self._clear_detail()
+            self._render()
 
     def _export(self):
+        if self._unavailable:
+            return
         output = io.StringIO()
         writer = csv.writer(output)
         writer.writerow(["account", "logical_task_id", "operation", "receipt", "execution", "last observed"])

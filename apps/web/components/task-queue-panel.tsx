@@ -16,10 +16,14 @@ export function TaskQueuePanel({account,role,revision}:{account:string;role:stri
     let controller:AbortController|undefined;
     const read=async()=>{const observed=generation.current;controller=new AbortController();try{
       const res=await fetch("/api/controller/accounts/"+encodeURIComponent(account)+"/task-queue",{cache:"no-store",signal:AbortSignal.any([controller.signal,AbortSignal.timeout(10000)])});
+      if(res.status===503){
+        if(alive&&generation.current===observed)setStale(true);
+        return;
+      }
       if(!res.ok)throw Error("Unavailable");
       const entries=scopedQueue(await res.json(),account);
       if(alive&&generation.current===observed){setRows(entries);setStale(false);}
-    }catch{if(alive&&generation.current===observed)setStale(true);}
+    }catch{if(alive&&generation.current===observed){setRows(null);setStale(true);}}
     finally{if(alive)timer=setTimeout(read,10000);}};
     if(account&&!pending)void read();
     return()=>{alive=false;controller?.abort();if(timer)clearTimeout(timer);};
@@ -33,7 +37,7 @@ export function TaskQueuePanel({account,role,revision}:{account:string;role:stri
       if(action==="cancel"){const receipt=await res.json();if(receipt.account_id!==account||receipt.request_id!==row.request_id||receipt.status!=="canceled")throw Error("Unavailable");generation.current++;setRows(old=>old?.filter(r=>r.request_id!==row.request_id)??null);}
       else {const updated=scopedQueue(await res.json(),account);generation.current++;setRows(updated);}
       setMessage(action==="cancel"?"Queued task canceled.":"Queue order updated.");
-    }catch{generation.current++;setStale(true);setMessage("Queue changed or cancellation was not confirmed. Refresh Activity.");}
+    }catch{generation.current++;setRows(null);setStale(true);setMessage("Queue changed or cancellation was not confirmed. Refresh Activity.");}
     finally{setPending(false);setRefresh(n=>n+1);}
   }
   const positions=queuePositions(rows??[]);
