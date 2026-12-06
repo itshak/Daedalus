@@ -1897,6 +1897,7 @@ class MainWindow(FluentWindow):
         self.warehouses_page.set_selected_accounts(ids)
         self.military_page.set_accounts(rows)
         self.production_page.set_accounts(rows)
+        self.log_page.invalidate_server_activity()
         self.log_page.set_accounts(rows)
         if warehouse_changed:
             self.home_page._warehouse_report_note = "Not loaded"
@@ -2450,6 +2451,7 @@ class MainWindow(FluentWindow):
                 if self.client is not None and self.client is not self._pending_client:
                     self.client.close()
                 self.client = self._pending_client
+                self.log_page.reset_backend_context()
                 self._pending_client = None
                 old_tunnel = self._ssh_tunnel
                 self._ssh_tunnel = self._pending_ssh_tunnel

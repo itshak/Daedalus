@@ -881,6 +881,119 @@ def test_server_activity_history_account_scope_and_filter(app):
     page.close()
 
 
+@pytest.mark.parametrize("empty", [False, True])
+def test_server_receipts_keep_last_successful_page_on_failed_refresh(app, empty):
+    from daedalus.desktop.log_page import LogPage
+
+    page = LogPage()
+    try:
+        rows = accounts(2)
+        page.set_accounts(rows)
+        calls = []
+        page.server_activity_requested.connect(lambda *args: calls.append(args))
+        page.server_refresh.click()
+        assert calls == [("account-0", None, "all")]
+        event = {"request_id": "a" * 36, "task": "alertAttacks", "status": "started",
+                 "created_at": None, "updated_at": None}
+        page.set_server_activity({"account_id": "account-0", "events": [] if empty else [event],
+                                  "next_before": None if empty else 2}, None, "all")
+        displayed = page.server_timeline.toPlainText()
+        page.set_accounts(list(reversed(rows)))
+        assert page.server_timeline.toPlainText() == displayed
+        page.server_refresh.click()
+        assert not page.server_refresh.isEnabled()
+        assert "last successful page" in page.server_note.text()
+        assert page.server_timeline.toPlainText() == displayed
+        page.set_server_activity_unavailable("account-0", None, "all")
+        assert page.server_timeline.toPlainText() == displayed
+        assert "stale" in page.server_note.text()
+        assert page.server_refresh.isEnabled()
+        assert page.server_copy.isEnabled() is not empty
+        page.server_refresh.click()
+        page.invalidate_server_activity()
+        assert page.server_refresh.isEnabled()
+        assert "stale" in page.server_note.text()
+        page.set_server_activity({"account_id": "account-0", "events": [event],
+                                  "next_before": None}, None, "all")
+        assert page.server_timeline.toPlainText() == displayed
+        page.server_refresh.click()
+        page.set_server_activity({"account_id": "account-0", "events": [],
+                                  "next_before": None}, None, "all")
+        assert "No matching" in page.server_timeline.toPlainText()
+        assert "stale" not in page.server_note.text()
+    finally:
+        _dispose(page, app)
+
+
+def test_server_receipts_failed_pagination_preserves_cursor_and_page(app):
+    from daedalus.desktop.log_page import LogPage
+
+    page = LogPage()
+    try:
+        page.set_accounts(accounts(2))
+        calls = []
+        page.server_activity_requested.connect(lambda *args: calls.append(args))
+        event = {"request_id": "c" * 36, "task": "alertAttacks", "status": "started",
+                 "created_at": None, "updated_at": None}
+        page.server_refresh.click()
+        page.set_server_activity({"account_id": "account-0", "events": [event],
+                                  "next_before": 2}, None, "all")
+        page.server_older.click()
+        assert calls[-1] == ("account-0", 2, "all")
+        assert not page.server_older.isEnabled()
+        assert not page.server_copy.isEnabled()
+        page._server_load_older()
+        page._server_refresh_current()
+        assert calls == [("account-0", None, "all"), ("account-0", 2, "all")]
+        page.set_server_activity_unavailable("account-0", 2, "all")
+        assert event["request_id"] in page.server_timeline.toPlainText()
+        assert "stale" in page.server_note.text()
+        assert page.server_older.isEnabled()
+        page.server_older.click()
+        assert calls[-1] == ("account-0", 2, "all")
+        page.set_server_activity({"account_id": "account-0", "events": [],
+                                  "next_before": None}, 2, "all")
+        assert "No matching" in page.server_timeline.toPlainText()
+        assert not page.server_older.isEnabled()
+        assert not page.server_copy.isEnabled()
+        assert "stale" not in page.server_note.text()
+    finally:
+        _dispose(page, app)
+
+
+def test_server_receipts_clear_on_filter_identity_or_backend_change(app):
+    from daedalus.desktop.log_page import LogPage
+
+    page = LogPage()
+    try:
+        rows = accounts(2)
+        page.set_accounts(rows)
+        event = {"request_id": "b" * 36, "task": "alertAttacks", "status": "started",
+                 "created_at": None, "updated_at": None}
+        result = {"account_id": "account-0", "events": [event], "next_before": 2}
+        page.server_refresh.click()
+        page.set_server_activity(result, None, "all")
+        assert page.server_copy.isEnabled()
+        page.server_status.setCurrentIndex(1)
+        assert event["request_id"] not in page.server_timeline.toPlainText()
+        page.set_server_activity(result, None, "all")
+        assert not page.server_copy.isEnabled()
+        page.set_server_activity(result, None, "started")
+        assert page.server_copy.isEnabled()
+        page.set_accounts([{**rows[0], "player": "Different player"}, rows[1]])
+        assert event["request_id"] not in page.server_timeline.toPlainText()
+        page.server_refresh.click()
+        page.set_server_activity(result, None, "started")
+        assert page.server_copy.isEnabled()
+        page.reset_backend_context()
+        assert not page.server_copy.isEnabled()
+        assert not page.server_older.isEnabled()
+        page.set_server_activity(result, None, "started")
+        assert event["request_id"] not in page.server_timeline.toPlainText()
+    finally:
+        _dispose(page, app)
+
+
 def test_warehouse_selected_action_is_keyboard_accessible(app):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest

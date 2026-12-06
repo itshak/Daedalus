@@ -223,12 +223,15 @@ class LogPage(QWidget):
         self.server_timeline.setMinimumHeight(85)
         root.addWidget(self.server_timeline, 2)
         self._server_ids = []
+        self._server_identity = frozenset()
+        self._server_loaded = False
+        self._server_stale = False
         self._server_rows = []
         self._server_before = None
         self._server_requested = None
         self.server_account.currentIndexChanged.connect(self._server_reset)
         self.server_status.currentIndexChanged.connect(self._server_reset)
-        self.server_refresh.clicked.connect(self._server_reset)
+        self.server_refresh.clicked.connect(self._server_refresh_current)
         self.server_older.clicked.connect(self._server_load_older)
         self.server_copy.clicked.connect(self._server_export)
         self._server_controls()
@@ -260,6 +263,19 @@ class LogPage(QWidget):
                 self.server_account.addItem(names[row["id"]], userData=row["id"])
             self.server_account.setCurrentIndex(next((i for i,r in enumerate(rows) if r["id"] == previous), 0 if rows else -1))
         self._server_ids = [row["id"] for row in rows]
+        identity = frozenset((row["id"], row.get("world"), row.get("player")) for row in rows)
+        if identity != self._server_identity or self.server_account.currentData() != previous:
+            self._server_clear()
+        self._server_identity = identity
+        self._server_controls()
+
+    def invalidate_server_activity(self):
+        """Release a pending read when its application scope generation changes."""
+        if self._server_requested is not None:
+            self.set_server_activity_unavailable(*self._server_requested)
+
+    def reset_backend_context(self):
+        """Discard receipts even if a replacement connection uses identical account IDs."""
         self._server_clear()
         self._server_controls()
 
@@ -268,32 +284,42 @@ class LogPage(QWidget):
                 "operator_reconciled", "queued", "canceled")[max(0, self.server_status.currentIndex())]
 
     def _server_controls(self):
-        self.server_refresh.setEnabled(bool(self._server_ids))
+        self.server_refresh.setEnabled(bool(self._server_ids) and self._server_requested is None)
         self.server_older.setEnabled(self._server_before is not None and self._server_requested is None)
-        self.server_copy.setEnabled(bool(self._server_rows))
+        self.server_copy.setEnabled(bool(self._server_rows) and self._server_requested is None)
 
     def _server_clear(self):
+        self._server_loaded = False
+        self._server_stale = False
         self._server_rows = []
         self._server_before = None
         self._server_requested = None
         self.server_timeline.setPlainText("Select an account and refresh its server receipts.")
+        self.server_note.setText("Server request history only; raw engine logs remain host-local.")
 
     def _server_reset(self, *_args):
         self._server_clear()
         self._server_load(None)
+
+    def _server_refresh_current(self):
+        if self._server_requested is None:
+            self._server_load(None)
 
     def _server_load_older(self):
         if self._server_before is not None:
             self._server_load(self._server_before)
 
     def _server_load(self, before):
+        if self._server_requested is not None:
+            return
         account = self.server_account.currentData()
         if not account:
             self._server_controls()
             return
         status = self._server_filter()
         self._server_requested = (account, before, status)
-        self.server_note.setText("Loading server receipts…")
+        self.server_note.setText("Loading server receipts… Showing the last successful page."
+                                 if self._server_loaded else "Loading server receipts…")
         self._server_controls()
         self.server_activity_requested.emit(account, before, status)
 
@@ -311,6 +337,8 @@ class LogPage(QWidget):
         if key != self._server_requested or key[0] != self.server_account.currentData() or status != self._server_filter():
             return
         self._server_requested = None
+        self._server_loaded = True
+        self._server_stale = False
         self._server_rows = result["events"]
         self._server_before = result["next_before"]
         self.server_timeline.setPlainText("\n".join(
@@ -322,7 +350,9 @@ class LogPage(QWidget):
     def set_server_activity_unavailable(self, account, before, status):
         if (account, before, status) == self._server_requested:
             self._server_requested = None
-            self.server_note.setText("Server receipt history unavailable. Refresh to retry.")
+            self._server_stale = self._server_loaded
+            self.server_note.setText("Server receipt history unavailable. Showing the last successful page (stale). Refresh to retry."
+                                     if self._server_stale else "Server receipt history unavailable. Refresh to retry.")
             self._server_controls()
 
     def _server_export(self):
@@ -333,7 +363,8 @@ class LogPage(QWidget):
             writer.writerow([row["request_id"], row["task"], row["status"],
                              row["created_at"], row["updated_at"]])
         QApplication.clipboard().setText(output.getvalue())
-        self.server_note.setText("Current page copied as CSV.")
+        self.server_note.setText("Last successful page (stale) copied as CSV." if self._server_stale
+                                 else "Displayed page copied as CSV.")
 
     def _toggle_diagnostics(self) -> None:
         show = not self.log_view.isVisible()
