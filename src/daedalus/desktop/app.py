@@ -2459,6 +2459,7 @@ class MainWindow(FluentWindow):
                     self.client.close()
                 self.client = self._pending_client
                 self.log_page.reset_backend_context()
+                self.appearance_page.reset_release_status()
                 self._pending_client = None
                 old_tunnel = self._ssh_tunnel
                 self._ssh_tunnel = self._pending_ssh_tunnel

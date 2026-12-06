@@ -135,3 +135,18 @@ on aiserver (Linux offscreen). Added
 and `test_overview_refresh_failure_labels_previous_report_without_discarding_rows`.
 Ruff and whitespace checks passed. T09/T10 remain open for the remaining
 per-operation evidence and physical acceptance.
+
+### T09/T10 — checkForUpdate and update boundaries
+
+Settings now distinguishes reported desktop/controller build equality,
+version mismatch, unknown revisions and catalog offline/unavailable/empty
+states. Comparison is not a compatibility attestation. A new check clears
+the previous release link and disables duplicate check requests while
+pending; replacement connections and failures clear prior metadata.
+Only validated fixed-project release links can be opened, after an explicit
+click. No installation, download execution or game worker update is added.
+
+Four parametrized native cases and three release-catalog tests passed on
+aiserver. Native URL opening was intercepted, and catalog calls were
+synthetic or explicitly offline. Physical installed-app/owner acceptance
+and final candidate verification remain outstanding.

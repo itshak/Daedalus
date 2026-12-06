@@ -476,3 +476,63 @@ def test_overview_refresh_failure_labels_previous_report_without_discarding_rows
         assert not window.home_page.automation_card.open_button.isEnabled()
     finally:
         _dispose(window, qt_app)
+
+
+@pytest.mark.parametrize("catalog_status", ["offline", "unavailable", "no_preview", "available"])
+def test_release_settings_distinguishes_catalog_status_and_reported_builds(qt_app, monkeypatch, catalog_status):
+    from daedalus import __version__
+    from daedalus.desktop import appearance_page as module
+    from daedalus.release_catalog import parse_releases
+
+    monkeypatch.setattr("daedalus.release_catalog.build_revision", lambda: "a" * 40)
+    page = module.AppearancePage()
+    opened, requested = [], []
+    monkeypatch.setattr(module.QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
+    page.release_status_requested.connect(lambda: requested.append(True))
+    tag = "desktop-preview-" + "b" * 12
+    root = "https://github.com/itshak/Daedalus/releases"
+    preview = parse_releases([{"tag_name": tag, "draft": False, "prerelease": True,
+        "published_at": "2026-11-24T00:00:00Z", "assets": [
+            {"name": name, "state": "uploaded", "size": 100,
+             "browser_download_url": f"{root}/download/{tag}/{name}"}
+            for name in ("Daedalus-macos-preview.dmg", "Daedalus-macos-preview.dmg.sha256")
+        ]}])
+    status = {"controller_version": __version__, "controller_revision": "a" * 40,
+              "catalog_status": catalog_status, "preview": preview if catalog_status == "available" else None}
+    try:
+        page.release_check.click()
+        assert requested == [True]
+        assert not page.release_check.isEnabled()
+        assert not page.release_download.isEnabled()
+        page.set_release_status(status)
+        assert page.release_check.isEnabled()
+        assert {
+            "offline": "no public release check performed",
+            "unavailable": "Public release catalog unavailable",
+            "no_preview": "No verified Mac preview",
+            "available": "Published preview:",
+        }[catalog_status] in page.release_result.text()
+        assert "same build" in page.release_result.text()
+        assert "does not establish compatibility" in page.release_result.text()
+        assert page.release_download.isEnabled() == (catalog_status == "available")
+        page.release_download.click()
+        assert opened == ([f"{root}/tag/{tag}"] if catalog_status == "available" else [])
+        page.set_release_status(dict(status, controller_revision=None))
+        assert "revision is unknown" in page.release_result.text()
+        page.set_release_status(dict(status, controller_version="9.9.9", controller_revision="c" * 40))
+        assert "different builds" in page.release_result.text()
+        assert "versions differ" in page.release_result.text()
+        page.release_check.click()
+        assert not page.release_download.isEnabled()
+        page.set_release_unavailable()
+        assert page.release_check.isEnabled()
+        assert not page.release_download.isEnabled()
+        page.set_release_status(status)
+        page.reset_release_status()
+        assert not page.release_download.isEnabled()
+        if catalog_status == "available":
+            page.set_release_status(dict(status, preview=dict(preview, release_url="https://example.invalid")))
+            assert not page.release_download.isEnabled()
+            assert "unavailable" in page.release_result.text().lower()
+    finally:
+        _dispose(page, qt_app)

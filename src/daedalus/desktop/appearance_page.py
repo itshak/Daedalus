@@ -131,10 +131,10 @@ class AppearancePage(QWidget):
         self.release_note.setWordWrap(True)
         layout.addWidget(self.release_note)
         self.release_check = PushButton("Check published Mac preview")
-        self.release_check.clicked.connect(self.release_status_requested.emit)
+        self.release_check.clicked.connect(self._request_release_status)
         release_actions = QHBoxLayout()
         release_actions.addWidget(self.release_check)
-        self.release_result = BodyLabel()
+        self.release_result = BodyLabel("Connect and check published release metadata.")
         self.release_result.setWordWrap(True)
 
         self.release_download = PushButton("Open reviewed release and checksum")
@@ -324,38 +324,64 @@ class AppearancePage(QWidget):
         self.sections.setCurrentItem(self.section_keys[index])
         self.admin_bar.setVisible(index != 0)
 
+    def _request_release_status(self):
+        self._release_url = None
+        self.release_download.setEnabled(False)
+        self.release_check.setEnabled(False)
+        self.release_result.setText("Checking published release metadata…")
+        self.release_status_requested.emit()
+
     def _open_release(self):
-        if self._release_url:
+        if self._release_url and self.release_download.isEnabled():
             QDesktopServices.openUrl(QUrl(self._release_url))
 
+    def reset_release_status(self):
+        self._release_url = None
+        self.release_check.setEnabled(True)
+        self.release_download.setEnabled(False)
+        self.release_result.setText("Check release metadata for the current backend.")
+
     def set_release_status(self, data):
+        from daedalus import __version__
         from daedalus.release_catalog import build_revision, validate_release_status
 
         self._release_url = None
+        self.release_check.setEnabled(True)
         self.release_download.setEnabled(False)
         try:
             result = validate_release_status(data)
         except ValueError:
             self.release_result.setText("Release metadata unavailable")
             return
-        current = result["controller_revision"] or "unknown"
-        lines = [f"Controller {result['controller_version']} · build {current}"]
+        current = result["controller_revision"]
+        local = build_revision()
+        lines = [f"Controller {result['controller_version']} · build {current or 'unknown'}"]
+        if current and local:
+            lines.append("Desktop and controller report the same build." if current == local
+                         else "Desktop and controller report different builds.")
+        else:
+            lines.append("Build comparison unavailable: a build revision is unknown.")
+        if result["controller_version"] != __version__:
+            lines.append("Desktop and controller versions differ.")
+        lines.append("Version/build comparison alone does not establish compatibility.")
         preview = result["preview"]
         if preview:
-            local = build_revision()
-            comparison = ("Matches installed desktop build" if local and local.startswith(preview["revision_prefix"])
-                          else "Different build available; review before installation" if local
+            comparison = ("Matches reported desktop build prefix" if local and local.startswith(preview["revision_prefix"])
+                          else "Published preview differs from installed build; review before installation" if local
                           else "Installed desktop build revision unknown")
             lines.extend([f"Published preview: {preview['tag']} · {preview['published_at']}", comparison])
             self._release_url = preview["release_url"]
             self.release_download.setEnabled(True)
         else:
-            lines.append("Public preview unavailable or no verified catalog entry")
+            lines.append({
+                "offline": "Offline preview: no public release check performed.",
+                "unavailable": "Public release catalog unavailable.",
+                "no_preview": "No verified Mac preview in the public catalog.",
+            }[result["catalog_status"]])
         self.release_result.setText("\n".join(lines))
 
     def set_release_unavailable(self):
-        self._release_url = None
-        self.release_download.setEnabled(False)
+        self.reset_release_status()
         self.release_result.setText("Release metadata unavailable. Reconnect and check again.")
 
     def set_admin_accounts(self, accounts: list[dict[str, object]]) -> None:
