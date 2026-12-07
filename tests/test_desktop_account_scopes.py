@@ -48,7 +48,7 @@ def test_navigation_has_unique_icons_and_only_one_regular_automation(app, monkey
     monkeypatch.setattr(module, "load_gui_preferences", lambda: GuiPreferences())
     window = MainWindow()
     try:
-        assert len({icon.value for icon in NAV_ICONS.values()}) == len(NAV_ICONS) == 9
+        assert len({icon.value for icon in NAV_ICONS.values()}) == len(NAV_ICONS) == 10
         assert window.military_page.objectName() == "military_page"
         assert NAV_ICONS["connection"] != NAV_ICONS["settings"]
         assert NAV_ICONS["automations"] != NAV_ICONS["activity"]
@@ -1370,4 +1370,37 @@ def test_new_client_clears_warehouse_report_even_with_same_account_ids(app, monk
         assert page.table.rowCount() == 0
         assert not page.print_button.isEnabled()
     finally:
+        _dispose(window, app)
+
+
+def test_dedicated_logs_mirror_login_and_diagnostics(app, monkeypatch):
+    window = MainWindow()
+    try:
+        window.log_page.add_login_stage("credentials_required")
+        window.log_page.log_view.appendPlainText("Synthetic reviewed diagnostic")
+        assert "credentials required" in window.desktop_logs_page.timeline.toPlainText().lower()
+        assert "Synthetic reviewed diagnostic" in window.desktop_logs_page.log_view.toPlainText()
+        assert window.desktop_logs_page.objectName() == "desktop_logs_page"
+        window.switchTo(window.desktop_logs_page)
+        app.processEvents()
+        assert window.stackedWidget.currentWidget() is window.desktop_logs_page
+    finally:
+        _dispose(window, app)
+
+
+def test_assistance_poll_does_not_steal_login_handoff_slot(app, monkeypatch):
+    window = MainWindow()
+    calls = []
+    monkeypatch.setattr(window, "_launch", lambda *args, **kwargs: calls.append(args))
+    try:
+        window.client = object()
+        window._automatic_login_active = True
+        window._poll_pending_assistance()
+        assert calls == []
+        window._automatic_login_active = False
+        window._poll_pending_assistance()
+        assert calls and calls[-1][1] == "assistance_pending"
+        window.client = None
+    finally:
+        window.client = None
         _dispose(window, app)
