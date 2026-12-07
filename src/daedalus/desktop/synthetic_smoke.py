@@ -75,7 +75,7 @@ def main() -> int:
                 assert not page.review_queue_start.isEnabled()
                 app.processEvents()
             for view in (window.home_page, window.accounts_page, window.production_page,
-                         window.military_page, window.tasks_page, window.log_page,
+                         window.military_page, window.tasks_page, window.log_page, window.desktop_logs_page,
                          window.connection_page, window.appearance_page):
                 window.switchTo(view)
                 app.processEvents()

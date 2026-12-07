@@ -44,6 +44,7 @@ NAV_ICONS = {
     "military": FIF.FLAG,
     "automations": FIF.ROBOT,
     "activity": FIF.HISTORY,
+    "logs": FIF.DOCUMENT,
     "connection": FIF.LINK,
     "settings": FIF.SETTING,
 }

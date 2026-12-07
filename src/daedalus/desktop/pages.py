@@ -457,7 +457,7 @@ class AccountsPage(QWidget):
         self.auto_login_button = PushButton("Sign in")
         self.auto_login_button.setToolTip(
             "Sign in the highlighted account using headless Selenium; "
-            "only an actual CAPTCHA needs your input"
+            "saved credentials may need to be entered, and CAPTCHA needs your input"
         )
         self.auto_login_button.clicked.connect(self._auto_this)
         toolbar.addWidget(self.auto_login_all_button)
@@ -551,7 +551,8 @@ class AccountsPage(QWidget):
         )
         self.assistance_check_button = PushButton("Check login assistance")
         self.assistance_approve_button = PushButton("Confirm manual step complete")
-        self.native_browser_login_button = PushButton("Manual browser fallback")
+        self.native_browser_login_button = PushButton("Manual sign-in")
+        toolbar.insertWidget(toolbar.indexOf(self.more_button), self.native_browser_login_button)
         self.monitor_button = PushButton("Monitor verified session")
         self.recovery_guide_button = PushButton("Host recovery instructions")
         self.recovery_prepare_button = PushButton("Prepare host-side recovery")
@@ -615,8 +616,7 @@ class AccountsPage(QWidget):
         for button in (
             self.recovery_guide_button, self.recovery_prepare_button,
             self.rebind_button, self.assistance_check_button,
-            self.assistance_approve_button, self.native_browser_login_button,
-            self.monitor_button,
+            self.assistance_approve_button, self.monitor_button,
         ):
             # A named button is still the single source of enabled state for
             # the overflow-menu counterpart.

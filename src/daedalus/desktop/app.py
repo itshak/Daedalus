@@ -37,7 +37,7 @@ from daedalus.desktop.batch_history import BatchHistory
 from daedalus.desktop.branding import application_icon
 from daedalus.desktop.design_system import NAV_ICONS
 from daedalus.desktop.home_page import HomePage
-from daedalus.desktop.log_page import LogPage
+from daedalus.desktop.log_page import DesktopLogsPage, LogPage
 from daedalus.desktop.military_page import MilitaryPage
 from daedalus.desktop.pages import AccountsPage, ConnectionPage, WarehousesPage
 from daedalus.desktop.production_page import ProductionPage
@@ -824,6 +824,7 @@ class MainWindow(FluentWindow):
         self.operations_page = self.tasks_page.catalog_panel
         self._task_views = (self.tasks_page,)
         self.log_page = LogPage(self)
+        self.desktop_logs_page = DesktopLogsPage(self.log_page, self)
         self.log_page.monitor.requested.connect(self._request_task_monitor)
         self.log_page.server_activity_requested.connect(
             lambda aid, before, status: self._request_server_activity(aid, before, status)
@@ -847,6 +848,7 @@ class MainWindow(FluentWindow):
         self.addSubInterface(self.military_page, NAV_ICONS["military"], "Military")
         self.addSubInterface(self.tasks_page, NAV_ICONS["automations"], "Automations")
         self.addSubInterface(self.log_page, NAV_ICONS["activity"], "Tasks")
+        self.addSubInterface(self.desktop_logs_page, NAV_ICONS["logs"], "Logs")
         self.addSubInterface(
             self.connection_page, NAV_ICONS["connection"], "Connection",
             NavigationItemPosition.BOTTOM,
@@ -1319,8 +1321,8 @@ class MainWindow(FluentWindow):
         self._automatic_login_force_visible = False
         self._automatic_login_active = bool(self._automatic_login_queue)
         if not self._automatic_login_active:
-            self.accounts_page.auto_login_status.setText(
-                "All chosen accounts already have verified sessions; no login needed."
+            self.accounts_page.set_automatic_login_busy(False,
+                "No eligible sign-ins. Already authenticated accounts are skipped; refresh accounts with unavailable verification."
             )
             report, self._automatic_login_report = self._automatic_login_report, None
             if report is not None:
@@ -2086,7 +2088,12 @@ class MainWindow(FluentWindow):
         self._notice("Saved preference cleared", "The current in-memory connection is unchanged.")
 
     def _poll_pending_assistance(self) -> None:
-        if self.client is not None and self._worker is None:
+        # Native handoff and Selenium share the single HTTP request slot.
+        # Do not consume it while an account has a one-use login ticket.
+        if (self.client is not None and self._worker is None
+                and not self._automatic_login_active
+                and self._selenium_worker is None
+                and self._pending_native_login_challenge is None):
             self._launch(self.client, "assistance_pending")
 
     def _request_task_monitor(self, action, request):
@@ -2149,6 +2156,11 @@ class MainWindow(FluentWindow):
                 self._notice("Not connected", "Connect to a Daedalus backend first.")
             else:
                 self._notice("Request in progress", "Another backend request is still running.")
+            return
+        if self._automatic_login_active and action not in {
+            "native_login_start", "native_login_complete", "native_login_cancel",
+        }:
+            self._notice("Sign-in in progress", "Finish or cancel the current sign-in batch first.")
             return
         self._launch(self.client, action, account_id=account_id, task_payload=task_payload)
 
@@ -2765,7 +2777,7 @@ class MainWindow(FluentWindow):
                     "Game session saved; worker unavailable",
                     "The server verified and saved the cookie, but could not attach "
                     "a game worker. Warehouse reports are not yet available. "
-                    "Check backend startup and Activity diagnostics.",
+                    "Check backend startup and the Logs screen.",
                 )
             # The cohort queue must advance before refreshing account status:
             # a refresh launched here consumes the only APIWorker slot and
@@ -3147,6 +3159,7 @@ class MainWindow(FluentWindow):
         if (action in {"native_login_start", "native_login_complete", "native_login_cancel"}
                 and self._automatic_login_active and self._automatic_login_current):
             self.log_page.add_login_stage("handoff_failed")
+            logger.warning("Sign-in handoff failed during %s", action)
             if (action == "native_login_complete" and not self._automatic_login_force_visible
                     and not self._automatic_login_cancelled
                     and error != "Game world is unreachable from the Daedalus server; saved sessions will retry when connectivity recovers"):
@@ -3432,11 +3445,12 @@ class MainWindow(FluentWindow):
         if followup is not None and self.client is not None:
             action, account_id = followup
             self._request(action, account_id=account_id or None)
-        if self._worker is None and self._pending_task_refresh is not None:
+        if (self._worker is None and not self._automatic_login_active
+                and self._pending_task_refresh is not None):
             account_id = self._pending_task_refresh
             self._pending_task_refresh = None
             self._request("task_list", account_id=account_id)
-        if self._worker is None and self._pending_batch_status:
+        if self._worker is None and not self._automatic_login_active and self._pending_batch_status:
             ids = self._pending_batch_status
             self._pending_batch_status = None
             self._request("task_list_batch", task_payload={"account_ids": ids})

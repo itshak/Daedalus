@@ -519,8 +519,10 @@ bound to HTTPS backend origin, account ID and world.
 #### Scenario: Actionable sanitized login failure diagnostics
 
 - **WHEN** a browser login, backend challenge or one-use session handoff fails
-- **THEN** the Activity page SHALL distinguish the reviewed failure category and
-  the stage at which it happened, rather than showing a generic warning only
+- **THEN** a dedicated Logs navigation destination SHALL show reviewed, timestamped
+  login stages and bounded technical diagnostics without opening the Tasks monitor
+  or expanding hidden controls, distinguishing the failure category and stage
+- **AND** the Tasks monitor SHALL remain available independently of Logs
 - **AND** neither the timeline nor technical diagnostics SHALL display plaintext
   passwords, secure cookies or unreviewed Gameforge/API response details
 
@@ -575,6 +577,11 @@ bound to HTTPS backend origin, account ID and world.
 - **AND** the child SHALL run outside the GUI event loop, support hard
   cancellation and never log passwords, cookies, full browser URLs or
   unreviewed subprocess output/exception details
+- **AND** background account polling SHALL defer while the serial browser-login
+  cohort owns the one-use handoff, and ordinary API requests SHALL NOT take its
+  request slot
+- **AND** Accounts SHALL expose an explicit manual browser sign-in action
+  without requiring the operator to open advanced recovery menus
 
 #### Scenario: All-account warehouse run needs some logins
 

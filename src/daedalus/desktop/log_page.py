@@ -151,6 +151,37 @@ def _login_stage_severity(stage: str) -> str:
     return "Information"
 
 
+class DesktopLogsPage(QWidget):
+    """Dedicated always-visible, bounded client diagnostics; no raw server logs."""
+
+    def __init__(self, source, parent=None):
+        super().__init__(parent)
+        self.setObjectName("desktop_logs_page")
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 16, 20, 16)
+        root.addWidget(PageHeading("Logs", "Live local sign-in stages and reviewed diagnostics.", self))
+        root.addWidget(BodyLabel("Recent activity"))
+        self.timeline = QPlainTextEdit(self)
+        self.timeline.setReadOnly(True)
+        self.timeline.setMaximumBlockCount(250)
+        root.addWidget(self.timeline, 1)
+        root.addWidget(BodyLabel("Technical diagnostics"))
+        self.log_view = QPlainTextEdit(self)
+        self.log_view.setReadOnly(True)
+        self.log_view.setMaximumBlockCount(2000)
+        self.log_view.setFont(source.log_view.font())
+        root.addWidget(self.log_view, 2)
+        note = CaptionLabel("Local client diagnostics only. Server task receipts remain in Tasks.")
+        note.setWordWrap(True)
+        root.addWidget(note)
+        for original, target in ((source.timeline, self.timeline), (source.log_view, self.log_view)):
+            def sync(original=original, target=target):
+                target.setPlainText(original.toPlainText())
+                target.verticalScrollBar().setValue(target.verticalScrollBar().maximum())
+            original.textChanged.connect(sync)
+            sync()
+
+
 class LogPage(QWidget):
     server_activity_requested = Signal(str, object, str)
     server_activity_scope_requested = Signal(object)
