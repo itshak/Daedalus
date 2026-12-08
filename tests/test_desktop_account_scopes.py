@@ -1325,11 +1325,31 @@ def test_warehouse_report_survives_status_poll_and_same_client_handshake(app, mo
         assert page.table.rowCount() == 2
         assert page.print_button.isEnabled()
         assert window.accounts_page._accounts[0]["session_status"] == "needs_assistance"
+        assert "Stale" in page.status_label.text()
+        assert window.home_page._warehouse_report_note == "Last report stale · refresh required"
+        page.group_island.setChecked(not page.group_island.isChecked())
+        assert "Stale" in page.status_label.text()
+        assert page.table.rowCount() == 2
 
         window._on_completed("connect", handshake)
         assert page.table.rowCount() == 2
         assert page.print_button.isEnabled()
         assert window.home_page._warehouse_report_note == "Last report stale · refresh required"
+
+        window._on_completed("warehouses_all", [
+            {"account_id": row["id"], "cities": [
+                {"city_name": row["label"], "resources": {"unsecured": {"wood": 300_000}}}
+            ]} for row in rows
+        ])
+        assert "Stale" not in page.status_label.text()
+        assert page.table.rowCount() == 2
+        assert window.home_page._warehouse_report_note == "2 account reports"
+
+        window._on_failed("warehouses_all", "Backend request unavailable")
+        assert page.table.rowCount() == 2
+        assert "stale" in page.status_label.text().lower()
+        page.group_island.setChecked(not page.group_island.isChecked())
+        assert "Stale" in page.status_label.text()
 
         window._set_working_scope(["account-0"])
         assert page.table.rowCount() == 0

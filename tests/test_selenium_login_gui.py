@@ -526,3 +526,25 @@ def test_fluent_notifications_stack_with_long_closable_lifetime(window, monkeypa
     assert all(args["duration"] >= 60_000 for _, args in calls)
     assert all(args["isClosable"] is True for _, args in calls)
     assert all(args["position"] == desktop.InfoBarPosition.TOP_RIGHT for _, args in calls)
+
+
+@pytest.mark.parametrize("failed_signal", [False, True])
+def test_unavailable_worker_refresh_does_not_keep_stale_green(window, monkeypatch, failed_signal):
+    stale = []
+    monkeypatch.setattr(window.home_page, "mark_reports_stale", lambda: stale.append(True))
+    window.accounts_page.set_connected_ids(["account-c"])
+    window._apply_working_scope()
+    assert window.accounts_page.table.item(2, 5).text() == "✓"
+
+    if failed_signal:
+        window._on_failed("connected_accounts", "Backend request unavailable")
+    else:
+        window._on_completed("connected_accounts", None)
+
+    assert window.accounts_page._connected_ids is None
+    assert window.accounts_page.table.item(2, 5).text() == "?"
+    assert window.accounts_page.account_record("account-c")["session_status"] == "authenticated"
+    assert stale
+
+    window._on_completed("connected_accounts", [])
+    assert window.accounts_page.table.item(2, 5).text() == "✕"

@@ -1907,6 +1907,9 @@ class MainWindow(FluentWindow):
         warehouse_changed = warehouse_identity != self._warehouse_scope_identity
         if warehouse_changed:
             self.warehouses_page.clear_reports()
+        elif self.warehouses_page._reports:
+            self.warehouses_page.mark_report_stale()
+            self.home_page.mark_reports_stale(tasks=False)
         self._warehouse_scope_identity = warehouse_identity
         self.military_page.reset_backend_context()
         self.appearance_page.set_admin_accounts(rows)
@@ -2533,9 +2536,11 @@ class MainWindow(FluentWindow):
                 and self.home_page._demo == demo
             )
             report_note = self.home_page._warehouse_report_note
+            report_observed = self.home_page._warehouse_observed
             self.home_page.set_connected(True, demo=demo)
             if preserve_report:
                 self.home_page._warehouse_report_note = report_note
+                self.home_page._warehouse_observed = report_observed
             self._success_notice(
                 "Connected to Daedalus",
                 "Secure connection verified. You can now open Overview or Accounts.",
@@ -2828,7 +2833,11 @@ class MainWindow(FluentWindow):
             assert payload is None or isinstance(payload, list)
             self.accounts_page.set_connected_ids(payload)
             self._apply_working_scope()
-            logger.info("IkaBot existing-session status refreshed")
+            if payload is None:
+                self.home_page.mark_reports_stale()
+                logger.warning("IkaBot worker status unavailable; attachment could not be verified")
+            else:
+                logger.info("IkaBot existing-session status refreshed")
             self._recovery_followup = ("recovery_index", "")
         elif action == "capabilities":
             self._show_capabilities(payload)
@@ -3134,6 +3143,12 @@ class MainWindow(FluentWindow):
             rows = [dict(row, session_status="unknown") for row in self._authorized_accounts]
             self._show_accounts(rows)
             self.home_page.mark_reports_stale()
+        if action == "connected_accounts":
+            # A failed worker-only refresh cannot prove disconnection or
+            # invalidate the separately observed session status.
+            self.accounts_page.set_connected_ids(None)
+            self._apply_working_scope()
+            self.home_page.mark_reports_stale()
         if action == "proxy_profiles":
             self.appearance_page.set_proxy_unavailable(getattr(self._worker, "account_id", None))
         if action == "world_reports":
@@ -3347,9 +3362,10 @@ class MainWindow(FluentWindow):
             self.home_page.mark_reports_stale(warehouses=False)
         if action in {"warehouses", "warehouses_batch", "warehouses_all"}:
             self.home_page.mark_reports_stale(tasks=False)
+            self.warehouses_page.mark_report_stale()
             self.warehouses_page.status_label.setText(
-                "Warehouse refresh unavailable: no independently authenticated "
-                "game workers. If the game world is unreachable from the server, "
+                "Warehouse refresh unavailable: no confirmed current snapshot. "
+                "If the game world is unreachable from the server, "
                 "saved sessions will be retried automatically. "
                 "Any earlier report is stale."
             )
