@@ -328,8 +328,23 @@ def _verify_and_save_world_cookie(
     try:
         try:
             session = restore(account, email, cookie)
+        except Exception as exc:
+            import logging
+
+            logging.getLogger("daedalus.recovery").warning(
+                "Native sign-in engine restoration failed"
+            )
+            raise SavedSessionUnavailable(
+                "Browser world session could not verify the selected account"
+            ) from exc
+        try:
             verify_restored_identity(session, account)
         except Exception as exc:
+            import logging
+
+            logging.getLogger("daedalus.recovery").warning(
+                "Native sign-in independent identity check failed"
+            )
             raise SavedSessionUnavailable(
                 "Browser world session could not verify the selected account"
             ) from exc

@@ -365,6 +365,22 @@ class NativeBrowserHandoff:
                         pass  # Report safe failure; do not log account/email
                 if isinstance(exc, NativeHandoffUnavailable):
                     raise
+                # Fixed categories only. Do not expose exception strings,
+                # page contents, account identifiers or credential material.
+                category = "verification_unavailable"
+                if isinstance(exc, SavedSessionUnavailable):
+                    known = {
+                        "Unable to store account binding in the OS keyring": "account_storage_unavailable",
+                        "Unable to store verified world cookie in keyring": "session_storage_unavailable",
+                        "Another worker owns this account on the host": "owner_busy",
+                        "Browser world session could not verify the selected account": "engine_verification_failed",
+                    }
+                    category = known.get(str(exc), category)
+                import logging
+
+                logging.getLogger("daedalus.native_handoff").warning(
+                    "Native sign-in rejected: %s", category
+                )
                 raise NativeHandoffUnavailable(
                     "Server did not verify the exact game account; login was not accepted"
                 ) from exc

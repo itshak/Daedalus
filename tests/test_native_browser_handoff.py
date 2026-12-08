@@ -496,3 +496,27 @@ def test_game_world_drop_during_browser_login_does_not_overwrite_previous_cookie
     )
     assert response.status_code == 409
     assert response.json()["detail"] == "Browser handoff is expired or already consumed"
+
+
+def test_native_verification_diagnostics_do_not_expose_exception_details(env, caplog):
+    def unavailable(*args):
+        raise RuntimeError("synthetic sensitive exception detail")
+    env.broker.restore = unavailable
+    challenge = _begin(env)
+    rejected, _ = _complete(env, challenge, email=EMAIL)
+    assert rejected.status_code == 409
+    assert "Native sign-in engine restoration failed" in caplog.text
+    assert "engine_verification_failed" in caplog.text
+    assert "synthetic sensitive exception detail" not in caplog.text
+    assert "synthetic sensitive exception detail" not in rejected.text
+    assert env.owner.status("alpha") == "not_connected"
+
+
+def test_native_identity_diagnostics_distinguish_identity_failure(env, caplog):
+    env.broker.restore = lambda *args: session("DifferentFixture")
+    challenge = _begin(env)
+    rejected, _ = _complete(env, challenge, email=EMAIL)
+    assert rejected.status_code == 409
+    assert "Native sign-in independent identity check failed" in caplog.text
+    assert "DifferentFixture" not in caplog.text
+    assert env.owner.status("alpha") == "not_connected"
