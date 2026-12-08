@@ -395,7 +395,11 @@ def bind_world_cookie(
         raise SavedSessionUnavailable("Import requires explicit network confirmation")
     cookie = _validated_world_cookie(value)
     _require_cookie_account(account, coordinator)
-    _email_binding(account, credential_store)
+    try:
+        _email_binding(account, credential_store)
+    except SavedSessionUnavailable:
+        logger.warning("Browser verification failed account_id=%r stage=binding_lookup", account.id)
+        raise
     try:
         with coordinator.acquire(account.id):
             return _verify_and_save_world_cookie(
