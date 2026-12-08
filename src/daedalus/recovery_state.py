@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import sqlite3
 import threading
@@ -24,6 +25,8 @@ from daedalus.task_control import validated_configuration
 RESTART_SAFE_TASKS = frozenset({"alertAttacks"})
 DEFAULT_GRACE_SECONDS = 300
 MAX_GRACE_SECONDS = 3600
+
+logger = logging.getLogger(__name__)
 
 
 def default_recovery_path() -> Path:
@@ -367,7 +370,7 @@ class RecoveryStore:
                 reason: str = "needs_assistance") -> None:
         if reason not in ("needs_assistance","token_unavailable","challenge_required",
                           "network_error","identity_mismatch","ipc_unavailable",
-                          "task_ambiguous","rate_limited","verified"):
+                          "task_ambiguous","rate_limited","verified","credential_check_error"):
             raise RecoveryConflict("Unrecognized recovery result")
         with self._mutex, self._db() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -377,12 +380,20 @@ class RecoveryStore:
             now = self._clock()
             is_retry = reason in ("network_error","ipc_unavailable") and e["attempts"] < 3
             delay = (300,900,3600)[min(e["attempts"]-1,2)]
+            phase = "restored" if success else "retry" if is_retry else "failed"
+            outcome_reason = "verified" if success else reason
             conn.execute("""UPDATE events SET state=?,due_at=?,last_reason=?,updated_at=?
                 WHERE account_id=? AND epoch=?""",
-                ("restored" if success else "retry" if is_retry else "failed",
-                 now if success else now + delay, "verified" if success else reason,
+                (phase, now if success else now + delay, outcome_reason,
                  now, account.id, epoch))
             conn.commit()
+            # Only fixed outcome codes and the nonsecret account reference.
+            # Never log provider errors, credentials or raw exception text.
+            logger.log(
+                logging.INFO if success else logging.WARNING,
+                "Recovery outcome account_id=%r phase=%s reason=%s attempts=%d",
+                account.id, phase, outcome_reason, e["attempts"],
+            )
 
     def note_verified_manual_recovery(self, account: Account) -> None:
         """A separately attested explicit browser login resolves a failed epoch."""

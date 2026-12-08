@@ -614,7 +614,15 @@ class RecoverySupervisor:
             attempt=self.store.claim_due(account,force=force)
             if attempt is None:
                 continue
-            if not self.credentials.available(account):
+            try:
+                credentials_available = self.credentials.available(account)
+            except Exception:  # noqa: BLE001 - provider failure must not strand a claimed epoch
+                # Do not log provider exception text: it can contain secret
+                # material. A provider failure is not evidence of token expiry.
+                self.store.outcome(account, attempt["epoch"],
+                                   success=False, reason="credential_check_error")
+                continue
+            if not credentials_available:
                 self.store.outcome(account,attempt["epoch"],
                                    success=False,reason="token_unavailable")
                 continue

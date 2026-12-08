@@ -558,3 +558,26 @@ def test_adopted_native_worker_is_monitored_and_recovered(tmp_path):
     assert owner.status(account.id) == "not_connected"
     store.note_verified_manual_recovery(account)
     assert store.event(account)["phase"] == "restored"
+
+
+def test_credential_provider_exception_is_durable_and_secret_safe(system, monkeypatch, caplog):
+    account, journal, credentials, workers, controller, supervisor, now = system
+    def unavailable(_account):
+        raise OSError("synthetic-private-credential-value")
+    monkeypatch.setattr(credentials, "available", unavailable)
+    journal.record_loss(account)
+    now[0] += 300
+    supervisor.tick()
+    event = journal.event(account)
+    assert event["phase"] == "failed"
+    assert event["last_reason"] == "credential_check_error"
+    assert event["attempts"] == 1
+    assert not workers.starts and not controller.started
+    assert "reason=credential_check_error" in caplog.text
+    assert "synthetic-private-credential-value" not in caplog.text
+    reopened = RecoveryStore(journal.path, clock=lambda: now[0])
+    assert reopened.event(account) == event
+    now[0] += 3600
+    supervisor.tick()
+    assert journal.event(account) == event
+    assert not workers.starts and not controller.started

@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import Counter
 
 from daedalus.account_sessions import AccountSessionCoordinator, SessionBusyError, SessionPhase
 from daedalus.accounts import Account
@@ -258,6 +259,7 @@ class BrowserCookieWorkers:
         )
 
         report = {"connected": 0, "missing_binding": 0, "unavailable": 0}
+        reasons: Counter[str] = Counter()
         warned_worlds: set[str] = set()
         for account in accounts:
             if self._retry_stop.is_set() and self._retry_thread is not None:
@@ -267,25 +269,33 @@ class BrowserCookieWorkers:
             self.reap()
             if self.owner.status(account.id) == SessionPhase.AUTHENTICATED.value:
                 report["connected"] += 1
+                reasons["already_connected"] += 1
                 continue
             # A confirmed loss belongs exclusively to the durable supervisor:
             # never let the read-only cookie retry bypass grace or browser pause.
-            if self.recovery_store is not None and self.recovery_store.event(account):
+            event = self.recovery_store.event(account) if self.recovery_store is not None else None
+            if event:
                 report["unavailable"] += 1
+                reasons["supervisor_failed" if event.get("phase") == "failed"
+                        else "supervisor_owned"] += 1
                 continue
             if self.owner.status(account.id) != "not_connected":
                 report["unavailable"] += 1
+                reasons["session_owner_busy"] += 1
                 continue
             try:
                 _email_binding(account, None)
                 if _world_cookie_binding(account, None) is None:
                     report["missing_binding"] += 1
+                    reasons["binding_missing"] += 1
                     continue
             except SavedSessionUnavailable:
                 report["missing_binding"] += 1
+                reasons["binding_missing"] += 1
                 continue
             if not self.world_reachable(account.world):
                 report["unavailable"] += 1
+                reasons["world_unreachable"] += 1
                 if account.world not in warned_worlds:
                     logger.warning(
                         "Game world unreachable from backend; saved-cookie retry deferred"
@@ -296,11 +306,15 @@ class BrowserCookieWorkers:
                 self.start(account)
             except (RecoveryWorkerError, SessionBusyError, OSError, ValueError):
                 report["unavailable"] += 1
+                reasons["worker_start_failed"] += 1
                 logger.warning("Previously verified cookie could not restore a worker")
             else:
                 report["connected"] += 1
+                reasons["worker_attached"] += 1
         logger.info("Saved-cookie restore completed: %s connected, %s missing, %s unavailable",
                     report["connected"], report["missing_binding"], report["unavailable"])
+        # Stable bounded reason counts, without account names or binding values.
+        logger.info("Saved-session restore reasons=%s", json.dumps(reasons, sort_keys=True))
         return report
 
     def close(self) -> None:
