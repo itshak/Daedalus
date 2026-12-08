@@ -7,12 +7,15 @@ may invoke the underlying engine's existing Session.from_saved(cookies_only=True
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Callable
 from typing import Protocol
 
 from daedalus.account_sessions import AccountSessionCoordinator, SessionBusyError
 from daedalus.accounts import Account
+
+logger = logging.getLogger(__name__)
 
 _SERVICE = "io.github.itshak.daedalus.saved-account-reference"
 _COOKIE_SERVICE = "io.github.itshak.daedalus.world-cookie"
@@ -239,13 +242,20 @@ def verify_restored_identity(session: object, account: Account) -> None:
             "Safe restoration requires an explicit world identifier such as s301-en"
         )
     world_number, language = match.groups()
-    if (
-        getattr(session, "logged", False) is not True
-        or str(getattr(session, "mundo", "")) != str(int(world_number))
-        or str(getattr(session, "servidor", "")).casefold() != language.casefold()
-        or str(getattr(session, "username", "")).casefold() != account.player.casefold()
-    ):
-        raise SavedSessionUnavailable("The saved session did not verify the configured identity")
+    if getattr(session, "logged", False) is not True:
+        reason = "session_not_authenticated"
+    elif str(getattr(session, "mundo", "")) != str(int(world_number)):
+        reason = "world_mismatch"
+    elif str(getattr(session, "servidor", "")).casefold() != language.casefold():
+        reason = "world_language_mismatch"
+    elif str(getattr(session, "username", "")).casefold() != account.player.casefold():
+        reason = "player_mismatch"
+    else:
+        return
+    # Do not expose the observed identity, email, cookies, or raw responses.
+    logger.warning("Session identity verification failed account_id=%r reason=%s",
+                   account.id, reason)
+    raise SavedSessionUnavailable("The saved session did not verify the configured identity")
 
 
 def probe_saved_cookies(
