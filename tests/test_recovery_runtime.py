@@ -626,3 +626,23 @@ def test_concurrent_revocation_during_credential_check_does_not_abort_status_cyc
     assert not journal.policy(a)["enabled"]
     assert not workers.starts
     assert not controller.started
+
+
+@pytest.mark.parametrize("managed", [True, False])
+def test_live_authenticated_owner_blocks_stale_recovery_attempt(system, managed):
+    a, journal, credentials, workers, controller, supervisor, now = system
+    journal.record_loss(a)
+    lease = SimpleNamespace(account=a, phase=SessionPhase.AUTHENTICATED)
+    if managed:
+        workers.running = SimpleNamespace(alive=lambda: True, lease=lease)
+    else:
+        controller.owned_sessions = lambda: (lease,)
+    workers.router = SimpleNamespace(validate_account=lambda _: True)
+    credentials.active = False
+    now[0] += 300
+    before = journal.event(a)
+    supervisor.tick()
+    assert journal.event(a) == before
+    assert journal.event(a)["attempts"] == 0
+    assert not workers.starts
+    assert not controller.started

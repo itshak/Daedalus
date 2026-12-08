@@ -618,6 +618,16 @@ class RecoverySupervisor:
             with self._mutex:
                 force=account.id in self._force
                 self._force.discard(account.id)
+            # A pending recovery record is historical state, not proof that
+            # the current owner has lost authentication. Never make a second
+            # login attempt against an already authenticated owner.
+            worker = self.workers.get(account)
+            if ((worker is not None and worker.alive()
+                    and worker.lease.phase is SessionPhase.AUTHENTICATED)
+                    or any(lease.account == account
+                           and lease.phase is SessionPhase.AUTHENTICATED
+                           for lease in self.controller.owned_sessions())):
+                continue
             attempt=self.store.claim_due(account,force=force)
             if attempt is None:
                 continue

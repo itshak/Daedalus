@@ -556,3 +556,32 @@ def test_player_verification_is_independent_of_email_field(setup, caplog):
     session.email = "unrelated-email@example.invalid"
     verify_restored_identity(session, account)
     assert "Session identity verification failed" not in caplog.text
+
+
+@pytest.mark.parametrize("stage", ["binding_lookup", "session_open", "identity_check", "protected_storage"])
+def test_browser_verification_stage_is_logged_without_private_data(setup, stage, caplog, monkeypatch):
+    from daedalus.saved_session_recovery import bind_world_cookie
+
+    account, owner, keys = setup
+    if stage != "binding_lookup":
+        bind_saved_email(account, "synthetic@example.invalid", credential_store=keys)
+
+    def restore(*_):
+        if stage == "session_open":
+            raise OSError("synthetic-private-response")
+        return _session(player="WrongPlayer" if stage == "identity_check" else "ExamplePlayer")
+
+    if stage == "protected_storage":
+        def fail(*_):
+            raise OSError("synthetic-private-response")
+        monkeypatch.setattr(keys, "set_password", fail)
+
+    with pytest.raises(SavedSessionUnavailable):
+        bind_world_cookie(
+            account, owner, "A" * 48, confirmed=True, credential_store=keys, restore=restore,
+        )
+    assert f"stage={stage}" in caplog.text
+    assert "synthetic-private-response" not in caplog.text
+    assert "synthetic@example.invalid" not in caplog.text
+    assert "WrongPlayer" not in caplog.text
+    assert owner.status(account.id) == "not_connected"

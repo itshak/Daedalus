@@ -333,13 +333,20 @@ def _verify_and_save_world_cookie(
     restore: Callable[[Account, str, str], object],
 ) -> dict[str, str]:
     """Caller MUST hold the account lease through validation and keyring save."""
-    email = _email_binding(account, credential_store)
+    try:
+        email = _email_binding(account, credential_store)
+    except SavedSessionUnavailable:
+        logger.warning("Browser verification failed account_id=%r stage=binding_lookup", account.id)
+        raise
     session = None
     try:
+        stage = "session_open"
         try:
             session = restore(account, email, cookie)
+            stage = "identity_check"
             verify_restored_identity(session, account)
         except Exception as exc:
+            logger.warning("Browser verification failed account_id=%r stage=%s", account.id, stage)
             raise SavedSessionUnavailable(
                 "Browser world session could not verify the selected account"
             ) from exc
@@ -348,6 +355,7 @@ def _verify_and_save_world_cookie(
                 _COOKIE_SERVICE, _account_key(account), cookie,
             )
         except Exception as exc:
+            logger.warning("Browser verification failed account_id=%r stage=protected_storage", account.id)
             raise SavedSessionUnavailable("Unable to store verified world cookie in keyring") from exc
         return {"account_id": account.id, "status": "world_cookie_bound"}
     finally:
