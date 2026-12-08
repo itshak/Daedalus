@@ -370,7 +370,8 @@ class RecoveryStore:
                 reason: str = "needs_assistance") -> None:
         if reason not in ("needs_assistance","token_unavailable","challenge_required",
                           "network_error","identity_mismatch","ipc_unavailable",
-                          "task_ambiguous","rate_limited","verified","credential_check_error"):
+                          "task_ambiguous","rate_limited","verified","credential_check_error",
+                          "worker_start_error"):
             raise RecoveryConflict("Unrecognized recovery result")
         with self._mutex, self._db() as conn:
             conn.execute("BEGIN IMMEDIATE")
