@@ -588,7 +588,7 @@ def test_credential_provider_exception_is_durable_and_secret_safe(system, monkey
 
 
 def test_unexpected_worker_start_failure_is_terminal_and_durable(system, monkeypatch, caplog):
-    a, journal, credentials, workers, controller, supervisor, now = system
+    a, journal, _credentials, workers, controller, supervisor, now = system
 
     def fail(_account):
         raise OSError("synthetic-sensitive-startup-detail")
