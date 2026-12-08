@@ -1502,6 +1502,7 @@ class WarehousesPage(QWidget):
         self._included_ids: list[str] = []
         self._reports: list[tuple[str, list[dict[str, object]]]] = []
         self._failed_accounts: list[str] = []
+        self._report_stale = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 16, 20, 16)
@@ -1673,6 +1674,7 @@ class WarehousesPage(QWidget):
         """Avoid displaying another backend's resource data after a reconnect."""
         self._reports = []
         self._failed_accounts = []
+        self._report_stale = False
         self._rows = []
         self._source_rows = []
         self._snapshots = []
@@ -1702,7 +1704,13 @@ class WarehousesPage(QWidget):
             self.status_label.setText("Loading this account's warehouses…")
             self.load_requested.emit(account_id)
 
+    def mark_report_stale(self) -> None:
+        """Keep the last snapshot readable, without claiming it is live."""
+        self._report_stale = True
+        self._render()
+
     def set_snapshots(self, account_id: str, snapshots: list[dict[str, object]]) -> None:
+        self._report_stale = False
         self._selected_account = self._accounts.get(account_id, {"id": account_id})
         self._snapshots = snapshots
         self._reports = [(account_id, snapshots)]
@@ -1711,6 +1719,7 @@ class WarehousesPage(QWidget):
 
     def set_batch_snapshots(self, results: list[dict[str, object]]) -> None:
         """Partial results are explicitly labeled; no failed account data is invented."""
+        self._report_stale = False
         self._reports = []
         self._failed_accounts = []
         for result in results:
@@ -1778,6 +1787,8 @@ class WarehousesPage(QWidget):
             status += "; unavailable account snapshots: " + ", ".join(labels[:5])
             if len(labels) > 5:
                 status += f" (+{len(labels) - 5} more)"
+        if self._report_stale:
+            status = "Stale — refresh required. " + status
         self.status_label.setText(status)
         for button in (
             self.copy_button, self.copy_islands_button,
