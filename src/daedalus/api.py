@@ -1629,6 +1629,21 @@ def create_app(
             raise HTTPException(status_code=503, detail="Recovery policy is not available")
         return recovery_store
 
+    def recovery_credential_status(account: Account) -> dict[str, object]:
+        """Credential availability is not remote authentication or token validity."""
+        if recovery_credentials is None:
+            status = "provider_unconfigured"
+        else:
+            try:
+                status = "available" if recovery_credentials.available(account) else "unavailable"
+            except Exception:  # noqa: BLE001 - one provider failure must not hide other accounts
+                status = "provider_error"
+                logger.warning("Recovery credential status check failed account_id=%r", account.id)
+        return {
+            "server_token_available": status == "available",
+            "server_credential_status": status,
+        }
+
     @app.get("/api/v1/recovery", dependencies=[Depends(authorized)])
     def all_account_recovery() -> dict[str, object]:
         if recovery_store is None:
@@ -1636,8 +1651,7 @@ def create_app(
         return {"enabled": True, "supervisor_enabled": recovery_supervisor is not None,
                 "accounts": [{
                     **recovery_store.summary(account),
-                    "server_token_available": bool(
-                        recovery_credentials and recovery_credentials.available(account)),
+                    **recovery_credential_status(account),
                     "session_status": owner.status(account.id),
                 } for account in configured_accounts]}
 
@@ -1646,8 +1660,7 @@ def create_app(
         journal = require_recovery_store(account_id)
         account=account_by_id[account_id]
         return {**journal.summary(account),
-                "server_token_available": bool(
-                    recovery_credentials and recovery_credentials.available(account)),
+                **recovery_credential_status(account),
                 "supervisor_enabled": recovery_supervisor is not None,
                 "session_status": owner.status(account.id)}
 

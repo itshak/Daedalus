@@ -595,6 +595,13 @@ class RecoverySupervisor:
             except Exception:  # noqa: BLE001 - observations must not alter recovery
                 logger.warning("Task telemetry unavailable during recovery")
 
+    def _record_failed_attempt(self, account: Account, epoch: str, reason: str) -> None:
+        """Respect concurrent policy revocation on every failure path."""
+        try:
+            self.store.outcome(account, epoch, success=False, reason=reason)
+        except RecoveryConflict:
+            logger.info("Recovery approval changed before failure was recorded")
+
     def tick(self) -> None:
         """One bounded reconciliation cycle; called only in backend thread/tests."""
         for account in self.accounts.values():
@@ -617,23 +624,19 @@ class RecoverySupervisor:
             try:
                 credentials_available = self.credentials.available(account)
             except Exception:  # noqa: BLE001 - provider failure must not strand a claimed epoch
-                # Do not log provider exception text: it can contain secret
-                # material. A provider failure is not evidence of token expiry.
-                self.store.outcome(account, attempt["epoch"],
-                                   success=False, reason="credential_check_error")
+                # Never log provider exception text or interpret it as token expiry.
+                self._record_failed_attempt(account, attempt["epoch"], "credential_check_error")
                 continue
             if not credentials_available:
-                self.store.outcome(account,attempt["epoch"],
-                                   success=False,reason="token_unavailable")
+                self._record_failed_attempt(account, attempt["epoch"], "token_unavailable")
                 continue
             try:
                 self.workers.start(account)
             except RecoveryWorkerError:
-                try:
-                    self.store.outcome(account,attempt["epoch"],
-                                       success=False,reason="needs_assistance")
-                except RecoveryConflict:
-                    logger.info("Recovery approval changed during worker startup")
+                self._record_failed_attempt(account, attempt["epoch"], "needs_assistance")
+                continue
+            except Exception:  # noqa: BLE001 - unknown startup failure is terminal, not replayed
+                self._record_failed_attempt(account, attempt["epoch"], "worker_start_error")
                 continue
             try:
                 self.store.outcome(account,attempt["epoch"],success=True)

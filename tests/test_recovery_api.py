@@ -198,3 +198,47 @@ def test_cli_allows_explicit_recovery_opt_out(tmp_path, monkeypatch):
         "--monitor-existing-sessions", "--disable-auto-recovery",
     ]) == 0
     assert observed == [False]
+
+
+def test_recovery_status_provider_exception_is_isolated(tmp_path, caplog):
+    accounts = [
+        Account("alpha", "s301-en", "Alice", "Alice", True),
+        Account("beta", "s301-en", "Bob", "Bob", True),
+        Account("gamma", "s301-en", "Carol", "Carol", True),
+    ]
+    config = tmp_path / "accounts.toml"
+    config.write_text("schema = 1\n" + "".join(
+        f'[[accounts]]\nid = "{a.id}"\nworld = "{a.world}"\n'
+        f'player = "{a.player}"\nlabel = "{a.label}"\n' for a in accounts
+    ))
+    store = RecoveryStore(tmp_path / "recovery.sqlite3")
+    owner = AccountSessionCoordinator(accounts, state_dir=tmp_path / "locks")
+
+    class Credentials:
+        def available(self, account):
+            if account.id == "alpha":
+                raise OSError("synthetic-sensitive-provider-detail")
+            return account.id == "beta"
+
+    controller = TaskController(
+        accounts, owner, FakeIPC(), ledger_path=tmp_path / "tasks.sqlite3",
+        recovery_store=store,
+    )
+    app = create_app(accounts_path=config, api_token=TOKEN,
+                     session_coordinator=owner, recovery_store=store,
+                     task_controller=controller, recovery_credentials=Credentials())
+    with TestClient(app) as client:
+        result = client.get("/api/v1/recovery", headers=AUTH)
+        assert result.status_code == 200
+        rows = {a["account_id"]: a for a in result.json()["accounts"]}
+        assert rows["alpha"]["server_credential_status"] == "provider_error"
+        assert rows["alpha"]["server_token_available"] is False
+        assert rows["beta"]["server_credential_status"] == "available"
+        assert rows["beta"]["server_token_available"] is True
+        assert rows["gamma"]["server_credential_status"] == "unavailable"
+        assert all(a["session_status"] == "not_connected" for a in rows.values())
+        single = client.get("/api/v1/accounts/alpha/recovery", headers=AUTH)
+        assert single.status_code == 200
+        assert single.json()["server_credential_status"] == "provider_error"
+        assert "synthetic-sensitive-provider-detail" not in result.text + single.text
+        assert "synthetic-sensitive-provider-detail" not in caplog.text
