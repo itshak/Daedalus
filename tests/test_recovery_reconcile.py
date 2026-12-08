@@ -224,6 +224,8 @@ def test_reconciler_retries_deferred_construction_without_replaying_prior_dispat
         _ledger = SimpleNamespace(has_unresolved=lambda _: False)
         def __init__(self):
             self.start_count = 0
+        def owned_sessions(self):
+            return ()
         def list_tasks(self, _):
             return {"engine_tasks": [
                 {"task": "constructionList", "task_id": "new", "status": "running"}

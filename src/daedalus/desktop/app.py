@@ -3131,7 +3131,8 @@ class MainWindow(FluentWindow):
             return
         if action in {"accounts", "assistance_pending"}:
             self.accounts_page.set_connected_ids(None)
-            rows = [dict(row, session_status="unknown") for row in self._authorized_accounts]
+            rows = [dict(row, session_status="unknown", **({"lifecycle": None} if "lifecycle" in row else {}))
+                    for row in self._authorized_accounts]
             self._show_accounts(rows)
             self.home_page.mark_reports_stale()
         if action == "proxy_profiles":

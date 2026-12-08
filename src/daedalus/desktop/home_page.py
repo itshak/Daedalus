@@ -19,6 +19,7 @@ from qfluentwidgets import (
 
 from daedalus.account_display import account_player_names
 from daedalus.desktop.design_system import PageHeading
+from daedalus.lifecycle_display import display_session
 
 
 class _ActionCard(CardWidget):
@@ -225,11 +226,11 @@ class HomePage(QWidget):
     def set_accounts(self, accounts: list[dict[str, object]]) -> None:
         before = self.selected_account_id()
         previous_identity = {(str(a["id"]), a.get("world"), a.get("player")) for a in self._accounts}
-        previous_authenticated = {str(a["id"]) for a in self._accounts if a.get("session_status") == "authenticated"}
+        previous_authenticated = {str(a["id"]) for a in self._accounts if display_session(a) == "authenticated"}
         self._accounts = [dict(a) for a in accounts if a.get("id")]
         if previous_identity != {(str(a["id"]), a.get("world"), a.get("player")) for a in self._accounts}:
             self.reset_reports()
-        lost = previous_authenticated - {str(a["id"]) for a in self._accounts if a.get("session_status") == "authenticated"}
+        lost = previous_authenticated - {str(a["id"]) for a in self._accounts if display_session(a) == "authenticated"}
         if lost and previous_identity == {(str(a["id"]), a.get("world"), a.get("player")) for a in self._accounts}:
             if self._warehouse_observed:
                 self.mark_reports_stale(tasks=False)
@@ -246,7 +247,7 @@ class HomePage(QWidget):
                 self.account_combo.setCurrentIndex(self._account_ids.index(before))
             else:
                 preferred = next((i for i, account in enumerate(self._accounts)
-                    if account.get("session_status") == "authenticated"), 0)
+                    if display_session(account) == "authenticated"), 0)
                 if self._account_ids:
                     self.account_combo.setCurrentIndex(preferred)
         finally:
@@ -270,7 +271,7 @@ class HomePage(QWidget):
             self.account_summary.setText("Your game accounts and tasks will appear here.")
         else:
             connected_count = sum(
-                a.get("session_status") == "authenticated" for a in self._accounts
+                display_session(a) == "authenticated" for a in self._accounts
             )
             self.connection_status.setText(
                 "Offline preview connected" if self._demo else "Backend connected"
@@ -280,9 +281,9 @@ class HomePage(QWidget):
                 f"{connected_count} authenticated sessions"
             )
         authenticated = sum(
-            a.get("session_status") == "authenticated" for a in self._accounts
+            display_session(a) == "authenticated" for a in self._accounts
         )
-        unknown = sum(a.get("session_status") in (None, "unknown") for a in self._accounts)
+        unknown = sum(display_session(a) == "unknown" for a in self._accounts)
         self.session_metric.setText(
             f"{authenticated} of {len(self._accounts)} authenticated"
             + (f" · {unknown} unknown" if unknown else "")
@@ -293,11 +294,11 @@ class HomePage(QWidget):
         self.task_metric.setText(self._task_report_note)
         account_id = self.selected_account_id()
         selected = next((a for a in self._accounts if str(a["id"]) == account_id), None)
-        status = str(selected.get("session_status") or "unknown") if selected else "not_connected"
+        status = display_session(selected) if selected else "not_connected"
         if not self._connected:
             status = "unknown"
         self.selected_status.setText({
-            "authenticated": "Ready: live account session verified" if not self._demo else "Synthetic preview session",
+            "authenticated": "Live account session verified" if not self._demo else "Synthetic preview session",
             "unknown": "Session status unknown — refresh Accounts",
             "needs_assistance": "Sign-in needed: open Accounts for recovery help",
             "paused": "Paused: check the session in Accounts",

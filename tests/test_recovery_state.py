@@ -282,3 +282,50 @@ def test_crash_pending_resume_never_replayed_in_new_epoch(item):
     second = restore_epoch(reopened, account, now)
     assert reopened.begin_resume(account, job, second) is None
     assert reopened.receipts(account)[0]["status"] == "dispatching"
+
+
+def test_attempt_history_survives_manual_resolution_and_reopen(item):
+    store, account, now = item
+    store.record_loss(account)
+    now[0] += 300
+    attempt = store.claim_due(account)
+    store.outcome(account, attempt["epoch"], success=False, reason="identity_mismatch")
+    store.note_verified_manual_recovery(account)
+    assert store.event(account)["phase"] == "restored"
+    history = RecoveryStore(store.path).attempt_history(account)
+    assert history == [{
+        "epoch": attempt["epoch"], "attempt": 1, "observed_at": now[0],
+        "success": False, "reason": "identity_mismatch",
+    }]
+    other = Account(account.id, account.world, "Different", "Different", True)
+    assert store.attempt_history(other) == []
+    with pytest.raises(ValueError):
+        store.attempt_history(account, limit=101)
+
+
+def test_attempt_history_failure_rolls_back_authoritative_outcome(item):
+    store, account, now = item
+    store.record_loss(account)
+    now[0] += 300
+    attempt = store.claim_due(account)
+    with sqlite3.connect(store.path) as conn:
+        conn.execute("""CREATE TRIGGER synthetic_abort BEFORE INSERT ON
+            recovery_attempt_history BEGIN SELECT RAISE(ABORT,'synthetic fault'); END""")
+    with pytest.raises(sqlite3.IntegrityError):
+        store.outcome(account, attempt["epoch"], success=False, reason="identity_mismatch")
+    assert store.event(account)["phase"] == "attempting"
+    assert store.attempt_history(account) == []
+
+
+def test_additive_history_migration_preserves_existing_state(item):
+    store, account, now = item
+    store.record_loss(account)
+    job = store.capture_started(account, "alertAttacks", {}, "old")
+    store.pause(account, seconds=None)
+    with sqlite3.connect(store.path) as conn:
+        conn.execute("DROP TABLE recovery_attempt_history")
+    reopened = RecoveryStore(store.path, clock=lambda: now[0])
+    assert reopened.policy(account)["pause_indefinite"]
+    assert reopened.desired(account)[0]["id"] == job
+    assert reopened.event(account)["phase"] == "grace"
+    assert reopened.attempt_history(account) == []

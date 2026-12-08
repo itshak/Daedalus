@@ -17,6 +17,15 @@ from pathlib import Path
 from uuid import uuid4
 
 from daedalus.accounts import Account
+from daedalus.lifecycle_observation import (
+    Authentication,
+    CredentialAvailability,
+    Desired,
+    Observation,
+    Policy,
+    Process,
+    Reason,
+)
 from daedalus.recovery_reconcile import checkpoint_intent, restart_class_for
 from daedalus.task_control import validated_configuration
 
@@ -54,10 +63,11 @@ class RecoveryStore:
         self._anchors: dict[str,tuple[str,float]] = {}
         self._mutex = threading.RLock()
         with self._db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             schema_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
             if schema_version not in (0, 1, 2):
                 raise RecoveryConflict("Recovery journal schema requires a newer Daedalus")
-            conn.executescript("""
+            schema = """
                 CREATE TABLE IF NOT EXISTS policies(
                     account_id TEXT PRIMARY KEY, identity TEXT NOT NULL,
                     enabled INTEGER NOT NULL DEFAULT 0,
@@ -86,6 +96,23 @@ class RecoveryStore:
                 );
                 CREATE INDEX IF NOT EXISTS desired_by_account
                     ON desired_jobs(account_id, desired_state);
+                -- Additive schema v2 extension: audit history is not authority.
+                CREATE TABLE IF NOT EXISTS lifecycle_observations(
+                    account_id TEXT NOT NULL, identity TEXT NOT NULL,
+                    revision INTEGER NOT NULL, observed_at REAL NOT NULL,
+                    desired TEXT NOT NULL, process TEXT NOT NULL,
+                    authentication TEXT NOT NULL, policy TEXT NOT NULL,
+                    credentials TEXT NOT NULL, reason TEXT NOT NULL,
+                    valid INTEGER NOT NULL DEFAULT 1,
+                    PRIMARY KEY(account_id, identity)
+                );
+                CREATE TABLE IF NOT EXISTS recovery_attempt_history(
+                    account_id TEXT NOT NULL, identity TEXT NOT NULL,
+                    epoch TEXT NOT NULL, attempt INTEGER NOT NULL,
+                    observed_at REAL NOT NULL, success INTEGER NOT NULL,
+                    reason TEXT NOT NULL,
+                    PRIMARY KEY(account_id, identity, epoch, attempt)
+                );
                 CREATE TABLE IF NOT EXISTS login_attempts(
                     account_id TEXT NOT NULL, identity TEXT NOT NULL,
                     attempted_at REAL NOT NULL
@@ -141,8 +168,12 @@ class RecoveryStore:
                     PRIMARY KEY(account_id,logical_id,epoch),
                     UNIQUE(account_id,request_id)
                 );
-            """)
+            """
+            for statement in schema.split(";"):
+                if statement.strip():
+                    conn.execute(statement)
             conn.execute("PRAGMA user_version=2")
+            conn.commit()
 
     def _db(self):
         base = self.path.parent
@@ -179,6 +210,12 @@ class RecoveryStore:
             "pause_until": row["pause_until"],
             "pause_indefinite": bool(row["pause_indefinite"]), "revision": row["revision"],
         }
+
+    def _invalidate_lifecycle(self, conn, account: Account) -> None:
+        conn.execute(
+            "UPDATE lifecycle_observations SET valid=0 WHERE account_id=? AND identity=?",
+            (account.id, identity(account)),
+        )
 
     def policy(self, account: Account) -> dict[str, object]:
         with self._mutex, self._db() as conn:
@@ -218,6 +255,7 @@ class RecoveryStore:
             if not enabled:
                 conn.execute("DELETE FROM events WHERE account_id=?", (account.id,))
                 self._anchors.pop(account.id,None)
+            self._invalidate_lifecycle(conn, account)
             conn.commit()
             return self._policy(conn, account)
 
@@ -245,6 +283,7 @@ class RecoveryStore:
                  int(p["auto_resume"]), p["grace_seconds"],
                  now+seconds if seconds else None, int(seconds is None),
                  int(p["revision"])+1, now))
+            self._invalidate_lifecycle(conn, account)
             conn.commit()
             return self._policy(conn, account)
 
@@ -257,6 +296,7 @@ class RecoveryStore:
             conn.execute("""UPDATE policies SET pause_until=NULL,pause_indefinite=0,
                              revision=revision+1,updated_at=? WHERE account_id=?""",
                          (self._clock(), account.id))
+            self._invalidate_lifecycle(conn, account)
             conn.commit()
             return self._policy(conn, account)
 
@@ -387,6 +427,11 @@ class RecoveryStore:
                 WHERE account_id=? AND epoch=?""",
                 (phase, now if success else now + delay, outcome_reason,
                  now, account.id, epoch))
+            conn.execute("""INSERT INTO recovery_attempt_history(
+                account_id,identity,epoch,attempt,observed_at,success,reason)
+                VALUES(?,?,?,?,?,?,?)""",
+                (account.id, identity(account), epoch, e["attempts"],
+                 now, int(success), outcome_reason))
             conn.commit()
             # Only fixed outcome codes and the nonsecret account reference.
             # Never log provider errors, credentials or raw exception text.
@@ -395,6 +440,83 @@ class RecoveryStore:
                 "Recovery outcome account_id=%r phase=%s reason=%s attempts=%d",
                 account.id, phase, outcome_reason, e["attempts"],
             )
+
+    def invalidate_lifecycle_observations(self, accounts: list[Account]) -> None:
+        """Owner startup invalidates old evidence without erasing revision history."""
+        with self._mutex, self._db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.executemany(
+                "UPDATE lifecycle_observations SET valid=0 WHERE account_id=? AND identity=?",
+                [(account.id, identity(account)) for account in accounts],
+            )
+            conn.commit()
+
+    def publish_lifecycle_observation(
+        self, account: Account, *, observed_at: float, desired: Desired,
+        process: Process, authentication: Authentication,
+        credentials: CredentialAvailability, reason: Reason,
+    ) -> bool:
+        """Trusted local observer only; never updates policy, jobs or receipts."""
+        with self._mutex, self._db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            previous = conn.execute(
+                "SELECT revision,observed_at,valid FROM lifecycle_observations "
+                "WHERE account_id=? AND identity=?", (account.id, identity(account)),
+            ).fetchone()
+            revision = 1 if previous is None else previous["revision"] + 1
+            configured = self._policy(conn, account)
+            if not configured["enabled"]:
+                policy = Policy.DISABLED
+            elif configured["pause_indefinite"] or (
+                configured["pause_until"] is not None and configured["pause_until"] > self._clock()
+            ):
+                policy = Policy.PAUSED
+            else:
+                policy = Policy.ENABLED
+            observation = Observation(
+                revision, observed_at, desired, process, authentication, policy,
+                credentials, reason,
+            )
+            if previous is not None and previous["valid"] and observed_at <= previous["observed_at"]:
+                conn.rollback()
+                return False
+            conn.execute("""INSERT OR REPLACE INTO lifecycle_observations
+                (account_id,identity,revision,observed_at,desired,process,
+                 authentication,policy,credentials,reason,valid)
+                VALUES(?,?,?,?,?,?,?,?,?,?,1)""",
+                (account.id, identity(account), observation.revision,
+                 observation.observed_at, observation.desired, observation.process,
+                 observation.authentication, observation.policy, observation.credentials,
+                 observation.reason))
+            conn.commit()
+            return True
+
+    def lifecycle_observation(self, account: Account) -> Observation | None:
+        """Return only current identity-scoped evidence; no write or game probe."""
+        with self._mutex, self._db() as conn:
+            row = conn.execute(
+                "SELECT * FROM lifecycle_observations WHERE account_id=? AND identity=? AND valid=1",
+                (account.id, identity(account)),
+            ).fetchone()
+            if row is None:
+                return None
+            return Observation(
+                row["revision"], row["observed_at"], Desired(row["desired"]),
+                Process(row["process"]), Authentication(row["authentication"]),
+                Policy(row["policy"]), CredentialAvailability(row["credentials"]),
+                Reason(row["reason"]),
+            )
+
+    def attempt_history(self, account: Account, *, limit: int = 50) -> list[dict]:
+        """Bounded historical outcomes, never used for authorization."""
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("Invalid recovery history limit")
+        with self._mutex, self._db() as conn:
+            rows = conn.execute("""SELECT epoch,attempt,observed_at,success,reason
+                FROM recovery_attempt_history WHERE account_id=? AND identity=?
+                ORDER BY observed_at DESC, rowid DESC LIMIT ?""",
+                (account.id, identity(account), limit)).fetchall()
+            return [{**dict(row), "success": bool(row["success"])} for row in rows]
 
     def note_verified_manual_recovery(self, account: Account) -> None:
         """A separately attested explicit browser login resolves a failed epoch."""

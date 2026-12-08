@@ -85,3 +85,51 @@ runtime acceptance. All acceptance gates remain open. The next integration
 must reconcile diagnostic branches and CI, establish identity-scoped durable
 single-writer authority, independently supervise processes, and verify migration
 and client behavior without weakening the existing security boundaries.
+
+
+## Consolidated engineering continuation (2026-12-09)
+
+GitHub access was verified using the authorized debian account. The implementation
+branch incorporated diagnostic head 920c2c3 (merge 579aba9), including installed
+source d418973. PRs 146/147 reported mostly successful checks, with canceled
+macOS checks; proposal PR 148 reported nine failed Python jobs. Outstanding
+status/UI branches still require reconciliation. The previously unavailable
+GitHub access is no longer a blocker. Installed service metadata identifies
+debian as User/Group and control-group shutdown; no live runtime was altered.
+
+ADR-009 records the selected dependency and compatibility approach. The owner
+process keeps domain handlers, credential authority and leases; the independently
+restartable facade only transports requests on a protected Unix socket.
+Windows retains monolithic compatibility. Separate staging templates and the
+migration/rollback runbook are provided. An API domain-handler upgrade still
+requires owner maintenance; only facade-only upgrades preserve worker processes.
+
+SQLite migrations, history and observation revisions are transactional. An opt-in
+supervisor shadow writer reuses the existing verification result; missing/stale
+evidence is unknown. The read model does not authorize login or dispatch.
+Native status views and web account views consume the projection, with legacy
+fallback. The supervised worker owns its lease even if the task controller
+closes; inconclusive process cleanup does not release it.
+
+Local synthetic evidence:
+- 122 consolidated diagnostic tests passed; separate native/recovery run: 122 passed.
+- Generated stateful invariants, durable concurrent ordering and real Unix
+  owner/facade subprocess tests: 9 passed, including identical worker PIDs across
+  facade upgrade/rollback and independent worker termination.
+- Initial full Python run reached 87% before the 240-second timeout; two failures
+  reproduced (missing active-change status disclosure and stale synthetic
+  controller fixture missing owned_sessions). Both corrected.
+- Focused post-fix regression: 81 passed, including real native table, shadow
+  observation without new authority, state and transport; Ruff passed.
+- Web: 114 tests passed, TypeScript check, lint and production build succeeded.
+  A missing Russian translation regression was corrected before this run.
+- Strict OpenSpec validation: 13/13 passed. Tracked private-runtime filename
+  check passed. Full clean CI, source security scan, package/artifact verification,
+  browser visual acceptance and production acceptance remain distinct gates.
+- Standalone engine suite initially hit a shared /tmp/ikabot.log permission
+  error during collection; isolated synthetic logger rerun required. No shared
+  log was read, modified or deleted.
+
+Tasks are checked only where local engineering evidence covers the stated item.
+The change remains active. No production account login, cutover, archive or
+version publication is authorized by these results.

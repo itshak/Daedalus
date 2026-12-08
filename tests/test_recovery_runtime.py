@@ -646,3 +646,34 @@ def test_live_authenticated_owner_blocks_stale_recovery_attempt(system, managed)
     assert journal.event(a)["attempts"] == 0
     assert not workers.starts
     assert not controller.started
+
+
+def test_shadow_observes_exact_existing_session_without_new_authority(system):
+    from daedalus.lifecycle_observation import Authentication, Process, Readiness, project
+
+    a, j, c, w, ctl, _, now = system
+    probes = []
+    w.running = SimpleNamespace(
+        lease=SimpleNamespace(phase=SessionPhase.AUTHENTICATED),
+        alive=lambda: True,
+    )
+    w.router = SimpleNamespace(validate_account=lambda account: probes.append(account.id) or True)
+    s = RecoverySupervisor([a], j, w, ctl, c, clock=lambda: now[0], observe_lifecycle=True)
+    s._observe(a)
+    view = project(j.lifecycle_observation(a), now=now[0], max_age=30)
+    assert view["readiness"] is Readiness.READY
+    assert probes == [a.id]
+    assert not w.starts and not ctl.started
+    now[0] += 31
+    assert project(j.lifecycle_observation(a), now=now[0], max_age=30)["readiness"] is Readiness.UNKNOWN
+
+    def unavailable(_):
+        raise OSError("synthetic transport failure")
+
+    w.router.validate_account = unavailable
+    s._observe(a)
+    view = project(j.lifecycle_observation(a), now=now[0], max_age=30)
+    assert view["authentication"] is Authentication.UNKNOWN
+    assert view["process"] is Process.RUNNING
+    assert view["readiness"] is Readiness.UNKNOWN
+    assert not w.starts and not ctl.started

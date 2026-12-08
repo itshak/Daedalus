@@ -1,0 +1,24 @@
+[Unit]
+Description=Daedalus local owner runtime (staged template)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=daedalus
+Group=daedalus
+UMask=0077
+RuntimeDirectory=daedalus-owner
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+# Provision outside the repository. Preserve the existing approved configuration,
+# credential provider and account flags; never put secrets into DAEDALUS_OWNER_ARGS.
+EnvironmentFile=/etc/daedalus/owner.env
+ExecStart=/opt/daedalus-owner/venv/bin/daedalus serve --owner-socket /run/daedalus-owner/owner.sock $DAEDALUS_OWNER_ARGS
+Restart=on-failure
+RestartSec=5
+KillMode=control-group
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

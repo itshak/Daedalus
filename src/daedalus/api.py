@@ -592,6 +592,31 @@ def create_app(
         except (EngineIPCUnavailable, ValueError, OSError, AttributeError):
             return "verification_unavailable"
 
+    def lifecycle_view(account: Account) -> dict:
+        observation = lifecycle_source(account) if lifecycle_source is not None else None
+        if observation is not None and not isinstance(observation, Observation):
+            raise TypeError("Invalid lifecycle observation")
+        return project(observation, now=time.time(), max_age=30)
+
+    def safe_lifecycle_view(account: Account) -> dict:
+        try:
+            return lifecycle_view(account)
+        except Exception:  # noqa: BLE001 - one observation failure must not hide accounts
+            return project(None, now=time.time(), max_age=30)
+
+    @app.get("/api/v1/liveness")
+    def liveness() -> dict:
+        return {"service": "daedalus-owner", "live": True}
+
+    @app.get("/api/v1/readiness", dependencies=[Depends(authorized)])
+    def controller_readiness() -> dict:
+        counts = {"ready": 0, "unavailable": 0, "unknown": 0}
+        for account in configured_accounts:
+            view = safe_lifecycle_view(account)
+            counts[view["readiness"]] += 1
+        return {"version": 1, "controller": "responsive", "accounts": counts,
+                "observation_enabled": lifecycle_source is not None}
+
     @app.get("/api/v1/accounts", dependencies=[Depends(authorized)])
     def accounts() -> dict[str, object]:
         if browser_cookie_workers is not None:
@@ -600,6 +625,8 @@ def create_app(
         for account in configured_accounts:
             entry = account.to_dict()
             entry["session_status"] = verified_game_status(account)
+            if lifecycle_source is not None:
+                entry["lifecycle"] = safe_lifecycle_view(account)
             if not demo_mode:
                 # Only the already-bound email is exposed to authenticated
                 # clients for identity display and login prefill; no password.
@@ -630,10 +657,7 @@ def create_app(
         if account is None:
             raise HTTPException(status_code=404, detail="Account not found")
         try:
-            observation = lifecycle_source(account) if lifecycle_source is not None else None
-            if observation is not None and not isinstance(observation, Observation):
-                raise TypeError("Invalid lifecycle observation")
-            view = project(observation, now=time.time(), max_age=30)
+            view = lifecycle_view(account)
         except Exception as exc:
             raise HTTPException(status_code=503, detail="Lifecycle observation unavailable") from exc
         return {"account_id": account_id, **view}

@@ -150,6 +150,7 @@ def test_local_task_controller_adopts_exact_worker_lease(system):
             controller.adopt_verified_saved_worker(account.id, worker.lease)
     finally:
         controller.close()
+        assert owner.status(account.id) == "authenticated"
         worker.close()
     assert owner.status(account.id) == "not_connected"
 

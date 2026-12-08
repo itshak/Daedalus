@@ -41,6 +41,7 @@ from qfluentwidgets import (
 from daedalus.account_display import account_display_name
 from daedalus.desktop.design_system import PageHeading, StatusPanel
 from daedalus.desktop.widgets import OpaqueCardWidget, ScrollTableWidget
+from daedalus.lifecycle_display import display_session, lifecycle_display
 from daedalus.reporting import (
     RESOURCES,
     report_csv,
@@ -903,8 +904,36 @@ class AccountsPage(QWidget):
                     _status_item("✓", "Account enabled", "#2BAF65") if account.get("enabled")
                     else _status_item("✕", "Account disabled", "#D95455"),
                 )
-                self.table.setItem(index, 4, _session_status_item(account.get("session_status")))
-                if self._connected_ids is None:
+                lifecycle = lifecycle_display(account)
+                session_item = _session_status_item(display_session(account))
+                if lifecycle is not None:
+                    import datetime
+
+                    observed_at = lifecycle["observed_at"]
+                    timestamp = (
+                        datetime.datetime.fromtimestamp(observed_at, datetime.UTC).isoformat(timespec="seconds")
+                        if isinstance(observed_at, (int, float)) and observed_at <= 253402300799
+                        else "not observed"
+                    )
+                    details = (
+                        f"Authentication: {lifecycle['session']} · "
+                        f"Recovery policy: {lifecycle['policy']} · "
+                        f"Readiness: {lifecycle['readiness']} · "
+                        f"Evidence: {lifecycle['freshness']} · {timestamp} · {lifecycle['reason']}"
+                    )
+                    session_item.setToolTip(details)
+                    session_item.setData(Qt.AccessibleTextRole, details)
+                self.table.setItem(index, 4, session_item)
+                if lifecycle is not None:
+                    process = lifecycle["worker"]
+                    symbol, color = {
+                        "running": ("✓", "#2BAF65"), "stopped": ("✕", "#D95455"),
+                        "conflict": ("!", "#D95455"),
+                    }.get(process, ("?", "#8D96A3"))
+                    worker_status = _status_item(
+                        symbol, f"Worker process: {process} · {lifecycle['freshness']}", color,
+                    )
+                elif self._connected_ids is None:
                     worker_status = _status_item(
                         "?", "IkaBot worker attachment has not been checked", "#8D96A3",
                     )

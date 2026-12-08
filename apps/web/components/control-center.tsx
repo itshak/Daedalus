@@ -1,5 +1,6 @@
 "use client";
 import {parseScope,scopedAccounts,reconcileScope,eligibleTarget,type AccountScope} from "../lib/account-scope";
+import {lifecycleDisplay,sessionDisplay,sessionIndicator} from "../lib/lifecycle-display";
 import {AccountScopeSelector} from "./account-scope-selector";
 import {ReleasePanel} from "./release-panel";
 import {AdminStatusPanel} from "./admin-status-panel";
@@ -41,7 +42,7 @@ import {
   ShieldCheck, Ship, Sun, UsersRound, Warehouse, Workflow, X
 } from "lucide-react";
 
-type Account = { id: string; email?: string | null; world?: string; player?: string; label?: string; name?: string; enabled?: boolean; session_status?: string; synthetic?: boolean };
+type Account = { id: string; email?: string | null; world?: string; player?: string; label?: string; name?: string; enabled?: boolean; session_status?: string; lifecycle?: unknown; synthetic?: boolean };
 type Page = DashboardPage;
 type Result = Record<string, unknown>;
 const NAV: { id: Page; title: string; icon: typeof LayoutDashboard; subtitle: string }[] = [
@@ -98,7 +99,7 @@ const INVENTORIES: Record<string, { resource: string; scope: "account" | "city";
 };
 function name(a: Account) { return a.email || a.name || a.player || a.id; }
 function readable(text: string) { if(text==="fillCityWarehouse")return "Fill city warehouse"; return text.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_-]/g, " ").replace(/\b\w/g, c => c.toUpperCase()); }
-function isConnected(a: Account) { return a.session_status === "authenticated"; }
+function isConnected(a: Account) { return sessionDisplay(a) === "authenticated"; }
 function accountWorld(a: Account) { return a.world || "Unknown world"; }
 function safeCsv(value: unknown) { const str=String(value??""); const protectedValue=/^[=+@-]/.test(str)?"'"+str:str;return '"'+protectedValue.replace(/"/g,'""')+'"'; }
 async function controller<T>(path: string, init?: RequestInit): Promise<T> {
@@ -118,6 +119,12 @@ function Status({ ok, label }: { ok: boolean | null; label: string }) {
   return <span className={"status " + (ok === true ? "status-ok" : ok === false ? "status-error" : "status-neutral")}>
     <span className="status-dot" /> {label}
   </span>;
+}
+function LifecycleDetails({account}:{account:Account}) {
+  const {t:tr,locale}=useLanguage();
+  const view=lifecycleDisplay(account);
+  if(!view)return null;
+  return <div className="muted"><small>{tr("Worker")}: {tr(readable(view.worker))} · {tr("Recovery")}: {tr(readable(view.policy))} · {tr("Readiness")}: {tr(readable(view.readiness))}</small><small style={{display:"block"}}>{tr(readable(view.freshness))}{view.observed_at!==null?" · "+formatDate(new Date(view.observed_at*1000).toISOString(),locale):""}</small></div>;
 }
 function Empty({ title, description, icon: Icon = CircleHelp }: { title: string; description: string; icon?: typeof CircleHelp }) {
   return <div className="empty-state"><div className="empty-glyph"><Icon size={24}/></div><strong>{title}</strong><p>{description}</p></div>;
@@ -458,19 +465,19 @@ function ScopedControlCenter({email,role,webVersion,webRevision,scope,changeScop
         {loadError&&<div role="alert" className="alert-banner"><CircleAlert size={19}/><div><strong>{tr("Controller connection unavailable")}</strong><span>{tr(loadError)}. {tr("Observed values are not treated as zero.")}</span></div></div>}
 
         {page==="overview"&&<div className="content-stack">
-          <div className="hero-banner"><div className="hero-copy"><div className="hero-eyebrow"><span className="hero-eyebrow-icon">✦</span> {tr("YOUR OPERATIONS, AT A GLANCE")}</div><h2>{tr("Everything in order.")}</h2><p>{tr("Observe your worlds, understand what is running, and take deliberate action from one calm workspace.")}</p><button className="hero-button" onClick={()=>go("warehouses")}>{tr("Explore warehouses")} <ArrowRight size={17}/></button></div><div className="hero-art" aria-hidden="true"><div className="hero-ring ring1"/><div className="hero-ring ring2"/><div className="hero-ring ring3"/><div className="hero-inner" /></div></div>
+          <div className="hero-banner"><div className="hero-copy"><div className="hero-eyebrow"><span className="hero-eyebrow-icon">✦</span> {tr("YOUR OPERATIONS, AT A GLANCE")}</div><h2>{tr("Your operations at a glance.")}</h2><p>{tr("Observe your worlds, understand what is running, and take deliberate action from one calm workspace.")}</p><button className="hero-button" onClick={()=>go("warehouses")}>{tr("Explore warehouses")} <ArrowRight size={17}/></button></div><div className="hero-art" aria-hidden="true"><div className="hero-ring ring1"/><div className="hero-ring ring2"/><div className="hero-ring ring3"/><div className="hero-inner" /></div></div>
           <div className="metric-grid">
             <section className="metric-card"><div className="metric-top"><span>{tr("Configured accounts")}</span><UsersRound size={19}/></div><strong>{busy?"—":format(workingAccounts.length)}</strong><small>{tr("Across configured worlds")}</small></section>
             <section className="metric-card"><div className="metric-top"><span>{tr("Authenticated sessions")}</span><CheckCircle2 size={19}/></div><strong>{busy?"—":format(countConnected)}</strong><small>{workingAccounts.length? tr("{count} of {total} accounts", {count: countConnected, total: workingAccounts.length}):tr("No account data yet")}</small></section>
             <section className="metric-card"><div className="metric-top"><span>{tr("Task controller")}</span><Workflow size={19}/></div><strong className="metric-text">{health?.mode==="task_control_opt_in"?tr("Enabled"):health?tr("Read-only"):tr("Unknown")}</strong><small>{tr("Execution is verified per account")}</small></section>
             <section className="metric-card"><div className="metric-top"><span>{tr("Controller")}</span><Activity size={19}/></div><strong className="metric-text">{health?tr("Online"):tr("Not observed")}</strong><small>{health? "Version "+String(health.version??tr("unknown")):tr("Refresh to check reachability")}</small></section>
           </div>
-          <div className="two-column"><section className="panel"><div className="panel-heading"><div><h3>{tr("Account readiness")}</h3><p>{tr("Session status reported by the authoritative controller")}</p></div><button className="text-button" onClick={()=>go("accounts")}>{tr("View all")} <ArrowRight size={14}/></button></div>{workingAccounts.length?<div className="simple-list">{workingAccounts.slice(0,6).map(a=><div className="list-row" key={a.id}><div className="row-avatar">{name(a).charAt(0).toUpperCase()}</div><div className="list-main"><strong>{name(a)}</strong><span>{tr(accountWorld(a))} · {a.player||tr("Player not named")}</span></div><Status ok={isConnected(a)} label={isConnected(a)?tr("Authenticated"):tr(readable(a.session_status||tr("Unknown")))}/></div>)}</div>:<Empty title={tr("Accounts unavailable")} description={tr("Connect the backend to display actual configured accounts.")} icon={UsersRound}/>}</section>
+          <div className="two-column"><section className="panel"><div className="panel-heading"><div><h3>{tr("Account readiness")}</h3><p>{tr("Session status reported by the authoritative controller")}</p></div><button className="text-button" onClick={()=>go("accounts")}>{tr("View all")} <ArrowRight size={14}/></button></div>{workingAccounts.length?<div className="simple-list">{workingAccounts.slice(0,6).map(a=><div className="list-row" key={a.id}><div className="row-avatar">{name(a).charAt(0).toUpperCase()}</div><div className="list-main"><strong>{name(a)}</strong><span>{tr(accountWorld(a))} · {a.player||tr("Player not named")}</span></div><Status ok={sessionIndicator(a)} label={tr(readable(sessionDisplay(a)))}/></div>)}</div>:<Empty title={tr("Accounts unavailable")} description={tr("Connect the backend to display actual configured accounts.")} icon={UsersRound}/>}</section>
             <section className="panel"><div className="panel-heading"><div><h3>{tr("Quick access")}</h3><p>{tr("Jump into your everyday operations")}</p></div></div><div className="quick-actions">{([{id:"warehouses",label:tr("Combined warehouses"),desc:tr("See unsecured stock across accounts"),icon:Warehouse},{id:"automations",label:tr("Configure automations"),desc:tr("Review prerequisites before action"),icon:Workflow},{id:"activity",label:tr("Monitor activity"),desc:tr("Inspect tasks and uncertain results"),icon:Activity}] as const).map(a=><button onClick={()=>go(a.id)} className="quick-action" key={a.id}><span><a.icon size={20}/></span><div><strong>{tr(a.label)}</strong><small>{tr(a.desc)}</small></div><ChevronRight size={16}/></button>)}</div></section></div>
         </div>}
         {page==="accounts"&&<div className="content-stack"><section className="panel">
           <div className="panel-heading"><div><h3>{tr("Managed accounts")} <span className="muted-count">{managedAccounts.length}</span></h3><p>{tr("Identities, worlds and authenticated game sessions")}</p></div><button className="secondary-button" onClick={()=>setManageAll(v=>!v)}>{manageAll?tr("Use working scope"):tr("Manage all accounts")}</button><div className="mini-search"><Search size={16}/><input aria-label={tr("Filter accounts")} placeholder={tr("Find an account…")} value={accountQuery} onChange={e=>setAccountQuery(e.target.value)}/></div></div>
-          {filteredAccounts.length?<div className="table-scroll"><table><thead><tr><th>{tr("Account")}</th><th>{tr("World")}</th><th>{tr("Player")}</th><th>{tr("Game session")}</th><th>{tr("Status")}</th></tr></thead><tbody>{filteredAccounts.map(a=><tr key={a.id}><td><div className="table-account"><div className="row-avatar">{name(a).charAt(0).toUpperCase()}</div><span><strong>{name(a)}</strong><small>{a.id}</small></span></div></td><td><div className="world-cell">🌐 {tr(accountWorld(a))}</div></td><td>{a.player||"—"}</td><td><Status ok={isConnected(a)} label={tr(readable(a.session_status||tr("Unknown")))}/></td><td><Status ok={a.enabled!==false} label={a.enabled===false?tr("Disabled"):tr("Configured")}/></td></tr>)}</tbody></table></div>:<Empty title={accounts.length?tr("No matching accounts"):tr("No accounts observed")} description={tr("Your controller owns account configuration. The browser does not create game logins.")} icon={UsersRound}/>}
+          {filteredAccounts.length?<div className="table-scroll"><table><thead><tr><th>{tr("Account")}</th><th>{tr("World")}</th><th>{tr("Player")}</th><th>{tr("Game session")}</th><th>{tr("Status")}</th></tr></thead><tbody>{filteredAccounts.map(a=><tr key={a.id}><td><div className="table-account"><div className="row-avatar">{name(a).charAt(0).toUpperCase()}</div><span><strong>{name(a)}</strong><small>{a.id}</small></span></div></td><td><div className="world-cell">🌐 {tr(accountWorld(a))}</div></td><td>{a.player||"—"}</td><td><Status ok={sessionIndicator(a)} label={tr(readable(sessionDisplay(a)))}/><LifecycleDetails account={a}/></td><td><Status ok={a.enabled!==false} label={a.enabled===false?tr("Disabled"):tr("Configured")}/></td></tr>)}</tbody></table></div>:<Empty title={accounts.length?tr("No matching accounts"):tr("No accounts observed")} description={tr("Your controller owns account configuration. The browser does not create game logins.")} icon={UsersRound}/>}
           <div className="panel-footer"><LockKeyhole size={16}/><span>{tr("Gameforge authentication, Selenium and CAPTCHA recovery stay exclusively in the Daedalus macOS app. No passwords are accepted here.")}</span></div>
         </section><RecoveryPanel key={String(manageAll)+":"+JSON.stringify(managedAccounts.map(a=>[a.id,a.enabled]))} accounts={managedAccounts} role={role}/></div>}
         {page==="warehouses"&&<div className="content-stack">

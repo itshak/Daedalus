@@ -72,7 +72,12 @@ def main(argv: list[str] | None = None) -> int:
     serve = subcommands.add_parser("serve", help="Run the authenticated read-only local API")
     serve.add_argument("--host", default="127.0.0.1", help="Loopback only; use a secure tunnel remotely")
     serve.add_argument("--port", type=_port, default=8765, help="TCP port (default 8765)")
+    serve.add_argument("--owner-socket", help="Opt-in private Unix socket; no TCP listener")
     serve.add_argument("--accounts-file", help="Local TOML metadata configuration")
+    gateway = subcommands.add_parser("gateway", help="Run independent local API facade")
+    gateway.add_argument("--owner-socket", required=True)
+    gateway.add_argument("--host", default="127.0.0.1")
+    gateway.add_argument("--port", type=_port, default=8765)
     serve.add_argument(
         "--connect-existing-ipc", action="store_true",
         help="Read only from an existing authenticated IkaBot IPC worker; never start a login",
@@ -91,6 +96,8 @@ def main(argv: list[str] | None = None) -> int:
         help="Opt in to authorized start/list/stop of existing-session IkaBot tasks",
     )
     serve.add_argument("--task-ledger", help="Private SQLite idempotency ledger outside checkout")
+    serve.add_argument("--lifecycle-shadow", action="store_true",
+                       help="Observe existing recovery verification in the private lifecycle journal")
     serve.add_argument("--task-telemetry", metavar="PATH",
                        help="Opt-in private task observation journal (disabled by default)")
     serve.add_argument("--telemetry-detail-days", type=int, default=90)
@@ -310,234 +317,267 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(result))
         except (AccountConfigError, SavedSessionUnavailable) as exc:
             parser.error(str(exc))
-    elif args.command == "serve":
-        if args.enable_native_browser_login:
-            # The daemon otherwise exposes only Uvicorn startup lines. Log
-            # reviewed worker lifecycle categories without upstream request
-            # bodies, secret values, passwords, cookie strings, or game URLs.
-            import logging
-
-            handler = logging.StreamHandler()
-            handler.setFormatter(logging.Formatter(
-                "Daedalus worker %(levelname)s [%(name)s]: %(message)s"
-            ))
-            for name in ("daedalus.browser_cookie_workers", "daedalus.native_handoff"):
-                worker_logger = logging.getLogger(name)
-                if not worker_logger.handlers:
-                    worker_logger.addHandler(handler)
-                worker_logger.setLevel(logging.INFO)
-                worker_logger.propagate = False
+    elif args.command == "gateway":
         if args.host not in {"127.0.0.1", "::1"}:
             parser.error("Only loopback binding is supported; use authenticated HTTPS for remote access")
-        if args.enable_native_browser_login:
-            # A native login is not complete until its independently verified
-            # cookie-only IkaBot worker is reachable over account-scoped IPC.
-            # This enables read-only attachment, never task dispatch.
-            args.connect_existing_ipc = True
         try:
-            from daedalus.account_editor import AccountEditUnavailable
-            from daedalus.account_sessions import AccountSessionCoordinator, SessionBusyError
-            from daedalus.api import create_app
-            from daedalus.saved_worker import SavedCookieWorker, SavedWorkerUnavailable
-            from daedalus.task_control import TaskUnavailable
+            import uvicorn
 
-            if args.ipc_descriptor and not args.connect_existing_ipc:
-                parser.error("--ipc-descriptor requires --connect-existing-ipc")
-            if args.enable_task_control and not args.connect_existing_ipc:
-                parser.error("--enable-task-control requires --connect-existing-ipc")
-            if args.task_ledger and not args.enable_task_control:
-                parser.error("--task-ledger requires --enable-task-control")
-            if args.task_telemetry and not args.enable_task_control:
-                parser.error("--task-telemetry requires --enable-task-control")
-            if args.task_telemetry and not (
-                1 <= args.telemetry_detail_days <= args.telemetry_rollup_days <= 3650
-                and 1 <= args.telemetry_event_limit <= 100_000
-            ):
-                parser.error("Invalid telemetry retention policy")
-            if args.monitor_existing_sessions and not args.enable_task_control:
-                parser.error("--monitor-existing-sessions requires --enable-task-control")
-            if args.enable_auto_recovery and args.disable_auto_recovery:
-                parser.error("Recovery enable and disable flags cannot be combined")
-            if not args.disable_auto_recovery and (
-                args.accounts_file and args.connect_existing_ipc
-                and args.enable_task_control and args.monitor_existing_sessions
-                and not args.demo and not args.enable_account_editing
-            ):
-                # A fully configured, monitored daemon runs the supervisor by
-                # default. Read-only/demo or incomplete hosts never auto-login.
-                args.enable_auto_recovery = True
-            if args.enable_auto_recovery and not (
-                args.accounts_file and args.connect_existing_ipc and
-                args.enable_task_control and args.monitor_existing_sessions
-            ):
-                parser.error("Automatic recovery needs fixed accounts, monitored task control and IPC")
-            if args.enable_account_editing and args.enable_task_control:
-                parser.error("--enable-account-editing is incompatible with --enable-task-control")
-            if args.restore_saved_account and (
-                not args.accounts_file or not args.connect_existing_ipc
-                or not args.confirm_read_only_network
-            ):
-                parser.error(
-                    "Cookie-only worker requires --accounts-file, --connect-existing-ipc "
-                    "and --confirm-read-only-network"
-                )
-            if args.enable_native_browser_login and (
-                not args.accounts_file or args.demo or args.enable_account_editing
-            ):
-                parser.error("Native Mac browser login needs fixed accounts, not demo/editor")
-            if args.restore_saved_native_workers and (
-                not args.enable_native_browser_login or not args.confirm_read_only_network
-                or args.restore_saved_account
-            ):
-                parser.error(
-                    "Saved native worker restore requires --enable-native-browser-login "
-                    "and --confirm-read-only-network, without a second dedicated worker"
-                )
-            if args.restore_saved_account and (
-                args.ipc_descriptor or args.enable_account_editing or args.demo
-            ):
-                parser.error(
-                    "Cookie-only worker cannot use external IPC, metadata editing or demo mode"
-                )
-            if args.demo and (
-                args.accounts_file or args.connect_existing_ipc or args.ipc_descriptor
-                or args.enable_task_control or args.task_ledger or args.enable_account_editing
-                or args.monitor_existing_sessions or args.restore_saved_account
-                or args.enable_native_browser_login or args.enable_auto_recovery
-                or args.restore_saved_native_workers
-            ):
-                parser.error("--demo cannot access real accounts, IPC, task controls or editing")
-            ipc = None
-            task_controller = None
-            owner = None
-            broker = None
-            monitor = None
-            worker = None
-            cookie_workers = None
-            if args.connect_existing_ipc:
-                from daedalus.engine_ipc import ControlledIPCClient, ExistingIPCClient
+            from daedalus.owner_transport import OwnerTransportError, create_gateway
 
-                ipc = (
-                    ControlledIPCClient(args.ipc_descriptor)
-                    if args.enable_task_control
-                    else ExistingIPCClient(args.ipc_descriptor)
-                )
-                if args.enable_auto_recovery or args.enable_native_browser_login:
-                    from daedalus.recovery_runtime import RoutedAccountIPC
-                    ipc = RoutedAccountIPC(ipc)
-            if (args.enable_task_control or args.restore_saved_account
-                    or args.enable_native_browser_login):
-                configured = load_accounts(args.accounts_file)
-                owner = AccountSessionCoordinator(configured)
-            recovery_credentials = None
-            recovery_supervisor = None
-            if args.enable_task_control:
-                from daedalus.recovery_credentials import RecoveryCredentials
-                from daedalus.recovery_state import RecoveryStore
-
-                recovery_credentials = RecoveryCredentials()
-                from daedalus.task_control import TaskController
-
-                recovery_store = RecoveryStore()
-                # Dedicated IkaBot children inherit the exact same private
-                # SQLite checkpoint, without a user-writable task-config path.
-                os.environ["DAEDALUS_FIXED_TRANSFER_DB"] = str(recovery_store.path)
-                task_controller = TaskController(
-                    configured, owner, ipc, ledger_path=args.task_ledger,
-                    active_validation=args.monitor_existing_sessions,
-                    recovery_store=recovery_store,
-                    telemetry_path=args.task_telemetry,
-                    telemetry_detail_days=args.telemetry_detail_days,
-                    telemetry_rollup_days=args.telemetry_rollup_days,
-                    telemetry_event_limit=args.telemetry_event_limit,
-                )
-                if args.monitor_existing_sessions:
-                    from daedalus.auth_assistance import AssistanceBroker
-                    from daedalus.session_monitor import ExistingSessionRecoveryMonitor
-
-                    broker = AssistanceBroker(owner)
-                    monitor = ExistingSessionRecoveryMonitor(task_controller, broker)
-            if args.restore_saved_account:
-                account = next(
-                    (row for row in configured if row.id == args.restore_saved_account), None
-                )
-                if account is None:
-                    parser.error("The requested saved worker account was not configured")
-                worker = SavedCookieWorker(account, owner)
-                worker.start(confirmed=True)
-                if task_controller is not None:
-                    task_controller.adopt_verified_saved_worker(account.id, worker.lease)
-                if monitor is not None:
-                    # NativeBrowserHandoff validates monitor ownership at
-                    # construction, so attach before creating the handoff.
-                    monitor.attach_dedicated_worker(worker)
-            workers = None
-            if args.enable_auto_recovery:
-                from daedalus.recovery_runtime import RecoverySupervisor, RecoveryWorkers
-
-                workers = RecoveryWorkers(
-                    owner, task_controller, ipc, recovery_credentials, broker,
-                )
-                recovery_supervisor = RecoverySupervisor(
-                    configured, recovery_store, workers, task_controller,
-                    recovery_credentials,
-                )
-            native_handoff = None
-            if args.enable_native_browser_login:
-                from daedalus.browser_cookie_workers import BrowserCookieWorkers
-                from daedalus.native_browser_handoff import NativeBrowserHandoff
-
-                cookie_workers = BrowserCookieWorkers(
-                    owner, ipc, recovery_workers=workers,
-                    recovery_store=recovery_store if workers is not None else None,
-                )
-                native_handoff = NativeBrowserHandoff(
-                    configured, owner, monitor=monitor if worker is not None else None,
-                    dedicated_worker=worker, cookie_workers=cookie_workers,
-                )
-                # Defer bounded saved-cookie verification to a daemon thread.
-                # A game-world outage must never block Uvicorn from starting.
-                # The explicit flag below opts into read-only automatic retries.
-            app = create_app(
-                accounts_path=args.accounts_file, ipc_client=ipc,
-                session_coordinator=owner, task_controller=task_controller,
-                enable_account_editing=args.enable_account_editing,
-                assistance_broker=broker, recovery_monitor=monitor,
-                saved_worker=worker, native_browser_handoff=native_handoff,
-                browser_cookie_workers=cookie_workers,
-                recovery_store=recovery_store if args.enable_task_control else None,
-                recovery_credentials=recovery_credentials,
-                recovery_supervisor=recovery_supervisor,
-                demo_mode=args.demo,
-            )
-            if args.restore_saved_native_workers:
-                cookie_workers.start_auto_restore(configured, confirmed=True)
-        except (
-            AccountConfigError, AccountEditUnavailable, SessionBusyError,
-            SavedWorkerUnavailable, TaskUnavailable, ValueError, ImportError,
-        ) as exc:
-            if cookie_workers is not None:
-                cookie_workers.close()
-            if worker is not None:
-                worker.close()
-            if task_controller is not None:
-                task_controller.close()
+            app = create_gateway(args.owner_socket)
+        except ImportError:
+            parser.error("Install daedalus[server] to run the API facade")
+        except OwnerTransportError as exc:
             parser.error(str(exc))
-        try:
+        uvicorn.run(app, host=args.host, port=args.port, access_log=False)
+    elif args.command == "serve":
+        from contextlib import ExitStack
+
+        with ExitStack() as lifetime:
+            if args.owner_socket:
+                try:
+                    from daedalus.owner_transport import OwnerTransportError, owner_socket_lease
+
+                    lifetime.enter_context(owner_socket_lease(args.owner_socket))
+                except ImportError:
+                    parser.error("Install daedalus[server] to run the owner runtime")
+                except OwnerTransportError as exc:
+                    parser.error(str(exc))
+            if args.enable_native_browser_login:
+                # The daemon otherwise exposes only Uvicorn startup lines. Log
+                # reviewed worker lifecycle categories without upstream request
+                # bodies, secret values, passwords, cookie strings, or game URLs.
+                import logging
+
+                handler = logging.StreamHandler()
+                handler.setFormatter(logging.Formatter(
+                    "Daedalus worker %(levelname)s [%(name)s]: %(message)s"
+                ))
+                for name in ("daedalus.browser_cookie_workers", "daedalus.native_handoff"):
+                    worker_logger = logging.getLogger(name)
+                    if not worker_logger.handlers:
+                        worker_logger.addHandler(handler)
+                    worker_logger.setLevel(logging.INFO)
+                    worker_logger.propagate = False
+            if args.host not in {"127.0.0.1", "::1"}:
+                parser.error("Only loopback binding is supported; use authenticated HTTPS for remote access")
+            if args.enable_native_browser_login:
+                # A native login is not complete until its independently verified
+                # cookie-only IkaBot worker is reachable over account-scoped IPC.
+                # This enables read-only attachment, never task dispatch.
+                args.connect_existing_ipc = True
             try:
-                import uvicorn
-            except ImportError:
-                parser.error("Install daedalus[server] to run the API")
-            uvicorn.run(app, host=args.host, port=args.port, access_log=False)
-        finally:
-            # Stop the engine-owned IPC before releasing the shared identity
-            # lease. Otherwise a competing owner could start during shutdown.
-            if cookie_workers is not None:
-                cookie_workers.close()
-            if worker is not None:
-                worker.close()
-            if task_controller is not None:
-                task_controller.close()
+                from daedalus.account_editor import AccountEditUnavailable
+                from daedalus.account_sessions import AccountSessionCoordinator, SessionBusyError
+                from daedalus.api import create_app
+                from daedalus.saved_worker import SavedCookieWorker, SavedWorkerUnavailable
+                from daedalus.task_control import TaskUnavailable
+
+                if args.ipc_descriptor and not args.connect_existing_ipc:
+                    parser.error("--ipc-descriptor requires --connect-existing-ipc")
+                if args.enable_task_control and not args.connect_existing_ipc:
+                    parser.error("--enable-task-control requires --connect-existing-ipc")
+                if args.task_ledger and not args.enable_task_control:
+                    parser.error("--task-ledger requires --enable-task-control")
+                if args.task_telemetry and not args.enable_task_control:
+                    parser.error("--task-telemetry requires --enable-task-control")
+                if args.task_telemetry and not (
+                    1 <= args.telemetry_detail_days <= args.telemetry_rollup_days <= 3650
+                    and 1 <= args.telemetry_event_limit <= 100_000
+                ):
+                    parser.error("Invalid telemetry retention policy")
+                if args.monitor_existing_sessions and not args.enable_task_control:
+                    parser.error("--monitor-existing-sessions requires --enable-task-control")
+                if args.enable_auto_recovery and args.disable_auto_recovery:
+                    parser.error("Recovery enable and disable flags cannot be combined")
+                if not args.disable_auto_recovery and (
+                    args.accounts_file and args.connect_existing_ipc
+                    and args.enable_task_control and args.monitor_existing_sessions
+                    and not args.demo and not args.enable_account_editing
+                ):
+                    # A fully configured, monitored daemon runs the supervisor by
+                    # default. Read-only/demo or incomplete hosts never auto-login.
+                    args.enable_auto_recovery = True
+                if args.lifecycle_shadow and not args.enable_auto_recovery:
+                    parser.error("Lifecycle shadow requires monitored automatic recovery")
+                if args.enable_auto_recovery and not (
+                    args.accounts_file and args.connect_existing_ipc and
+                    args.enable_task_control and args.monitor_existing_sessions
+                ):
+                    parser.error("Automatic recovery needs fixed accounts, monitored task control and IPC")
+                if args.enable_account_editing and args.enable_task_control:
+                    parser.error("--enable-account-editing is incompatible with --enable-task-control")
+                if args.restore_saved_account and (
+                    not args.accounts_file or not args.connect_existing_ipc
+                    or not args.confirm_read_only_network
+                ):
+                    parser.error(
+                        "Cookie-only worker requires --accounts-file, --connect-existing-ipc "
+                        "and --confirm-read-only-network"
+                    )
+                if args.enable_native_browser_login and (
+                    not args.accounts_file or args.demo or args.enable_account_editing
+                ):
+                    parser.error("Native Mac browser login needs fixed accounts, not demo/editor")
+                if args.restore_saved_native_workers and (
+                    not args.enable_native_browser_login or not args.confirm_read_only_network
+                    or args.restore_saved_account
+                ):
+                    parser.error(
+                        "Saved native worker restore requires --enable-native-browser-login "
+                        "and --confirm-read-only-network, without a second dedicated worker"
+                    )
+                if args.restore_saved_account and (
+                    args.ipc_descriptor or args.enable_account_editing or args.demo
+                ):
+                    parser.error(
+                        "Cookie-only worker cannot use external IPC, metadata editing or demo mode"
+                    )
+                if args.demo and (
+                    args.accounts_file or args.connect_existing_ipc or args.ipc_descriptor
+                    or args.enable_task_control or args.task_ledger or args.enable_account_editing
+                    or args.monitor_existing_sessions or args.restore_saved_account
+                    or args.enable_native_browser_login or args.enable_auto_recovery
+                    or args.restore_saved_native_workers
+                ):
+                    parser.error("--demo cannot access real accounts, IPC, task controls or editing")
+                ipc = None
+                task_controller = None
+                owner = None
+                broker = None
+                monitor = None
+                worker = None
+                cookie_workers = None
+                if args.connect_existing_ipc:
+                    from daedalus.engine_ipc import ControlledIPCClient, ExistingIPCClient
+
+                    ipc = (
+                        ControlledIPCClient(args.ipc_descriptor)
+                        if args.enable_task_control
+                        else ExistingIPCClient(args.ipc_descriptor)
+                    )
+                    if args.enable_auto_recovery or args.enable_native_browser_login:
+                        from daedalus.recovery_runtime import RoutedAccountIPC
+                        ipc = RoutedAccountIPC(ipc)
+                if (args.enable_task_control or args.restore_saved_account
+                        or args.enable_native_browser_login):
+                    configured = load_accounts(args.accounts_file)
+                    owner = AccountSessionCoordinator(configured)
+                recovery_credentials = None
+                recovery_supervisor = None
+                if args.enable_task_control:
+                    from daedalus.recovery_credentials import RecoveryCredentials
+                    from daedalus.recovery_state import RecoveryStore
+
+                    recovery_credentials = RecoveryCredentials()
+                    from daedalus.task_control import TaskController
+
+                    recovery_store = RecoveryStore()
+                    # Dedicated IkaBot children inherit the exact same private
+                    # SQLite checkpoint, without a user-writable task-config path.
+                    os.environ["DAEDALUS_FIXED_TRANSFER_DB"] = str(recovery_store.path)
+                    task_controller = TaskController(
+                        configured, owner, ipc, ledger_path=args.task_ledger,
+                        active_validation=args.monitor_existing_sessions,
+                        recovery_store=recovery_store,
+                        telemetry_path=args.task_telemetry,
+                        telemetry_detail_days=args.telemetry_detail_days,
+                        telemetry_rollup_days=args.telemetry_rollup_days,
+                        telemetry_event_limit=args.telemetry_event_limit,
+                    )
+                    if args.monitor_existing_sessions:
+                        from daedalus.auth_assistance import AssistanceBroker
+                        from daedalus.session_monitor import ExistingSessionRecoveryMonitor
+
+                        broker = AssistanceBroker(owner)
+                        monitor = ExistingSessionRecoveryMonitor(task_controller, broker)
+                if args.restore_saved_account:
+                    account = next(
+                        (row for row in configured if row.id == args.restore_saved_account), None
+                    )
+                    if account is None:
+                        parser.error("The requested saved worker account was not configured")
+                    worker = SavedCookieWorker(account, owner)
+                    worker.start(confirmed=True)
+                    if task_controller is not None:
+                        task_controller.adopt_verified_saved_worker(account.id, worker.lease)
+                    if monitor is not None:
+                        # NativeBrowserHandoff validates monitor ownership at
+                        # construction, so attach before creating the handoff.
+                        monitor.attach_dedicated_worker(worker)
+                workers = None
+                if args.enable_auto_recovery:
+                    from daedalus.recovery_runtime import RecoverySupervisor, RecoveryWorkers
+
+                    workers = RecoveryWorkers(
+                        owner, task_controller, ipc, recovery_credentials, broker,
+                    )
+                    recovery_supervisor = RecoverySupervisor(
+                        configured, recovery_store, workers, task_controller,
+                        recovery_credentials, observe_lifecycle=args.lifecycle_shadow,
+                    )
+                native_handoff = None
+                if args.enable_native_browser_login:
+                    from daedalus.browser_cookie_workers import BrowserCookieWorkers
+                    from daedalus.native_browser_handoff import NativeBrowserHandoff
+
+                    cookie_workers = BrowserCookieWorkers(
+                        owner, ipc, recovery_workers=workers,
+                        recovery_store=recovery_store if workers is not None else None,
+                    )
+                    native_handoff = NativeBrowserHandoff(
+                        configured, owner, monitor=monitor if worker is not None else None,
+                        dedicated_worker=worker, cookie_workers=cookie_workers,
+                    )
+                    # Defer bounded saved-cookie verification to a daemon thread.
+                    # A game-world outage must never block Uvicorn from starting.
+                    # The explicit flag below opts into read-only automatic retries.
+                app = create_app(
+                    accounts_path=args.accounts_file, ipc_client=ipc,
+                    session_coordinator=owner, task_controller=task_controller,
+                    enable_account_editing=args.enable_account_editing,
+                    assistance_broker=broker, recovery_monitor=monitor,
+                    saved_worker=worker, native_browser_handoff=native_handoff,
+                    browser_cookie_workers=cookie_workers,
+                    recovery_store=recovery_store if args.enable_task_control else None,
+                    recovery_credentials=recovery_credentials,
+                    recovery_supervisor=recovery_supervisor,
+                    demo_mode=args.demo,
+                    **({"lifecycle_source": recovery_store.lifecycle_observation}
+                       if args.lifecycle_shadow else {}),
+                )
+                if args.restore_saved_native_workers:
+                    cookie_workers.start_auto_restore(configured, confirmed=True)
+            except (
+                AccountConfigError, AccountEditUnavailable, SessionBusyError,
+                SavedWorkerUnavailable, TaskUnavailable, ValueError, ImportError,
+            ) as exc:
+                if cookie_workers is not None:
+                    cookie_workers.close()
+                if worker is not None:
+                    worker.close()
+                if task_controller is not None:
+                    task_controller.close()
+                parser.error(str(exc))
+            try:
+                try:
+                    import uvicorn
+                except ImportError:
+                    parser.error("Install daedalus[server] to run the API")
+                if args.owner_socket:
+                    uvicorn.run(app, uds=args.owner_socket, access_log=False)
+                else:
+                    uvicorn.run(app, host=args.host, port=args.port, access_log=False)
+            finally:
+                # Stop the engine-owned IPC before releasing the shared identity
+                # lease. Otherwise a competing owner could start during shutdown.
+                if cookie_workers is not None:
+                    cookie_workers.close()
+                if worker is not None:
+                    worker.close()
+                if task_controller is not None:
+                    task_controller.close()
     else:
         parser.print_help()
     return 0
