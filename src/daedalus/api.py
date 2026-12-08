@@ -41,6 +41,7 @@ from daedalus.engine_ipc import (
     ProductionAllocationsUnavailable,
 )
 from daedalus.engine_registry import inspect_engine
+from daedalus.lifecycle_observation import Observation, project
 from daedalus.login_vault import (
     LoginVaultUnavailable,
     read_login_vault,
@@ -99,6 +100,7 @@ def create_app(
     recovery_credentials: RecoveryCredentials | None = None,
     recovery_supervisor: RecoverySupervisor | None = None,
     demo_mode: bool = False,
+    lifecycle_source: Callable[[Account], Observation | None] | None = None,
 ) -> FastAPI:
     """Create an API with mandatory bearer authentication and no game side effects."""
     token = api_token if api_token is not None else os.environ.get("DAEDALUS_API_TOKEN")
@@ -112,7 +114,7 @@ def create_app(
         or saved_worker is not None or native_browser_handoff is not None
         or browser_cookie_workers is not None
         or recovery_store is not None or recovery_credentials is not None
-        or recovery_supervisor is not None
+        or recovery_supervisor is not None or lifecycle_source is not None
     ):
         raise ValueError("Synthetic demo cannot connect to real accounts, IPC or task controls")
     if demo_mode:
@@ -129,6 +131,8 @@ def create_app(
         raise ValueError("Session coordinator and configuration must contain the same accounts")
     if enable_account_editing and task_controller is not None:
         raise ValueError("Account editing and task dispatch cannot run together")
+    if enable_account_editing and lifecycle_source is not None:
+        raise ValueError("Lifecycle observation requires fixed account metadata")
     if assistance_broker is not None and (
         assistance_broker.coordinator is not owner or enable_account_editing
     ):
@@ -619,6 +623,21 @@ def create_app(
             raise HTTPException(status_code=404, detail="Account not found")
         return {"account_id": account_id, "session_status": verified_game_status(account_by_id[account_id])}
 
+    @app.get("/api/v1/accounts/{account_id}/lifecycle", dependencies=[Depends(authorized)])
+    def account_lifecycle(account_id: str) -> dict[str, object]:
+        """Read-only shadow projection; absence of evidence is explicitly unknown."""
+        account = account_by_id.get(account_id)
+        if account is None:
+            raise HTTPException(status_code=404, detail="Account not found")
+        try:
+            observation = lifecycle_source(account) if lifecycle_source is not None else None
+            if observation is not None and not isinstance(observation, Observation):
+                raise TypeError("Invalid lifecycle observation")
+            view = project(observation, now=time.time(), max_age=30)
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail="Lifecycle observation unavailable") from exc
+        return {"account_id": account_id, **view}
+
     @app.get("/api/v1/capabilities", dependencies=[Depends(authorized)])
     def capabilities() -> dict[str, object]:
         operations = demo_engine_inventory() if demo_mode else [item.to_dict() for item in inspect_engine()]
@@ -626,6 +645,7 @@ def create_app(
             "operations": [{**item, "workflow": operation_workflow(item["name"])}
                            for item in operations],
             "operation_manifest_version": MANIFEST_VERSION,
+            "lifecycle_status_version": 1 if lifecycle_source is not None else None,
             "structured_engine_dispatch": task_controller is not None,
             "session_monitoring": recovery_monitor is not None,
             "synthetic_demo": demo_mode,
