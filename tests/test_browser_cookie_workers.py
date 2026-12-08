@@ -318,3 +318,49 @@ def test_saved_worker_auto_retries_after_transient_outage_without_task_replay(
         for lease in leases:
             lease.close()
     assert not workers._retry_thread.is_alive()
+
+
+def test_restore_diagnostics_distinguish_supervisor_and_missing_binding(
+    monkeypatch, tmp_path, caplog,
+):
+    import json
+    import logging
+
+    import daedalus.saved_session_recovery as saved
+
+    accounts = [
+        Account("blocked", "s301-en", "Alice", "Alice", True),
+        Account("pending", "s301-en", "Bob", "Bob", True),
+        Account("missing", "s301-en", "Carol", "Carol", True),
+        Account("offline", "s302-en", "Dan", "Dan", True),
+    ]
+    owner = AccountSessionCoordinator(accounts, state_dir=tmp_path / "locks")
+    events = {
+        "blocked": {"phase": "failed", "last_reason": "token_unavailable"},
+        "pending": {"phase": "grace"},
+    }
+    workers = BrowserCookieWorkers(
+        owner, SimpleNamespace(),
+        recovery_store=SimpleNamespace(event=lambda row: events.get(row.id)),
+    )
+    monkeypatch.setattr(saved, "_email_binding",
+                        lambda row, store: "private-fixture@example.invalid")
+    monkeypatch.setattr(saved, "_world_cookie_binding",
+                        lambda row, store: None if row.id == "missing" else "secret-fixture")
+    monkeypatch.setattr(workers, "world_reachable", lambda _world: False)
+    monkeypatch.setattr(workers, "start", lambda _row: pytest.fail("Blocked restore must not start"))
+    with caplog.at_level(logging.INFO, logger="daedalus.browser_cookie_workers"):
+        result = workers.restore_saved(accounts, confirmed=True)
+    assert result == {"connected": 0, "missing_binding": 1, "unavailable": 3}
+    records = [
+        record.getMessage().split("reasons=", 1)[1] for record in caplog.records
+        if record.getMessage().startswith("Saved-session restore reasons=")
+    ]
+    assert len(records) == 1
+    assert json.loads(records[0]) == {
+        "binding_missing": 1, "supervisor_failed": 1,
+        "supervisor_owned": 1, "world_unreachable": 1,
+    }
+    assert "private-fixture@example.invalid" not in caplog.text
+    assert "secret-fixture" not in caplog.text
+    assert all(owner.status(row.id) == "not_connected" for row in accounts)
