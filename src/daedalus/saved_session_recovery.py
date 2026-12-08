@@ -7,12 +7,15 @@ may invoke the underlying engine's existing Session.from_saved(cookies_only=True
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Callable
 from typing import Protocol
 
 from daedalus.account_sessions import AccountSessionCoordinator, SessionBusyError
 from daedalus.accounts import Account
+
+logger = logging.getLogger(__name__)
 
 _SERVICE = "io.github.itshak.daedalus.saved-account-reference"
 _COOKIE_SERVICE = "io.github.itshak.daedalus.world-cookie"
@@ -239,13 +242,20 @@ def verify_restored_identity(session: object, account: Account) -> None:
             "Safe restoration requires an explicit world identifier such as s301-en"
         )
     world_number, language = match.groups()
-    if (
-        getattr(session, "logged", False) is not True
-        or str(getattr(session, "mundo", "")) != str(int(world_number))
-        or str(getattr(session, "servidor", "")).casefold() != language.casefold()
-        or str(getattr(session, "username", "")).casefold() != account.player.casefold()
-    ):
-        raise SavedSessionUnavailable("The saved session did not verify the configured identity")
+    if getattr(session, "logged", False) is not True:
+        reason = "session_not_authenticated"
+    elif str(getattr(session, "mundo", "")) != str(int(world_number)):
+        reason = "world_mismatch"
+    elif str(getattr(session, "servidor", "")).casefold() != language.casefold():
+        reason = "world_language_mismatch"
+    elif str(getattr(session, "username", "")).casefold() != account.player.casefold():
+        reason = "player_mismatch"
+    else:
+        return
+    # Do not expose the observed identity, email, cookies, or raw responses.
+    logger.warning("Session identity verification failed account_id=%r reason=%s",
+                   account.id, reason)
+    raise SavedSessionUnavailable("The saved session did not verify the configured identity")
 
 
 def probe_saved_cookies(
@@ -323,13 +333,20 @@ def _verify_and_save_world_cookie(
     restore: Callable[[Account, str, str], object],
 ) -> dict[str, str]:
     """Caller MUST hold the account lease through validation and keyring save."""
-    email = _email_binding(account, credential_store)
+    try:
+        email = _email_binding(account, credential_store)
+    except SavedSessionUnavailable:
+        logger.warning("Browser verification failed account_id=%r stage=binding_lookup", account.id)
+        raise
     session = None
     try:
+        stage = "session_open"
         try:
             session = restore(account, email, cookie)
+            stage = "identity_check"
             verify_restored_identity(session, account)
         except Exception as exc:
+            logger.warning("Browser verification failed account_id=%r stage=%s", account.id, stage)
             raise SavedSessionUnavailable(
                 "Browser world session could not verify the selected account"
             ) from exc
@@ -338,6 +355,7 @@ def _verify_and_save_world_cookie(
                 _COOKIE_SERVICE, _account_key(account), cookie,
             )
         except Exception as exc:
+            logger.warning("Browser verification failed account_id=%r stage=protected_storage", account.id)
             raise SavedSessionUnavailable("Unable to store verified world cookie in keyring") from exc
         return {"account_id": account.id, "status": "world_cookie_bound"}
     finally:
@@ -377,7 +395,11 @@ def bind_world_cookie(
         raise SavedSessionUnavailable("Import requires explicit network confirmation")
     cookie = _validated_world_cookie(value)
     _require_cookie_account(account, coordinator)
-    _email_binding(account, credential_store)
+    try:
+        _email_binding(account, credential_store)
+    except SavedSessionUnavailable:
+        logger.warning("Browser verification failed account_id=%r stage=binding_lookup", account.id)
+        raise
     try:
         with coordinator.acquire(account.id):
             return _verify_and_save_world_cookie(

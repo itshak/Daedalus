@@ -206,6 +206,8 @@ def test_router_dispatches_only_to_correct_account_and_legacy_fallback():
 
 
 def test_engine_account_descriptor_env_is_exact_and_private(tmp_path,monkeypatch):
+    config = pytest.importorskip("ikabot.config")
+    monkeypatch.setattr(config, "LOGS_DIRECTORY_FILE", str(tmp_path / "ikabot.log"))
     pytest.importorskip(
         "ikabot.helpers.ipc", reason="Bundled IkaBot engine not installed in core-only CI"
     )
@@ -225,7 +227,9 @@ def test_engine_account_descriptor_env_is_exact_and_private(tmp_path,monkeypatch
         get_ipc_file_path()
 
 
-def test_child_uses_exact_bounded_secret_pipe_only(monkeypatch,capfd):
+def test_child_uses_exact_bounded_secret_pipe_only(monkeypatch,capfd,tmp_path):
+    config = pytest.importorskip("ikabot.config")
+    monkeypatch.setattr(config, "LOGS_DIRECTORY_FILE", str(tmp_path / "ikabot.log"))
     import io
     import json
 
@@ -581,3 +585,64 @@ def test_credential_provider_exception_is_durable_and_secret_safe(system, monkey
     supervisor.tick()
     assert journal.event(account) == event
     assert not workers.starts and not controller.started
+
+
+def test_unexpected_worker_start_failure_is_terminal_and_durable(system, monkeypatch, caplog):
+    a, journal, _credentials, workers, controller, supervisor, now = system
+
+    def fail(_account):
+        raise OSError("synthetic-sensitive-startup-detail")
+
+    monkeypatch.setattr(workers, "start", fail)
+    journal.record_loss(a)
+    now[0] += 300
+    supervisor.tick()
+    event = journal.event(a)
+    assert event["phase"] == "failed"
+    assert event["last_reason"] == "worker_start_error"
+    assert event["attempts"] == 1
+    assert not controller.started
+    assert "synthetic-sensitive-startup-detail" not in caplog.text
+    assert "reason=worker_start_error" in caplog.text
+    reopened = RecoveryStore(journal.path, clock=lambda: now[0])
+    assert reopened.event(a) == event
+    assert reopened.claim_due(a, force=True) is None
+
+
+def test_concurrent_revocation_during_credential_check_does_not_abort_status_cycle(
+    system, monkeypatch,
+):
+    a, journal, credentials, workers, controller, supervisor, now = system
+
+    def revoked(_account):
+        journal.set_policy(a, enabled=False, auto_resume=False)
+        return False
+
+    monkeypatch.setattr(credentials, "available", revoked)
+    journal.record_loss(a)
+    now[0] += 300
+    supervisor.tick()
+    assert journal.event(a) is None
+    assert not journal.policy(a)["enabled"]
+    assert not workers.starts
+    assert not controller.started
+
+
+@pytest.mark.parametrize("managed", [True, False])
+def test_live_authenticated_owner_blocks_stale_recovery_attempt(system, managed):
+    a, journal, credentials, workers, controller, supervisor, now = system
+    journal.record_loss(a)
+    lease = SimpleNamespace(account=a, phase=SessionPhase.AUTHENTICATED)
+    if managed:
+        workers.running = SimpleNamespace(alive=lambda: True, lease=lease)
+    else:
+        controller.owned_sessions = lambda: (lease,)
+    workers.router = SimpleNamespace(validate_account=lambda _: True)
+    credentials.active = False
+    now[0] += 300
+    before = journal.event(a)
+    supervisor.tick()
+    assert journal.event(a) == before
+    assert journal.event(a)["attempts"] == 0
+    assert not workers.starts
+    assert not controller.started
