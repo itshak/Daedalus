@@ -524,3 +524,35 @@ def test_browser_assistance_cli_is_opt_in_and_requires_local_tty(tmp_path, monke
         main([*argv, "--confirm-read-only-network"])
     assert not_local.value.code == 2
     assert "interactive local terminal" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("override", "reason"), [
+    ({"logged": False}, "session_not_authenticated"),
+    ({"mundo": "302"}, "world_mismatch"),
+    ({"servidor": "de"}, "world_language_mismatch"),
+    ({"username": "private-email@example.invalid"}, "player_mismatch"),
+    ({"username": "DifferentPlayer"}, "player_mismatch"),
+])
+def test_identity_diagnostics_do_not_expose_observed_identity(setup, override, reason, caplog):
+    from daedalus.saved_session_recovery import verify_restored_identity
+
+    account, _owner, _keys = setup
+    session = _session()
+    for name, value in override.items():
+        setattr(session, name, value)
+    with pytest.raises(SavedSessionUnavailable, match="did not verify") as error:
+        verify_restored_identity(session, account)
+    assert f"reason={reason}" in caplog.text
+    assert "account_id='alpha'" in caplog.text
+    assert "private-email@example.invalid" not in caplog.text + str(error.value)
+    assert "DifferentPlayer" not in caplog.text + str(error.value)
+
+
+def test_player_verification_is_independent_of_email_field(setup, caplog):
+    from daedalus.saved_session_recovery import verify_restored_identity
+
+    account, _owner, _keys = setup
+    session = _session()
+    session.email = "unrelated-email@example.invalid"
+    verify_restored_identity(session, account)
+    assert "Session identity verification failed" not in caplog.text
