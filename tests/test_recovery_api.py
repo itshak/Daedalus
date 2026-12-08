@@ -220,9 +220,13 @@ def test_recovery_status_provider_exception_is_isolated(tmp_path, caplog):
                 raise OSError("synthetic-sensitive-provider-detail")
             return account.id == "beta"
 
+    controller = TaskController(
+        accounts, owner, FakeIPC(), ledger_path=tmp_path / "tasks.sqlite3",
+        recovery_store=store,
+    )
     app = create_app(accounts_path=config, api_token=TOKEN,
                      session_coordinator=owner, recovery_store=store,
-                     recovery_credentials=Credentials())
+                     task_controller=controller, recovery_credentials=Credentials())
     with TestClient(app) as client:
         result = client.get("/api/v1/recovery", headers=AUTH)
         assert result.status_code == 200

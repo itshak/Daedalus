@@ -206,6 +206,8 @@ def test_router_dispatches_only_to_correct_account_and_legacy_fallback():
 
 
 def test_engine_account_descriptor_env_is_exact_and_private(tmp_path,monkeypatch):
+    config = pytest.importorskip("ikabot.config")
+    monkeypatch.setattr(config, "LOGS_DIRECTORY_FILE", str(tmp_path / "ikabot.log"))
     pytest.importorskip(
         "ikabot.helpers.ipc", reason="Bundled IkaBot engine not installed in core-only CI"
     )
@@ -225,7 +227,9 @@ def test_engine_account_descriptor_env_is_exact_and_private(tmp_path,monkeypatch
         get_ipc_file_path()
 
 
-def test_child_uses_exact_bounded_secret_pipe_only(monkeypatch,capfd):
+def test_child_uses_exact_bounded_secret_pipe_only(monkeypatch,capfd,tmp_path):
+    config = pytest.importorskip("ikabot.config")
+    monkeypatch.setattr(config, "LOGS_DIRECTORY_FILE", str(tmp_path / "ikabot.log"))
     import io
     import json
 
