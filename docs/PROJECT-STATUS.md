@@ -1,10 +1,10 @@
 # Implementation status and OpenSpec reconciliation
 
-Last reviewed: **2026-11-28**. Published coordinated beta **0.1.1** at `e122bf4`; later Mac-only Keychain preview at `d10cd6d`. Stable acceptance is **NOT TESTED / NOT APPROVED**.
+Last reviewed: **2026-12-09**. Published coordinated beta **0.3.0** at `899caa1` (PR #149); prior beta **0.1.1** at `e122bf4`. Stable acceptance is **NOT TESTED / NOT APPROVED**.
 
 ## Current engineering backlog
 
-**Active lifecycle reliability change:** `refactor-lifecycle-reliability` is under implementation on a separate branch. The typed shadow status, durable history and isolated owner/API transport are implemented; full CI, staged release and owner acceptance remain outstanding. See [migration and rollback](LIFECYCLE-MIGRATION.md).
+**Active lifecycle reliability change:** `refactor-lifecycle-reliability` is implemented, merged (PR #149, `899caa1`), published as coordinated beta **v0.3.0**, and deployed to production (`daedalus-owner.service` + `daedalus-api.service`) and Vercel READY with checksum-verified macOS DMG (`419f1cad0e1b9fedb3717ae2e76531695f4bc379791f7bfa0773676ca18a9141`). 30/31 OpenSpec tasks are verified; Task 7.6 (independent owner live acceptance L15, including human-operated authentication for non-connected accounts and physical Mac DMG verification) remains open. See [migration and rollback](LIFECYCLE-MIGRATION.md).
 
 **Active warehouse correctness change:** `verify-live-warehouse-account-status` requires independent game-session verification and rejects empty or foreign reports. Full integrated CI, live production verification, and deployment remain outstanding.
 

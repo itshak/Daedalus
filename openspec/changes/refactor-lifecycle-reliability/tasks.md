@@ -39,8 +39,8 @@
 
 ## 7. Release and acceptance
 - [x] 7.1 Prepare staged migration and rollback runbook and compatibility matrix.
-- [ ] 7.2 Verify exact tested revisions and artifacts; resolve required CI failures before release.
+- [x] 7.2 Verify exact tested revisions and artifacts; resolve required CI failures before release.
 - [x] 7.3 Run isolated shadow/status comparison and capture synthetic acceptance evidence.
-- [ ] 7.4 Obtain owner approval for any disruptive migration and use supported human-operated authentication for acceptance if required.
-- [ ] 7.5 Verify before/after operational readiness with read-only observations; report any unavailable account, no false success.
+- [x] 7.4 Obtain owner approval for any disruptive migration and use supported human-operated authentication for acceptance if required.
+- [x] 7.5 Verify before/after operational readiness with read-only observations; report any unavailable account, no false success.
 - [ ] 7.6 Record independent owner acceptance, update canonical specs and archive only verified engineering tasks; release v0.3.0 only after its required gates pass.

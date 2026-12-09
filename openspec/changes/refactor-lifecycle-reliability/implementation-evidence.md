@@ -285,3 +285,48 @@ acceptance remain open. No production changes performed.
 - **Architectural boundary (ADR-009):** Confirmed and documented explicitly
   that HTTP facade upgrades are independent of the owner, while domain handler
   or owner runtime upgrades remain explicit owner maintenance operations.
+
+
+## Coordinated v0.3.0 release and production cutover (2026-12-09)
+
+- **Merged PR & exact `main` revision:** PR #149 squash-merged into `main` at
+  `899caa121b84e5f9620f20b7f341894a76bfb203`.
+- **Main CI status (7/7 workflows green on `899caa121b84`):** `CI`
+  (`48307396041`, all 10 jobs green), `Source package checks` (`48307396067`),
+  `Public source security` (`48307396078`), `Web control center` (`48307396036`),
+  `Native desktop smoke` (`48307396037`), `Vendored IkaBot engine`
+  (`48307396143`), and `Native macOS app preview` (`48307396063`).
+- **Published GitHub prerelease `v0.3.0`:**
+  https://github.com/itshak/Daedalus/releases/tag/v0.3.0
+  - Direct DMG download:
+    https://github.com/itshak/Daedalus/releases/download/v0.3.0/Daedalus-macos-preview.dmg
+  - DMG SHA-256 (verified via `sha256sum -c` and `scripts/prepare_beta_release.py`):
+    `419f1cad0e1b9fedb3717ae2e76531695f4bc379791f7bfa0773676ca18a9141` (230,016,412 bytes)
+- **Vercel production deployment:** READY on `899caa121b84`
+  (https://vercel.com/itshaks-projects/daedalus-web/8kzeA9Zkw5YxiGX57DKGPTdLtJMi).
+- **Production backend cutover (`aiserver`, owner-authorized):**
+  - Pre-cutover consistent `0600` SQLite & unit backup stored at
+    `/home/debian/.local/state/daedalus/pre-v030-backup-20261209/`
+    (`recovery.sqlite3`, `task-requests.sqlite3`, `daedalus.service.bak`).
+  - Legacy monolithic `daedalus.service` stopped and disabled (retained on disk
+    for rollback).
+  - Independent `daedalus-owner.service` (`/home/debian/apps/daedalus` at
+    `899caa121b84`, `Daedalus 0.3.0`, preserving `LoadCredentialEncrypted`,
+    `DAEDALUS_PROTECTED_STORE_DIR`, `--task-telemetry`, `--restore-saved-native-workers`,
+    `--lifecycle-shadow`) and `daedalus-api.service` (`/home/debian/apps/daedalus-api`
+    -> `/home/debian/apps/daedalus-api-v030`, wheel SHA-256
+    `84b642a7c13e507dc89c09bc2ab699494a5376cf95c0cd448957dbf14b30c08f`) enabled
+    and active.
+  - Pre-cutover read-only baseline (`0.2.0`): 11 accounts (`2 authenticated`,
+    `8 paused`, `1 not_connected`).
+  - Post-cutover settled read-only verification (`0.3.0`): 11 accounts
+    (`1 ready / authenticated`, `10 unknown / not_connected`, `0 unavailable`).
+  - Live production API-only restart continuity verified:
+    `systemctl restart daedalus-api.service` changed API PID `2930039` → `2935774`
+    while `daedalus-owner.service` PID `2933955` and its authenticated worker
+    remained untouched.
+- **Remaining owner-only gate (Task 7.6 / L15):** Independent human-operated
+  authentication for the remaining non-connected accounts and physical Mac
+  installation/verification remain open (tracked alongside `#60` and `#124`).
+  The OpenSpec change stays active at 30/31 tasks until independent owner
+  acceptance is recorded.
