@@ -133,3 +133,26 @@ Local synthetic evidence:
 Tasks are checked only where local engineering evidence covers the stated item.
 The change remains active. No production account login, cutover, archive or
 version publication is authorized by these results.
+
+
+## Follow-up CI and branch reconciliation (2026-12-09)
+
+At remote head 598b1bf, PR #149 reported 21 successful checks, no failures,
+and one running macOS preview application build. All nine Python matrix
+jobs, both vendored engine jobs, native UI checks, web build/browser tests,
+source secret scan, dependency audit, package check and strict OpenSpec passed.
+This supersedes the earlier local suite timeouts for that exact tested revision.
+Do not infer results for later commits.
+
+Remote main 7852c35 and installed source d418973 are ancestors of HEAD.
+The diagnostic branches recovery-status-isolation (49c9739) and
+recovery-live-owner-diagnostics (920c2c3) have no unmerged commits.
+Git patch-equivalence check identifies exact-identity-diagnostics 25c8d3e and
+recovery-failure-observability f2f2375 as already present (- in git cherry).
+No duplicate cherry-pick is warranted. The stale local origin/main ref is
+not the remote main baseline; verify again before merge.
+
+Added a focused synthetic API regression covering public liveness,
+authenticated aggregate readiness, partial source failure, account index
+preservation and legacy status independence. Production migration and
+independent acceptance remain unperformed.

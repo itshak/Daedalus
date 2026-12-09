@@ -2,7 +2,7 @@
 
 ## 1. Baseline and consolidation
 - [ ] 1.1 Inventory current lifecycle owners, API contracts, service units, SQLite schemas and active OpenSpec changes.
-- [ ] 1.2 Reconcile outstanding diagnostic/status branches against main and deployed revisions; record CI failures and required fixes.
+- [x] 1.2 Reconcile outstanding diagnostic/status branches against main and deployed revisions; record CI failures and required fixes.
 - [x] 1.3 Add ADR-009 on independent local service lifecycle, authority and compatibility; approve dependency spike results.
 - [x] 1.4 Write synthetic incident reproductions for stale failed history, live owner conflict and false readiness.
 

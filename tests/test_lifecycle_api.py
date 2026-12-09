@@ -92,3 +92,40 @@ def test_scope_must_be_fixed_and_demo_isolated(account_file):
                    enable_account_editing=True, lifecycle_source=source)
     with pytest.raises(ValueError, match="Synthetic demo"):
         create_app(demo_mode=True, api_token=TOKEN, lifecycle_source=source)
+
+
+def test_readiness_distinguishes_responsive_owner_from_account_availability(account_file):
+    account_file.write_text(account_file.read_text() +
+                            '\n[[accounts]]\nid = "beta"\nworld = "s302-en"\nplayer = "Other"\n')
+    seen = []
+
+    def source(account):
+        seen.append(account.id)
+        if account.id == "beta":
+            raise OSError("synthetic unavailable database")
+        return Observation(
+            1, time.time(), Desired.RUNNING, Process.RUNNING,
+            Authentication.VERIFIED, Policy.ENABLED, CredentialAvailability.UNKNOWN,
+        )
+
+    with TestClient(create_app(
+        accounts_path=account_file, api_token=TOKEN, lifecycle_source=source,
+    )) as client:
+        assert client.get("/api/v1/liveness").json() == {
+            "service": "daedalus-owner", "live": True,
+        }
+        assert client.get("/api/v1/readiness").status_code == 401
+        assert seen == []
+        result = client.get("/api/v1/readiness", headers=HEADERS)
+        assert result.status_code == 200
+        assert result.json() == {
+            "version": 1, "controller": "responsive",
+            "accounts": {"ready": 1, "unavailable": 0, "unknown": 1},
+            "observation_enabled": True,
+        }
+        rows = client.get("/api/v1/accounts", headers=HEADERS).json()["accounts"]
+        assert {row["id"]: row["lifecycle"]["readiness"] for row in rows} == {
+            "alpha": "ready", "beta": "unknown",
+        }
+        assert all(row["session_status"] == "not_connected" for row in rows)
+        assert "synthetic unavailable database" not in result.text
