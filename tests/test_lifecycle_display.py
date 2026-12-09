@@ -63,6 +63,11 @@ def test_client_freshness_decay_multi_account_isolation_and_warehouse_retention(
     assert display_session(account_a, now=1025) == "authenticated"
     assert display_session(account_a, now=1031) == "unknown"
     assert lifecycle_display(account_a, received_age=31)["freshness"] == "stale"
+    # Observation already approaching expiration when received decays within remaining_ttl.
+    nearly_expired = {**account_a, "lifecycle": {**ready(), "remaining_ttl": 4.0}}
+    assert display_session(nearly_expired, received_age=3.0) == "authenticated"
+    assert display_session(nearly_expired, received_age=5.0) == "unknown"
+    assert lifecycle_display(nearly_expired, received_age=5.0)["freshness"] == "stale"
 
     # Real desktop views: unavailable account does not invalidate unrelated account,
     # stale client-side observations degrade to unknown, and warehouse snapshots survive.

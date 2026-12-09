@@ -32,6 +32,10 @@ test("stale observations decay on client clock and accounts remain isolated",()=
  assert.equal(sessionIndicator(account,{now:1031}),null);
  assert.equal(lifecycleDisplay(account,{receivedAge:31}).freshness,"stale");
  assert.equal(sessionDisplay(account,{receivedAge:31}),"unknown");
+ const nearlyExpired={...account,lifecycle:{...ready,remaining_ttl:4}};
+ assert.equal(sessionDisplay(nearlyExpired,{receivedAge:3}),"authenticated");
+ assert.equal(sessionDisplay(nearlyExpired,{receivedAge:5}),"unknown");
+ assert.equal(lifecycleDisplay(nearlyExpired,{receivedAge:5}).freshness,"stale");
  const unavailable={session_status:"authenticated",lifecycle:{...ready,process:"stopped",authentication:"unknown",readiness:"unavailable",reason:"process_stopped"}};
  assert.equal(sessionIndicator(account,{receivedAge:5}),true);
  assert.equal(sessionIndicator(unavailable,{receivedAge:5}),null);

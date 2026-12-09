@@ -18,7 +18,14 @@ export function lifecycleDisplay(account:Account, opts:FreshnessOptions={}):Life
   if(typeof v.observed_at==="number"&&Number.isFinite(v.observed_at)&&v.observed_at>=0&&v.observed_at<=253402300799)result.observed_at=v.observed_at;
   if(v.freshness!=="fresh"||result.observed_at===null)return result;
   const maxAge=opts.maxAge??30;
-  if((opts.receivedAge!==undefined&&(!Number.isFinite(opts.receivedAge)||opts.receivedAge<0||opts.receivedAge>maxAge))||
+  let effectiveMax=maxAge;
+  if(Object.hasOwn(v,"remaining_ttl")){
+    if(typeof v.remaining_ttl!=="number"||!Number.isFinite(v.remaining_ttl)||v.remaining_ttl<0){
+      result.freshness="stale";result.reason="stale_observation";return result;
+    }
+    effectiveMax=Math.min(maxAge,v.remaining_ttl);
+  }
+  if((opts.receivedAge!==undefined&&(!Number.isFinite(opts.receivedAge)||opts.receivedAge<0||opts.receivedAge>effectiveMax))||
      (opts.now!==undefined&&(!Number.isFinite(opts.now)||opts.now-result.observed_at<0||opts.now-result.observed_at>maxAge))){
     result.freshness="stale";result.reason="stale_observation";return result;
   }

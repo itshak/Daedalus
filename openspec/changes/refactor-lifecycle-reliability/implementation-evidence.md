@@ -243,3 +243,45 @@ CI or a properly provisioned local synthetic browser. Do not claim success
 for the new revision until CI completes. The release manifest, exact new
 artifact verification, actual independent systemd staging and owner
 acceptance remain open. No production changes performed.
+
+
+## Real browser E2E, remaining_ttl freshness decay, and isolated systemd staging (2026-12-09)
+
+- **Commit `9a9fe6e` CI verification:** All **22/22** applicable GitHub Actions
+  checks passed (including `Web control center / verify-web` and
+  `Build unsigned-preview Daedalus.app`).
+- **Local real Chromium Playwright E2E:** Executed
+  `DAEDALUS_RUN_WEB_E2E=1 pytest tests/test_web_browser_e2e.py::test_lifecycle_observation_changes_in_real_accounts_view`
+  against the actual built Next.js application and Chromium (`chromium-1255`):
+  **1 passed in 3.33s** (fresh → expired transition, explicit stale status,
+  independent multi-account status, and legacy compatibility).
+- **Approaching-expiration client freshness (`remaining_ttl`):** Added
+  additive `remaining_ttl` to `lifecycle_observation.project()` and clamped
+  client-side `received_age` against `min(max_age, remaining_ttl)` in both
+  `lifecycle_display.py` and `apps/web/lib/lifecycle-display.ts` so
+  observations already nearing expiration when received cannot remain displayed
+  as current past their true freshness window.
+- **Actual isolated systemd integration test (`aiserver`, Linux systemd):**
+  Provisioned temporary isolated staging units `daedalus-stage-owner.service`
+  and `daedalus-stage-api.service` (`User=debian`, `Group=debian`, `UMask=0077`,
+  `KillMode=control-group`, `After=daedalus-stage-owner.service` ordering only)
+  with private temporary runtime directory `/tmp/dd-systemd-stage-*` and 2
+  synthetic worker child processes:
+  - `systemctl restart daedalus-stage-api.service`: API `MainPID` changed
+    (`2807439` → `2807698`), owner `MainPID` (`2807409`) and both worker PIDs
+    (`[2807581, 2807582]`) remained **100% identical**.
+  - `systemctl stop daedalus-stage-api.service`: API became `inactive` while
+    owner stayed `active` with identical `MainPID` and live workers.
+  - API upgrade (`v1` → `v2`) and rollback (`v2` → `v1`) via `daemon-reload` +
+    start/restart preserved owner `MainPID` and both worker PIDs identically.
+  - `systemctl stop daedalus-stage-owner.service`: API `/api/v1/liveness`
+    remained `200 {"service": "daedalus-api", "live": true}` while domain
+    endpoint returned `503 Owner unavailable; request outcome may be unknown`.
+  - Cleanup removed both staging units and temp dirs; production
+    `daedalus.service` (`MainPID 3252834`) remained untouched throughout.
+- **Version alignment for v0.3.0:** Updated `pyproject.toml`,
+  `src/daedalus/__init__.py`, `apps/web/package.json`, `apps/web/package-lock.json`,
+  and `CHANGELOG.md` to `0.3.0`.
+- **Architectural boundary (ADR-009):** Confirmed and documented explicitly
+  that HTTP facade upgrades are independent of the owner, while domain handler
+  or owner runtime upgrades remain explicit owner maintenance operations.

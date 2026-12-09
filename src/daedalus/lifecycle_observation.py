@@ -123,7 +123,8 @@ def project(observation: Observation | None, *, now: float, max_age: float) -> d
         result.update(freshness="stale", reason=Reason.STALE)
         return result
     result.update(
-        freshness="fresh", desired=observation.desired, process=observation.process,
+        freshness="fresh", remaining_ttl=round(max(0.0, max_age - age), 3),
+        desired=observation.desired, process=observation.process,
         policy=observation.policy, credentials=observation.credentials,
         reason=observation.reason,
     )

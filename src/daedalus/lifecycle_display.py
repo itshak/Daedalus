@@ -33,7 +33,15 @@ def lifecycle_display(
         result["observed_at"] = observed_at
     if freshness != "fresh" or result["observed_at"] is None:
         return result
-    if (received_age is not None and (not math.isfinite(received_age) or received_age < 0 or received_age > max_age)) or (
+    effective_max = max_age
+    if "remaining_ttl" in raw:
+        ttl = raw["remaining_ttl"]
+        if type(ttl) not in (int, float) or not math.isfinite(ttl) or ttl < 0:
+            result["freshness"] = "stale"
+            result["reason"] = "stale_observation"
+            return result
+        effective_max = min(max_age, float(ttl))
+    if (received_age is not None and (not math.isfinite(received_age) or received_age < 0 or received_age > effective_max)) or (
         now is not None and (not math.isfinite(now) or now - result["observed_at"] < 0 or now - result["observed_at"] > max_age)
     ):
         result["freshness"] = "stale"

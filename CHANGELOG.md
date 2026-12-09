@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0 — lifecycle reliability and independent service lifetime
+
+- Separated local owner runtime (`daedalus serve --owner-socket`) from the independently restartable HTTP API facade (`daedalus gateway`) over a fixed, owner-only POSIX Unix socket, with independent Linux systemd service units (`daedalus-owner.service` and `daedalus-api.service`). Facade-only restarts, upgrades, and rollbacks preserve owner and worker processes; domain handler or owner runtime updates remain explicit maintenance operations (ADR-009).
+- Added typed, identity-scoped, generation-fenced lifecycle observations (`lifecycle_observations`, `lifecycle_generations`) and immutable historical recovery-attempt records (`recovery_attempt_history`) as additive SQLite schema-v2 extensions.
+- Added distinct read-only `/api/v1/liveness`, `/api/v1/readiness`, `/api/v1/metrics`, and `/api/v1/accounts/{id}/lifecycle` endpoints separating controller responsiveness from independently verified account availability, with bounded sanitized per-component metrics.
+- Added client-side freshness decay (`remaining_ttl` + receipt age) in both native desktop and Next.js web clients so stale observations degrade to unknown rather than remaining displayed as current, while preserving previously retrieved warehouse snapshots and legacy API fallback.
+- Verified with synthetic subprocess, Hypothesis stateful, fault-injection, real Chromium Playwright browser E2E, and isolated Linux systemd staging restart/stop/upgrade/rollback tests.
+
 ## 0.2.0 — coordinated beta candidate
 
 - Durable task monitoring with scoped lifecycle, execution runs, evidence-aware progress and partial/unknown states in web and native clients.
