@@ -146,7 +146,7 @@ def test_delayed_observation_rejected_after_invalidation_and_restart(tmp_path):
     account = Account("alpha", "s301-en", "SyntheticPlayer", "Alpha", True)
     store = RecoveryStore(tmp_path / "recovery.sqlite", clock=lambda: 100.0)
     assert store.publish_lifecycle_observation(
-        account, observed_at=100.0, desired=Desired.RUNNING, process=Process.RUNNING,
+        account, generation=store.lifecycle_generation(account), observed_at=100.0, desired=Desired.RUNNING, process=Process.RUNNING,
         authentication=Authentication.VERIFIED, credentials=CredentialAvailability.UNKNOWN,
         reason=Reason.NONE,
     )
@@ -154,19 +154,19 @@ def test_delayed_observation_rejected_after_invalidation_and_restart(tmp_path):
     assert store.lifecycle_observation(account) is None
     # A delayed observation from before or at the invalidated timestamp MUST be rejected.
     assert not store.publish_lifecycle_observation(
-        account, observed_at=99.0, desired=Desired.RUNNING, process=Process.RUNNING,
+        account, generation=store.lifecycle_generation(account), observed_at=99.0, desired=Desired.RUNNING, process=Process.RUNNING,
         authentication=Authentication.VERIFIED, credentials=CredentialAvailability.UNKNOWN,
         reason=Reason.NONE,
     )
     assert not store.publish_lifecycle_observation(
-        account, observed_at=100.0, desired=Desired.RUNNING, process=Process.RUNNING,
+        account, generation=store.lifecycle_generation(account), observed_at=100.0, desired=Desired.RUNNING, process=Process.RUNNING,
         authentication=Authentication.VERIFIED, credentials=CredentialAvailability.UNKNOWN,
         reason=Reason.NONE,
     )
     assert store.lifecycle_observation(account) is None
     # Only a strictly newer observation is accepted, advancing the monotonic revision.
     assert store.publish_lifecycle_observation(
-        account, observed_at=101.0, desired=Desired.RUNNING, process=Process.RUNNING,
+        account, generation=store.lifecycle_generation(account), observed_at=101.0, desired=Desired.RUNNING, process=Process.RUNNING,
         authentication=Authentication.VERIFIED, credentials=CredentialAvailability.UNKNOWN,
         reason=Reason.NONE,
     )
@@ -342,7 +342,7 @@ def test_local_request_idempotency_and_immutable_history_vs_verified_observation
     store.outcome(account, loss["epoch"], success=False, reason="token_unavailable")
     # Later, a newer verified observation is published.
     assert store.publish_lifecycle_observation(
-        account, observed_at=150.0, desired=Desired.RUNNING, process=Process.RUNNING,
+        account, generation=store.lifecycle_generation(account), observed_at=150.0, desired=Desired.RUNNING, process=Process.RUNNING,
         authentication=Authentication.VERIFIED, credentials=CredentialAvailability.AVAILABLE,
         reason=Reason.NONE,
     )
@@ -378,12 +378,12 @@ def test_liveness_readiness_availability_and_component_metrics(tmp_path):
                                 recovery_store=store)
     now = time.time()
     store.publish_lifecycle_observation(
-        alpha, observed_at=now, desired=Desired.RUNNING, process=Process.RUNNING,
+        alpha, generation=store.lifecycle_generation(alpha), observed_at=now, desired=Desired.RUNNING, process=Process.RUNNING,
         authentication=Authentication.VERIFIED, credentials=CredentialAvailability.AVAILABLE,
         reason=Reason.NONE,
     )
     store.publish_lifecycle_observation(
-        beta, observed_at=now, desired=Desired.RUNNING, process=Process.STOPPED,
+        beta, generation=store.lifecycle_generation(beta), observed_at=now, desired=Desired.RUNNING, process=Process.STOPPED,
         authentication=Authentication.UNKNOWN, credentials=CredentialAvailability.UNAVAILABLE,
         reason=Reason.PROCESS_STOPPED,
     )
@@ -437,7 +437,7 @@ def test_database_interruption_rolls_back_atomically_without_receipt_loss(tmp_pa
     store.set_policy(account, enabled=True, auto_resume=True, grace_seconds=60)
     job_id = store.capture_started(account, "alertAttacks", {"interval": 60}, "task-orig")
     assert store.publish_lifecycle_observation(
-        account, observed_at=100.0, desired=Desired.RUNNING, process=Process.RUNNING,
+        account, generation=store.lifecycle_generation(account), observed_at=100.0, desired=Desired.RUNNING, process=Process.RUNNING,
         authentication=Authentication.VERIFIED, credentials=CredentialAvailability.UNKNOWN,
         reason=Reason.NONE,
     )
@@ -469,7 +469,7 @@ def test_database_interruption_rolls_back_atomically_without_receipt_loss(tmp_pa
 
     with patch.object(store, "_db", side_effect=lambda: FailingConn(real_db())), pytest.raises(sqlite3.OperationalError):
         store.publish_lifecycle_observation(
-            account, observed_at=105.0, desired=Desired.RUNNING, process=Process.STOPPED,
+            account, generation=store.lifecycle_generation(account), observed_at=105.0, desired=Desired.RUNNING, process=Process.STOPPED,
             authentication=Authentication.UNKNOWN, credentials=CredentialAvailability.UNKNOWN,
             reason=Reason.PROCESS_STOPPED,
         )
@@ -578,7 +578,7 @@ def test_read_only_observation_never_authorizes_login_or_dispatch(tmp_path):
     store = RecoveryStore(tmp_path / "recovery.sqlite", clock=lambda: 100.0)
     store.set_policy(account, enabled=False, auto_resume=False, grace_seconds=60)
     store.publish_lifecycle_observation(
-        account, observed_at=100.0, desired=Desired.RUNNING, process=Process.RUNNING,
+        account, generation=store.lifecycle_generation(account), observed_at=100.0, desired=Desired.RUNNING, process=Process.RUNNING,
         authentication=Authentication.VERIFIED, credentials=CredentialAvailability.AVAILABLE,
         reason=Reason.NONE,
     )

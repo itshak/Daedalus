@@ -415,17 +415,26 @@ class RecoverySupervisor:
         self._wake.set()
         return {"account_id":account.id,"status":"queued"}
 
+    def _observation_generation(self, account: Account) -> int | None:
+        if not self.observe_lifecycle or self._stop.is_set():
+            return None
+        try:
+            return self.store.lifecycle_generation(account)
+        except Exception:  # noqa: BLE001 - observation failure cannot change existing authority
+            logger.warning("Lifecycle observation unavailable")
+            return None
+
     def _publish_observation(
-        self, account: Account, *, observed_at: float, process: Process,
+        self, account: Account, *, generation: int | None, observed_at: float, process: Process,
         authentication: Authentication = Authentication.UNKNOWN,
         reason: Reason = Reason.NONE,
     ) -> None:
         """Project existing verification evidence; never perform another game probe."""
-        if not self.observe_lifecycle or self._stop.is_set():
+        if not self.observe_lifecycle or self._stop.is_set() or generation is None:
             return
         try:
             self.store.publish_lifecycle_observation(
-                account, observed_at=observed_at,
+                account, generation=generation, observed_at=observed_at,
                 desired=Desired.RUNNING if account.enabled else Desired.STOPPED,
                 process=process, authentication=authentication,
                 credentials=CredentialAvailability.UNKNOWN, reason=reason,
@@ -434,6 +443,7 @@ class RecoverySupervisor:
             logger.warning("Lifecycle observation unavailable")
 
     def _observe(self, account: Account) -> None:
+        generation = self._observation_generation(account)
         observed_at = self._clock()
         worker=self.workers.get(account)
         if worker is None:
@@ -443,13 +453,13 @@ class RecoverySupervisor:
                            if lease.account==account),None)
             if (existing is None or existing.phase not in (
                 SessionPhase.AUTHENTICATED,SessionPhase.NEEDS_ASSISTANCE)):
-                self._publish_observation(account, observed_at=observed_at, process=Process.UNKNOWN)
+                self._publish_observation(account, generation=generation, observed_at=observed_at, process=Process.UNKNOWN)
                 return
         else:
             existing=worker.lease
         # A dead managed worker is definitive loss, not a transient timeout.
         if worker is not None and not worker.alive():
-            self._publish_observation(account, observed_at=observed_at, process=Process.STOPPED)
+            self._publish_observation(account, generation=generation, observed_at=observed_at, process=Process.STOPPED)
             if existing.phase is SessionPhase.AUTHENTICATED:
                 existing.transition(SessionPhase.NEEDS_ASSISTANCE)
             self.store.record_loss(account)
@@ -462,7 +472,7 @@ class RecoverySupervisor:
             # Break the consecutive-negative sequence without authorizing login.
             self._suspected.pop(account.id,None)
             self._publish_observation(
-                account, observed_at=observed_at,
+                account, generation=generation, observed_at=observed_at,
                 process=Process.RUNNING if worker is not None and worker.alive() else Process.UNKNOWN,
                 reason=Reason.VERIFICATION_UNAVAILABLE,
             )
@@ -474,14 +484,14 @@ class RecoverySupervisor:
                 and (worker is None or worker.alive())
             )
             self._publish_observation(
-                account, observed_at=observed_at,
+                account, generation=generation, observed_at=observed_at,
                 process=Process.RUNNING if verified or (worker is not None and worker.alive()) else Process.UNKNOWN,
                 authentication=Authentication.VERIFIED if verified else Authentication.UNKNOWN,
                 reason=Reason.NONE if verified else Reason.VERIFICATION_UNAVAILABLE,
             )
             return
         self._publish_observation(
-            account, observed_at=observed_at,
+            account, generation=generation, observed_at=observed_at,
             process=Process.RUNNING if worker is not None and worker.alive() else Process.UNKNOWN,
             authentication=Authentication.REJECTED if valid is False else Authentication.UNKNOWN,
             reason=Reason.VERIFICATION_REJECTED if valid is False else Reason.VERIFICATION_UNAVAILABLE,
@@ -681,7 +691,10 @@ class RecoverySupervisor:
         """One bounded reconciliation cycle; called only in backend thread/tests."""
         for account in self.accounts.values():
             if not account.enabled:
-                self._publish_observation(account, observed_at=self._clock(), process=Process.UNKNOWN)
+                self._publish_observation(
+                    account, generation=self._observation_generation(account),
+                    observed_at=self._clock(), process=Process.UNKNOWN,
+                )
                 continue
             try:
                 self._observe(account)

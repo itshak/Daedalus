@@ -109,6 +109,11 @@ class RecoveryStore:
                     valid INTEGER NOT NULL DEFAULT 1,
                     PRIMARY KEY(account_id, identity)
                 );
+                CREATE TABLE IF NOT EXISTS lifecycle_generations(
+                    account_id TEXT NOT NULL, identity TEXT NOT NULL,
+                    generation INTEGER NOT NULL,
+                    PRIMARY KEY(account_id, identity)
+                );
                 CREATE TABLE IF NOT EXISTS recovery_attempt_history(
                     account_id TEXT NOT NULL, identity TEXT NOT NULL,
                     epoch TEXT NOT NULL, attempt INTEGER NOT NULL,
@@ -215,6 +220,10 @@ class RecoveryStore:
         }
 
     def _invalidate_lifecycle(self, conn, account: Account) -> None:
+        conn.execute("""INSERT INTO lifecycle_generations(account_id,identity,generation)
+            VALUES(?,?,1) ON CONFLICT(account_id,identity) DO UPDATE SET
+            generation=lifecycle_generations.generation+1""",
+            (account.id, identity(account)))
         cursor = conn.execute(
             "UPDATE lifecycle_observations SET valid=0 WHERE account_id=? AND identity=?",
             (account.id, identity(account)),
@@ -459,14 +468,32 @@ class RecoveryStore:
         with self._mutex:
             return dict(self._lifecycle_metrics)
 
+    @staticmethod
+    def _lifecycle_generation(conn, account: Account) -> int:
+        row = conn.execute(
+            "SELECT generation FROM lifecycle_generations WHERE account_id=? AND identity=?",
+            (account.id, identity(account)),
+        ).fetchone()
+        return int(row["generation"]) if row is not None else 0
+
+    def lifecycle_generation(self, account: Account) -> int:
+        # Capture before verification. Policy/startup invalidation increments it
+        # in the same transaction that marks existing evidence invalid.
+        with self._mutex, self._db() as conn:
+            return self._lifecycle_generation(conn, account)
+
     def publish_lifecycle_observation(
-        self, account: Account, *, observed_at: float, desired: Desired,
+        self, account: Account, *, generation: int, observed_at: float, desired: Desired,
         process: Process, authentication: Authentication,
         credentials: CredentialAvailability, reason: Reason,
     ) -> bool:
         """Trusted local observer only; never updates policy, jobs or receipts."""
         with self._mutex, self._db() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            if generation != self._lifecycle_generation(conn, account):
+                conn.rollback()
+                self._lifecycle_metrics["rejected_stale"] += 1
+                return False
             previous = conn.execute(
                 "SELECT revision,observed_at,valid FROM lifecycle_observations "
                 "WHERE account_id=? AND identity=?", (account.id, identity(account)),

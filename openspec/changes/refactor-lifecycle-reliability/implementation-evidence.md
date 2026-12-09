@@ -219,3 +219,27 @@ independent acceptance remain unperformed.
 - **L15 (Operational acceptance)**: NOT RUN / BLOCKED on explicit owner
   maintenance approval for the disruptive `daedalus.service` cutover and
   independent owner acceptance. Tasks 7.4, 7.5, and 7.6 remain unchecked.
+
+
+## Follow-up observation fence and browser gate
+
+At baseline 2880f3a73d82ff16ff57e7af560e4de219171302 all 22 applicable
+GitHub checks succeeded; direct DMG publication was skipped. The macOS
+artifact workflow 48198007573 confirmed that exact head and two unexpired
+artifacts. GitHub's archive digests (not the embedded DMG file hash):
+- Daedalus-macos-app-preview: sha256:33f03532177880865b5243b6b01938e188f7e4874f785ef7c9d3f4f27a9c95e8
+- Daedalus-macos-dmg: sha256:038658f7243f28763de2459adc664cd235d203cc41118504c515d535fda82574
+
+The prior timestamp-only fence missed an in-flight observation that started
+after the previous publication but before a policy/startup invalidation.
+An additive identity-scoped lifecycle_generations table now increments
+transactionally with each invalidation. The observer captures generation
+before verification, and publication rejects stale generations even if the
+timestamp is newer or no earlier observation exists. No authorization or
+dispatch changes. Focused synthetic regression: 96 passed, Ruff passed.
+Added a real browser test for fresh, expired, stale and legacy account rows;
+local Chromium is absent, so execution of the new browser test is pending
+CI or a properly provisioned local synthetic browser. Do not claim success
+for the new revision until CI completes. The release manifest, exact new
+artifact verification, actual independent systemd staging and owner
+acceptance remain open. No production changes performed.
