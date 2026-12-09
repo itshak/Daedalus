@@ -9,12 +9,13 @@ from __future__ import annotations
 import json
 import logging
 import os
-import signal
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
+
+from filelock import FileLock, Timeout
 
 from daedalus.account_sessions import (
     AccountSessionCoordinator,
@@ -23,6 +24,14 @@ from daedalus.account_sessions import (
 )
 from daedalus.accounts import Account
 from daedalus.engine_ipc import ControlledIPCClient, EngineIPCUnavailable
+from daedalus.lifecycle_observation import (
+    Authentication,
+    CredentialAvailability,
+    Desired,
+    Process,
+    Reason,
+)
+from daedalus.local_process import LocalChild, LocalProcessError
 from daedalus.recovery_credentials import (
     RecoveryCredentials,
     RecoveryCredentialsUnavailable,
@@ -108,28 +117,21 @@ class ManagedAccountWorker:
         self.account = account
         self.descriptor = descriptor
         self.process = process
+        self._child = LocalChild(process)
         self.lease = lease
         self.router = router
         self._stopped = False
 
     def alive(self) -> bool:
-        return self.process.poll() is None
+        return self._child.alive()
 
     def stop(self) -> None:
         if self._stopped:
             return
         self.router.drop(self.account.id)
-        # Stop all Gameforge task descendants, not merely the IkaBot parent.
-        if os.name == "posix":
-            try:
-                os.killpg(self.process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        elif self.process.poll() is None:
-            self.process.kill()
         try:
-            self.process.wait(timeout=5)
-        except subprocess.TimeoutExpired as exc:
+            self._child.stop()
+        except LocalProcessError as exc:
             raise RecoveryWorkerError("Recovery worker cleanup is uncertain") from exc
         self.descriptor.unlink(missing_ok=True)
         self._stopped = True
@@ -293,14 +295,14 @@ class RecoveryWorkers:
 
     def close(self) -> None:
         with self._mutex:
-            for item in tuple(self._workers.values()):
+            for aid, item in tuple(self._workers.items()):
                 try:
                     item.stop()
                 except (OSError,RecoveryWorkerError):
                     logger.warning("Account worker shutdown could not be verified")
                 else:
                     item.lease.close()
-            self._workers.clear()
+                    del self._workers[aid]
 
 
 class RecoverySupervisor:
@@ -309,7 +311,7 @@ class RecoverySupervisor:
     def __init__(self, accounts: list[Account], store: RecoveryStore,
                  workers: RecoveryWorkers, controller: TaskController,
                  credentials: RecoveryCredentials, *,
-                 clock=None, poll_seconds: float = 30.0):
+                 clock=None, poll_seconds: float = 30.0, observe_lifecycle: bool = False):
         self.accounts={a.id:a for a in accounts}
         self.store=store
         self.workers=workers
@@ -317,6 +319,9 @@ class RecoverySupervisor:
         self.credentials=credentials
         self._clock=clock or time.time
         self.poll_seconds=poll_seconds
+        self.observe_lifecycle = observe_lifecycle
+        self._lifecycle_lock = (FileLock(str(store.path) + ".lifecycle-writer.lock", thread_local=False)
+                                if observe_lifecycle else None)
         self._stop=threading.Event()
         self._wake=threading.Event()
         self._thread: threading.Thread | None=None
@@ -325,6 +330,26 @@ class RecoverySupervisor:
         self._mutex=threading.RLock()
 
     def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        if self._lifecycle_lock is not None:
+            try:
+                self._lifecycle_lock.acquire(timeout=0)
+            except Timeout as exc:
+                raise RecoveryWorkerError("Lifecycle observation writer already active") from exc
+            try:
+                self.store.invalidate_lifecycle_observations(list(self.accounts.values()))
+            except BaseException:
+                self._lifecycle_lock.release()
+                raise
+        try:
+            self._start_runtime()
+        except BaseException:
+            if self._lifecycle_lock is not None:
+                self._lifecycle_lock.release()
+            raise
+
+    def _start_runtime(self) -> None:
         self.store.protect_after_restart(list(self.accounts.values()))
         # A verified prior recovery or a durable accepted warehouse start
         # proves prior authenticated ownership. A policy alone never does.
@@ -365,8 +390,14 @@ class RecoverySupervisor:
         self._wake.set()
         if self._thread is not None:
             self._thread.join(timeout=3)
-            self._thread=None
+            if not self._thread.is_alive():
+                self._thread=None
         self.workers.close()
+        if self._lifecycle_lock is not None and self._thread is None:
+            try:
+                self.store.invalidate_lifecycle_observations(list(self.accounts.values()))
+            finally:
+                self._lifecycle_lock.release()
 
     def request_now(self, account: Account) -> dict[str,str]:
         """Queue a single forced attempt; HTTP never waits on game networking."""
@@ -384,7 +415,36 @@ class RecoverySupervisor:
         self._wake.set()
         return {"account_id":account.id,"status":"queued"}
 
+    def _observation_generation(self, account: Account) -> int | None:
+        if not self.observe_lifecycle or self._stop.is_set():
+            return None
+        try:
+            return self.store.lifecycle_generation(account)
+        except Exception:  # noqa: BLE001 - observation failure cannot change existing authority
+            logger.warning("Lifecycle observation unavailable")
+            return None
+
+    def _publish_observation(
+        self, account: Account, *, generation: int | None, observed_at: float, process: Process,
+        authentication: Authentication = Authentication.UNKNOWN,
+        reason: Reason = Reason.NONE,
+    ) -> None:
+        """Project existing verification evidence; never perform another game probe."""
+        if not self.observe_lifecycle or self._stop.is_set() or generation is None:
+            return
+        try:
+            self.store.publish_lifecycle_observation(
+                account, generation=generation, observed_at=observed_at,
+                desired=Desired.RUNNING if account.enabled else Desired.STOPPED,
+                process=process, authentication=authentication,
+                credentials=CredentialAvailability.UNKNOWN, reason=reason,
+            )
+        except Exception:  # noqa: BLE001 - shadow status cannot change recovery authority
+            logger.warning("Lifecycle observation unavailable")
+
     def _observe(self, account: Account) -> None:
+        generation = self._observation_generation(account)
+        observed_at = self._clock()
         worker=self.workers.get(account)
         if worker is None:
             # Existing sessions attached through the previous task controller
@@ -393,11 +453,13 @@ class RecoverySupervisor:
                            if lease.account==account),None)
             if (existing is None or existing.phase not in (
                 SessionPhase.AUTHENTICATED,SessionPhase.NEEDS_ASSISTANCE)):
+                self._publish_observation(account, generation=generation, observed_at=observed_at, process=Process.UNKNOWN)
                 return
         else:
             existing=worker.lease
         # A dead managed worker is definitive loss, not a transient timeout.
         if worker is not None and not worker.alive():
+            self._publish_observation(account, generation=generation, observed_at=observed_at, process=Process.STOPPED)
             if existing.phase is SessionPhase.AUTHENTICATED:
                 existing.transition(SessionPhase.NEEDS_ASSISTANCE)
             self.store.record_loss(account)
@@ -409,10 +471,31 @@ class RecoverySupervisor:
             # A transport/parse failure is not independent proof of rotation.
             # Break the consecutive-negative sequence without authorizing login.
             self._suspected.pop(account.id,None)
+            self._publish_observation(
+                account, generation=generation, observed_at=observed_at,
+                process=Process.RUNNING if worker is not None and worker.alive() else Process.UNKNOWN,
+                reason=Reason.VERIFICATION_UNAVAILABLE,
+            )
             return
         if valid:
             self._suspected.pop(account.id,None)
+            verified = (
+                valid is True and existing.phase is SessionPhase.AUTHENTICATED
+                and (worker is None or worker.alive())
+            )
+            self._publish_observation(
+                account, generation=generation, observed_at=observed_at,
+                process=Process.RUNNING if verified or (worker is not None and worker.alive()) else Process.UNKNOWN,
+                authentication=Authentication.VERIFIED if verified else Authentication.UNKNOWN,
+                reason=Reason.NONE if verified else Reason.VERIFICATION_UNAVAILABLE,
+            )
             return
+        self._publish_observation(
+            account, generation=generation, observed_at=observed_at,
+            process=Process.RUNNING if worker is not None and worker.alive() else Process.UNKNOWN,
+            authentication=Authentication.REJECTED if valid is False else Authentication.UNKNOWN,
+            reason=Reason.VERIFICATION_REJECTED if valid is False else Reason.VERIFICATION_UNAVAILABLE,
+        )
         now=self._clock()
         first=self._suspected.setdefault(account.id,now)
         if now-first >= 10:
@@ -427,7 +510,7 @@ class RecoverySupervisor:
 
     def _resume_jobs(self, account: Account, epoch: str) -> dict[str,int]:
         totals={"restored":0,"completed":0,"skipped":0,"unconfirmed":0}
-        if not self.store.resume_permitted(account, epoch):
+        if self._stop.is_set() or not self.store.resume_permitted(account, epoch):
             return totals
         if self.controller._ledger.has_unresolved(account.id) or self.store.production_blocked(account):
             totals["skipped"]=len(self.store.desired(account))
@@ -444,6 +527,8 @@ class RecoverySupervisor:
         jobs=self.store.desired(account,include_config=True)
         uncertain_warehouse=self.store.warehouse_transport_uncertain(account)
         for job in jobs:
+            if self._stop.is_set():
+                break
             if job["desired_state"]!="running":
                 continue
             if job["restart_class"] not in (
@@ -595,10 +680,21 @@ class RecoverySupervisor:
             except Exception:  # noqa: BLE001 - observations must not alter recovery
                 logger.warning("Task telemetry unavailable during recovery")
 
+    def _record_failed_attempt(self, account: Account, epoch: str, reason: str) -> None:
+        """Respect concurrent policy revocation on every failure path."""
+        try:
+            self.store.outcome(account, epoch, success=False, reason=reason)
+        except RecoveryConflict:
+            logger.info("Recovery approval changed before failure was recorded")
+
     def tick(self) -> None:
         """One bounded reconciliation cycle; called only in backend thread/tests."""
         for account in self.accounts.values():
             if not account.enabled:
+                self._publish_observation(
+                    account, generation=self._observation_generation(account),
+                    observed_at=self._clock(), process=Process.UNKNOWN,
+                )
                 continue
             try:
                 self._observe(account)
@@ -611,29 +707,35 @@ class RecoverySupervisor:
             with self._mutex:
                 force=account.id in self._force
                 self._force.discard(account.id)
+            # A pending recovery record is historical state, not proof that
+            # the current owner has lost authentication. Never make a second
+            # login attempt against an already authenticated owner.
+            worker = self.workers.get(account)
+            if ((worker is not None and worker.alive()
+                    and worker.lease.phase is SessionPhase.AUTHENTICATED)
+                    or any(lease.account == account
+                           and lease.phase is SessionPhase.AUTHENTICATED
+                           for lease in self.controller.owned_sessions())):
+                continue
             attempt=self.store.claim_due(account,force=force)
             if attempt is None:
                 continue
             try:
                 credentials_available = self.credentials.available(account)
             except Exception:  # noqa: BLE001 - provider failure must not strand a claimed epoch
-                # Do not log provider exception text: it can contain secret
-                # material. A provider failure is not evidence of token expiry.
-                self.store.outcome(account, attempt["epoch"],
-                                   success=False, reason="credential_check_error")
+                # Never log provider exception text or interpret it as token expiry.
+                self._record_failed_attempt(account, attempt["epoch"], "credential_check_error")
                 continue
             if not credentials_available:
-                self.store.outcome(account,attempt["epoch"],
-                                   success=False,reason="token_unavailable")
+                self._record_failed_attempt(account, attempt["epoch"], "token_unavailable")
                 continue
             try:
                 self.workers.start(account)
             except RecoveryWorkerError:
-                try:
-                    self.store.outcome(account,attempt["epoch"],
-                                       success=False,reason="needs_assistance")
-                except RecoveryConflict:
-                    logger.info("Recovery approval changed during worker startup")
+                self._record_failed_attempt(account, attempt["epoch"], "needs_assistance")
+                continue
+            except Exception:  # noqa: BLE001 - unknown startup failure is terminal, not replayed
+                self._record_failed_attempt(account, attempt["epoch"], "worker_start_error")
                 continue
             try:
                 self.store.outcome(account,attempt["epoch"],success=True)

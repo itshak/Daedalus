@@ -424,6 +424,7 @@ class TaskController:
         self._ipc = ipc_client
         self._ledger = TaskLedger(ledger_path)
         self._owned: dict[str, OwnedAccountSession] = {}
+        self._adopted: set[OwnedAccountSession] = set()
         self._queue_stop = threading.Event()
         self._queue_thread: threading.Thread | None = None
         self._mutex = threading.RLock()
@@ -616,6 +617,7 @@ class TaskController:
         owned = self._owned.get(account.id)
         if owned is not None and owned.phase is SessionPhase.CLOSED:
             self._owned.pop(account.id, None)
+            self._adopted.discard(owned)
             owned = None
         if owned is not None:
             if owned.phase is not SessionPhase.AUTHENTICATED:
@@ -655,6 +657,7 @@ class TaskController:
             previous = self._owned.get(account_id)
             if previous is not None and previous.phase is SessionPhase.CLOSED:
                 self._owned.pop(account_id, None)
+                self._adopted.discard(previous)
             if (
                 lease.account != account
                 or lease._coordinator is not self._coordinator
@@ -669,6 +672,7 @@ class TaskController:
                     or lease.phase is not SessionPhase.AUTHENTICATED):
                 raise TaskUnavailable("Worker lease changed during verification")
             self._owned[account_id] = lease
+            self._adopted.add(lease)
 
     def observe_existing(self, account_id: str, *, confirmed: bool) -> dict[str, str]:
         """Explicitly attach to a verified existing worker; never create a login."""
@@ -1146,5 +1150,7 @@ class TaskController:
             self._telemetry.close()
         with self._mutex:
             for owned in self._owned.values():
-                owned.close()
+                if owned not in self._adopted:
+                    owned.close()
             self._owned.clear()
+            self._adopted.clear()

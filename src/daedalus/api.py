@@ -41,6 +41,7 @@ from daedalus.engine_ipc import (
     ProductionAllocationsUnavailable,
 )
 from daedalus.engine_registry import inspect_engine
+from daedalus.lifecycle_observation import Observation, project
 from daedalus.login_vault import (
     LoginVaultUnavailable,
     read_login_vault,
@@ -99,6 +100,7 @@ def create_app(
     recovery_credentials: RecoveryCredentials | None = None,
     recovery_supervisor: RecoverySupervisor | None = None,
     demo_mode: bool = False,
+    lifecycle_source: Callable[[Account], Observation | None] | None = None,
 ) -> FastAPI:
     """Create an API with mandatory bearer authentication and no game side effects."""
     token = api_token if api_token is not None else os.environ.get("DAEDALUS_API_TOKEN")
@@ -112,7 +114,7 @@ def create_app(
         or saved_worker is not None or native_browser_handoff is not None
         or browser_cookie_workers is not None
         or recovery_store is not None or recovery_credentials is not None
-        or recovery_supervisor is not None
+        or recovery_supervisor is not None or lifecycle_source is not None
     ):
         raise ValueError("Synthetic demo cannot connect to real accounts, IPC or task controls")
     if demo_mode:
@@ -129,6 +131,8 @@ def create_app(
         raise ValueError("Session coordinator and configuration must contain the same accounts")
     if enable_account_editing and task_controller is not None:
         raise ValueError("Account editing and task dispatch cannot run together")
+    if enable_account_editing and lifecycle_source is not None:
+        raise ValueError("Lifecycle observation requires fixed account metadata")
     if assistance_broker is not None and (
         assistance_broker.coordinator is not owner or enable_account_editing
     ):
@@ -588,6 +592,72 @@ def create_app(
         except (EngineIPCUnavailable, ValueError, OSError, AttributeError):
             return "verification_unavailable"
 
+    api_metrics = {"readiness_queries": 0, "lifecycle_queries": 0, "lifecycle_errors": 0}
+
+    def lifecycle_view(account: Account) -> dict:
+        observation = lifecycle_source(account) if lifecycle_source is not None else None
+        if observation is not None and not isinstance(observation, Observation):
+            raise TypeError("Invalid lifecycle observation")
+        return project(observation, now=time.time(), max_age=30)
+
+    def safe_lifecycle_view(account: Account) -> dict:
+        try:
+            return lifecycle_view(account)
+        except Exception:  # noqa: BLE001 - one observation failure must not hide accounts
+            api_metrics["lifecycle_errors"] += 1
+            return project(None, now=time.time(), max_age=30)
+
+    def aggregate_account_availability() -> tuple[dict[str, int], str]:
+        counts = {"ready": 0, "unavailable": 0, "unknown": 0}
+        for account in configured_accounts:
+            view = safe_lifecycle_view(account)
+            counts[view["readiness"]] += 1
+        total = len(configured_accounts)
+        if not lifecycle_source or total == 0:
+            availability = "unknown"
+        elif counts["ready"] == total:
+            availability = "all_ready"
+        elif counts["unavailable"] == total:
+            availability = "unavailable"
+        elif counts["unknown"] == total:
+            availability = "unknown"
+        else:
+            availability = "degraded"
+        return counts, availability
+
+    @app.get("/api/v1/liveness")
+    def liveness() -> dict:
+        return {"service": "daedalus-owner", "live": True}
+
+    @app.get("/api/v1/readiness", dependencies=[Depends(authorized)])
+    def controller_readiness() -> dict:
+        api_metrics["readiness_queries"] += 1
+        counts, _ = aggregate_account_availability()
+        return {"version": 1, "controller": "responsive", "accounts": counts,
+                "observation_enabled": lifecycle_source is not None}
+
+    @app.get("/api/v1/metrics", dependencies=[Depends(authorized)])
+    def component_metrics() -> dict:
+        """Bounded, sanitized per-component metrics; no secrets or account IDs."""
+        counts, availability = aggregate_account_availability()
+        lifecycle_counts = (
+            recovery_store.lifecycle_metrics()
+            if recovery_store is not None
+            else {"published": 0, "rejected_stale": 0, "invalidated": 0}
+        )
+        return {
+            "version": 1,
+            "service": "daedalus-owner",
+            "controller": "responsive",
+            "observation_enabled": lifecycle_source is not None,
+            "accounts": counts,
+            "availability": availability,
+            "components": {
+                "api": dict(api_metrics),
+                "lifecycle": lifecycle_counts,
+            },
+        }
+
     @app.get("/api/v1/accounts", dependencies=[Depends(authorized)])
     def accounts() -> dict[str, object]:
         if browser_cookie_workers is not None:
@@ -596,6 +666,8 @@ def create_app(
         for account in configured_accounts:
             entry = account.to_dict()
             entry["session_status"] = verified_game_status(account)
+            if lifecycle_source is not None:
+                entry["lifecycle"] = safe_lifecycle_view(account)
             if not demo_mode:
                 # Only the already-bound email is exposed to authenticated
                 # clients for identity display and login prefill; no password.
@@ -619,6 +691,20 @@ def create_app(
             raise HTTPException(status_code=404, detail="Account not found")
         return {"account_id": account_id, "session_status": verified_game_status(account_by_id[account_id])}
 
+    @app.get("/api/v1/accounts/{account_id}/lifecycle", dependencies=[Depends(authorized)])
+    def account_lifecycle(account_id: str) -> dict[str, object]:
+        """Read-only shadow projection; absence of evidence is explicitly unknown."""
+        account = account_by_id.get(account_id)
+        if account is None:
+            raise HTTPException(status_code=404, detail="Account not found")
+        api_metrics["lifecycle_queries"] += 1
+        try:
+            view = lifecycle_view(account)
+        except Exception as exc:
+            api_metrics["lifecycle_errors"] += 1
+            raise HTTPException(status_code=503, detail="Lifecycle observation unavailable") from exc
+        return {"account_id": account_id, **view}
+
     @app.get("/api/v1/capabilities", dependencies=[Depends(authorized)])
     def capabilities() -> dict[str, object]:
         operations = demo_engine_inventory() if demo_mode else [item.to_dict() for item in inspect_engine()]
@@ -626,6 +712,7 @@ def create_app(
             "operations": [{**item, "workflow": operation_workflow(item["name"])}
                            for item in operations],
             "operation_manifest_version": MANIFEST_VERSION,
+            "lifecycle_status_version": 1 if lifecycle_source is not None else None,
             "structured_engine_dispatch": task_controller is not None,
             "session_monitoring": recovery_monitor is not None,
             "synthetic_demo": demo_mode,
@@ -1629,6 +1716,21 @@ def create_app(
             raise HTTPException(status_code=503, detail="Recovery policy is not available")
         return recovery_store
 
+    def recovery_credential_status(account: Account) -> dict[str, object]:
+        """Credential availability is not remote authentication or token validity."""
+        if recovery_credentials is None:
+            status = "provider_unconfigured"
+        else:
+            try:
+                status = "available" if recovery_credentials.available(account) else "unavailable"
+            except Exception:  # noqa: BLE001 - one provider failure must not hide other accounts
+                status = "provider_error"
+                logger.warning("Recovery credential status check failed account_id=%r", account.id)
+        return {
+            "server_token_available": status == "available",
+            "server_credential_status": status,
+        }
+
     @app.get("/api/v1/recovery", dependencies=[Depends(authorized)])
     def all_account_recovery() -> dict[str, object]:
         if recovery_store is None:
@@ -1636,8 +1738,7 @@ def create_app(
         return {"enabled": True, "supervisor_enabled": recovery_supervisor is not None,
                 "accounts": [{
                     **recovery_store.summary(account),
-                    "server_token_available": bool(
-                        recovery_credentials and recovery_credentials.available(account)),
+                    **recovery_credential_status(account),
                     "session_status": owner.status(account.id),
                 } for account in configured_accounts]}
 
@@ -1646,8 +1747,7 @@ def create_app(
         journal = require_recovery_store(account_id)
         account=account_by_id[account_id]
         return {**journal.summary(account),
-                "server_token_available": bool(
-                    recovery_credentials and recovery_credentials.available(account)),
+                **recovery_credential_status(account),
                 "supervisor_enabled": recovery_supervisor is not None,
                 "session_status": owner.status(account.id)}
 

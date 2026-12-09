@@ -152,7 +152,12 @@ def web_stack(tmp_path):
             if self.headers.get("Authorization")!="Bearer "+token:
                 return self.reply({},401)
             counts[path]+=1
-            if path=="/api/v1/accounts":return self.reply({"accounts":[a for a in accounts if a["id"] not in state["hidden_accounts"]]})
+            if path=="/api/v1/accounts":
+                rows=[dict(a) for a in accounts if a["id"] not in state["hidden_accounts"]]
+                for row in rows:
+                    if row["id"] in state.get("lifecycle", {}):
+                        row["lifecycle"]=state["lifecycle"][row["id"]]
+                return self.reply({"accounts": rows})
             if path=="/api/v1/health":return self.reply({"mode":"task_control_opt_in","version":"0.1.0"})
             if path=="/api/v1/capabilities":
                 names=["alertAttacks","fillCityWarehouse"]
@@ -708,3 +713,38 @@ def test_logical_tasks_viewer_revocation_and_responsive_details(web_stack,tmp_pa
     count=counts["/api/v1/accounts/alpha/logical-tasks"]
     assert context.request.get(path).status==401
     assert counts["/api/v1/accounts/alpha/logical-tasks"]==count
+
+
+def test_lifecycle_observation_changes_in_real_accounts_view(web_stack):
+    context, origin, _, state = web_stack
+    fresh = {"version": 1, "revision": 1, "observed_at": time.time(),
+             "freshness": "fresh", "process": "running", "desired": "running",
+             "authentication": "verified", "policy": "enabled", "credentials": "unknown",
+             "readiness": "ready", "reason": "none"}
+    state["lifecycle"] = {"alpha": fresh, "beta": None}
+    page = context.new_page()
+    page.set_default_timeout(10_000)
+    page.clock.install()
+    page.goto(origin+"/login")
+    page.get_by_label("Email address").fill(USER["email"])
+    page.get_by_label("Password", exact=True).fill("fixture-only-password")
+    page.get_by_role("button", name="Sign in securely").click()
+    page.get_by_role("heading", name="Overview", exact=True).wait_for()
+    page.get_by_role("navigation", name="Main navigation").get_by_role("button", name="Accounts").click()
+    alpha = page.locator("tr").filter(has_text="alpha@example.invalid")
+    beta = page.locator("tr").filter(has_text="beta@example.invalid")
+    alpha.locator(".status-ok").get_by_text("Authenticated", exact=True).wait_for()
+    beta.locator(".status-neutral").get_by_text("Unknown", exact=True).wait_for()
+    # Expire the observation in the rendered browser without another response.
+    page.clock.fast_forward(40_000)
+    alpha.locator(".status-neutral").get_by_text("Unknown", exact=True).wait_for()
+    # Explicitly stale data must not fall back to the positive legacy field.
+    state["lifecycle"]["alpha"] = {**fresh, "freshness": "stale"}
+    page.get_by_role("button", name="Refresh all observed data").click()
+    alpha.get_by_text("Stale", exact=False).wait_for()
+    alpha.locator(".status-neutral").get_by_text("Unknown", exact=True).wait_for()
+    # Only absence of the field is the supported older API compatibility path.
+    state["lifecycle"].clear()
+    page.get_by_role("button", name="Refresh all observed data").click()
+    alpha.locator(".status-ok").get_by_text("Authenticated", exact=True).wait_for()
+    beta.locator(".status-ok").get_by_text("Authenticated", exact=True).wait_for()

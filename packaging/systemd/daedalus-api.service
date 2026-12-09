@@ -1,0 +1,18 @@
+[Unit]
+Description=Daedalus independently restartable API facade (staged template)
+# Ordering only; restarting/stopping the facade never manages the owner.
+After=daedalus-owner.service
+
+[Service]
+Type=simple
+User=daedalus
+Group=daedalus
+UMask=0077
+ExecStart=/opt/daedalus-api/venv/bin/daedalus gateway --owner-socket /run/daedalus-owner/owner.sock --host 127.0.0.1 --port 8765
+Restart=on-failure
+RestartSec=2
+KillMode=control-group
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

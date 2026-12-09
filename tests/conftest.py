@@ -1,6 +1,8 @@
 """Keep Qt's process-global application alive across native test modules."""
 import os
 import sys
+import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -8,6 +10,30 @@ import pytest
 # default before any test module imports Qt or chooses an offscreen fallback.
 if sys.platform == "darwin":
     os.environ.setdefault("QT_QPA_PLATFORM", "cocoa")
+
+
+def pytest_configure(config):
+    # Engine modules may initialize their file logger during test collection.
+    # Use a private test log, never the production /tmp/ikabot.log.
+    try:
+        from ikabot import config as engine_config
+    except ImportError:
+        return
+    directory = tempfile.TemporaryDirectory(
+        prefix="daedalus-engine-test-", ignore_cleanup_errors=True,
+    )
+    original = engine_config.LOGS_DIRECTORY_FILE
+    engine_config.LOGS_DIRECTORY_FILE = str(Path(directory.name) / "ikabot.log")
+
+    def cleanup():
+        module = sys.modules.get("ikabot.helpers.logging")
+        handler = getattr(module, "rotatingFileHandler", None)
+        if handler is not None:
+            handler.close()
+        engine_config.LOGS_DIRECTORY_FILE = original
+        directory.cleanup()
+
+    config.add_cleanup(cleanup)
 
 
 @pytest.fixture(scope="session", autouse=True)

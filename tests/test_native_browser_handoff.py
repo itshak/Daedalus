@@ -234,8 +234,11 @@ def test_expiration_cancellation_and_owner_lease_reject_reuse(env):
     assert env.seen == []
 
 
-def test_wrong_player_attestation_rolls_back_new_email_and_never_promotes_cookie(env):
-    env.broker.restore = lambda *args: session("Impostor")
+@pytest.mark.parametrize("observed_player", ["Impostor", EMAIL])
+def test_wrong_player_attestation_rolls_back_new_email_and_never_promotes_cookie(
+    env, observed_player,
+):
+    env.broker.restore = lambda *args: session(observed_player)
     challenge = _begin(env)
     rejected, _ = _complete(env, challenge, email=EMAIL)
     assert rejected.status_code == 409

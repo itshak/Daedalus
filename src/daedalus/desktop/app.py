@@ -814,6 +814,10 @@ class MainWindow(FluentWindow):
         self.titleBar.hBoxLayout.insertWidget(2, self.scope_button)
         self.home_page = HomePage(self)
         self.accounts_page = AccountsPage(self)
+        self._lifecycle_freshness_timer = QTimer(self)
+        self._lifecycle_freshness_timer.setInterval(10_000)
+        self._lifecycle_freshness_timer.timeout.connect(self._refresh_lifecycle_freshness)
+        self._lifecycle_freshness_timer.start()
         self.warehouses_page = WarehousesPage(self)
         self.military_page = MilitaryPage(self)
         self.production_page = ProductionPage(self)
@@ -2087,6 +2091,10 @@ class MainWindow(FluentWindow):
         self.connection_page.remember_checkbox.setChecked(False)
         self._notice("Saved preference cleared", "The current in-memory connection is unchanged.")
 
+    def _refresh_lifecycle_freshness(self) -> None:
+        self.accounts_page.refresh_freshness()
+        self.home_page.refresh_freshness()
+
     def _poll_pending_assistance(self) -> None:
         # Native handoff and Selenium share the single HTTP request slot.
         # Do not consume it while an account has a one-use login ticket.
@@ -3131,7 +3139,8 @@ class MainWindow(FluentWindow):
             return
         if action in {"accounts", "assistance_pending"}:
             self.accounts_page.set_connected_ids(None)
-            rows = [dict(row, session_status="unknown") for row in self._authorized_accounts]
+            rows = [dict(row, session_status="unknown", **({"lifecycle": None} if "lifecycle" in row else {}))
+                    for row in self._authorized_accounts]
             self._show_accounts(rows)
             self.home_page.mark_reports_stale()
         if action == "proxy_profiles":
