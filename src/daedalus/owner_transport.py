@@ -9,6 +9,7 @@ mode until an equivalent protected transport is implemented.
 
 from __future__ import annotations
 
+import json
 import os
 import socket
 import stat
@@ -125,6 +126,9 @@ def create_gateway(socket_path: str | Path) -> FastAPI:
             yield
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app.state.metrics = {
+        "forwarded": 0, "owner_unavailable": 0, "unauthorized": 0, "rejected": 0,
+    }
 
     @app.get("/api/v1/liveness")
     def liveness():
@@ -132,15 +136,19 @@ def create_gateway(socket_path: str | Path) -> FastAPI:
 
     @app.api_route("/api/v1/{route:path}", methods=["GET", "POST", "PUT"])
     async def forward(route: str, request: Request):
+        metrics = request.app.state.metrics
         if (not route or any(part in ("", ".", "..") for part in route.split("/"))
                 or "\\" in route or any(ord(char) < 32 or ord(char) == 127 for char in route)):
+            metrics["rejected"] += 1
             return _error(404, "Unknown API route")
         query = request.scope.get("query_string", b"")
         if len(route.encode("utf-8")) + len(query) > MAX_TARGET_BYTES:
+            metrics["rejected"] += 1
             return _error(414, "API request target too large")
         # The owner's existing API authorizes every non-public route. Do not
         # parse bearer contents, cookies, or operation bodies in the facade.
         if route != "health" and not request.headers.get("authorization"):
+            metrics["unauthorized"] += 1
             return JSONResponse(
                 {"detail": "Unauthorized"}, status_code=401,
                 headers={"WWW-Authenticate": "Bearer", "Cache-Control": "no-store"},
@@ -153,6 +161,7 @@ def create_gateway(socket_path: str | Path) -> FastAPI:
         async for chunk in request.stream():
             body.extend(chunk)
             if len(body) > MAX_REQUEST_BYTES:
+                metrics["rejected"] += 1
                 return _error(413, "API request too large")
         try:
             private_socket_path(path)
@@ -164,16 +173,30 @@ def create_gateway(socket_path: str | Path) -> FastAPI:
                 request.method, url, headers=headers, content=bytes(body),
             ) as reply:
                 if 300 <= reply.status_code < 400:
+                    metrics["owner_unavailable"] += 1
                     return _error(502, "Unexpected owner response")
                 payload = bytearray()
                 async for chunk in reply.aiter_bytes():
                     payload.extend(chunk)
                     if len(payload) > MAX_RESPONSE_BYTES:
+                        metrics["owner_unavailable"] += 1
                         return _error(502, "Owner response too large")
+                metrics["forwarded"] += 1
+                if reply.status_code == 401:
+                    metrics["unauthorized"] += 1
+                if route == "metrics" and request.method == "GET" and reply.status_code == 200:
+                    try:
+                        parsed = json.loads(payload)
+                        if isinstance(parsed, dict) and isinstance(parsed.get("components"), dict):
+                            parsed["components"]["facade"] = dict(metrics)
+                            return JSONResponse(parsed, status_code=200, headers=_safe_headers(reply))
+                    except ValueError:
+                        pass
                 return Response(bytes(payload), status_code=reply.status_code,
                                 headers=_safe_headers(reply))
         except (OwnerTransportError, httpx.HTTPError, OSError):
             # Never retry a write after an ambiguous transport failure.
+            metrics["owner_unavailable"] += 1
             return _error(503, "Owner unavailable; request outcome may be unknown")
 
     return app

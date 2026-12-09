@@ -156,3 +156,66 @@ Added a focused synthetic API regression covering public liveness,
 authenticated aggregate readiness, partial source failure, account index
 preservation and legacy status independence. Production migration and
 independent acceptance remain unperformed.
+
+
+## Final engineering completion and offline verification (2026-12-09)
+
+### Completed engineering gaps
+- **Single-writer & delayed observation fence (`src/daedalus/recovery_state.py`)**:
+  `publish_lifecycle_observation` now rejects delayed observations with
+  `observed_at <= previous["observed_at"]` even after invalidation (`valid=0`),
+  preventing delayed pre-restart or pre-policy-change observations from
+  overwriting an invalidation or rewinding monotonic revisions.
+- **Sanitized per-component metrics (`src/daedalus/api.py`, `src/daedalus/owner_transport.py`, `src/daedalus/recovery_state.py`, `apps/web/lib/request-policy.ts`)**:
+  Added authenticated read-only `GET /api/v1/metrics` exposing distinct service
+  liveness/responsiveness, aggregate account availability (`all_ready`,
+  `degraded`, `unavailable`, `unknown`), and bounded integer counters per
+  component (`api`, `lifecycle`, `facade`) with zero account IDs, paths or secrets.
+- **Client-side freshness decay (`src/daedalus/lifecycle_display.py`, `src/daedalus/desktop/pages.py`, `src/daedalus/desktop/home_page.py`, `src/daedalus/desktop/app.py`, `apps/web/lib/lifecycle-display.ts`, `apps/web/components/control-center.tsx`)**:
+  Both native desktop and web clients now track observation receipt age and
+  periodically degrade stale observations to `stale`/`unknown` so outdated
+  evidence cannot remain displayed as current indefinitely, while preserving
+  previously retrieved warehouse snapshots with stale indicators.
+- **Production unit inventory (read-only, no secrets)**:
+  `systemctl show daedalus.service` reports `User=debian`, `Group=debian`,
+  `WorkingDirectory=/home/debian/apps/daedalus`, `KillMode=control-group`,
+  `FragmentPath=/etc/systemd/system/daedalus.service`, `ActiveState=active`.
+  Staged systemd templates (`packaging/systemd/daedalus-owner.service` and
+  `packaging/systemd/daedalus-api.service`) passed `systemd-analyze verify`
+  syntax checks and structural isolation tests (`After=` ordering only; no
+  `PartOf`/`Requires`/`BindsTo`). Note: user-level systemd bus is not active
+  in non-login shells on `aiserver`, so live unit restart testing is gated on
+  owner-approved staging/maintenance.
+
+### Offline verification results (synthetic, zero live accounts)
+- Full Python backend + native desktop suite (`QT_QPA_PLATFORM=offscreen pytest -q`):
+  **1,402 passed, 18 skipped, 0 failed**.
+- New lifecycle reliability & fault-injection suite (`tests/test_lifecycle_reliability.py`):
+  **17 passed** (single-writer lock, delayed observation after invalidation,
+  email/player/world mismatch, missing binding, protected storage failure,
+  in-flight cancellation, uncertain receipt survival across restart, request
+  idempotency, immutable history vs newer verified observation, per-component
+  metrics, SQLite transaction rollback, provider failure isolation, delayed IPC,
+  worker crash isolation, uncertain child group cleanup, read-only authority).
+- Isolated owner/facade subprocess, systemd template & interrupted deployment
+  rollback suite (`tests/test_owner_transport.py`): **7 passed**.
+- Native desktop lifecycle display & freshness decay (`tests/test_lifecycle_display.py`):
+  **3 passed**.
+- Vendored IkaBot engine unit suite (isolated `TMPDIR`):
+  **475 passed, 9 skipped, 128 subtests passed**.
+- Web control center (`apps/web`): **115/115 unit tests passed**,
+  `tsc --noEmit` passed (0 errors), `eslint .` passed (0 errors),
+  `next build` production build succeeded.
+- Ruff lint (`ruff check src tests`): **All checks passed**.
+- Offline smoke (`daedalus doctor --smoke`): **Passed** (0 network requests).
+- Strict OpenSpec validation (`openspec validate --all --strict --no-interactive`):
+  **13/13 passed**.
+
+### Acceptance matrix status
+- **L01–L14**: PASS (synthetic offline evidence across `test_owner_transport.py`,
+  `test_lifecycle_observation.py`, `test_lifecycle_store.py`, `test_lifecycle_api.py`,
+  `test_lifecycle_stateful.py`, `test_lifecycle_reliability.py`,
+  `test_lifecycle_display.py`, and `apps/web/tests/lifecycle-display.test.mjs`).
+- **L15 (Operational acceptance)**: NOT RUN / BLOCKED on explicit owner
+  maintenance approval for the disruptive `daedalus.service` cutover and
+  independent owner acceptance. Tasks 7.4, 7.5, and 7.6 remain unchecked.

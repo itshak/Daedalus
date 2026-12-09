@@ -592,6 +592,8 @@ def create_app(
         except (EngineIPCUnavailable, ValueError, OSError, AttributeError):
             return "verification_unavailable"
 
+    api_metrics = {"readiness_queries": 0, "lifecycle_queries": 0, "lifecycle_errors": 0}
+
     def lifecycle_view(account: Account) -> dict:
         observation = lifecycle_source(account) if lifecycle_source is not None else None
         if observation is not None and not isinstance(observation, Observation):
@@ -602,7 +604,26 @@ def create_app(
         try:
             return lifecycle_view(account)
         except Exception:  # noqa: BLE001 - one observation failure must not hide accounts
+            api_metrics["lifecycle_errors"] += 1
             return project(None, now=time.time(), max_age=30)
+
+    def aggregate_account_availability() -> tuple[dict[str, int], str]:
+        counts = {"ready": 0, "unavailable": 0, "unknown": 0}
+        for account in configured_accounts:
+            view = safe_lifecycle_view(account)
+            counts[view["readiness"]] += 1
+        total = len(configured_accounts)
+        if not lifecycle_source or total == 0:
+            availability = "unknown"
+        elif counts["ready"] == total:
+            availability = "all_ready"
+        elif counts["unavailable"] == total:
+            availability = "unavailable"
+        elif counts["unknown"] == total:
+            availability = "unknown"
+        else:
+            availability = "degraded"
+        return counts, availability
 
     @app.get("/api/v1/liveness")
     def liveness() -> dict:
@@ -610,12 +631,32 @@ def create_app(
 
     @app.get("/api/v1/readiness", dependencies=[Depends(authorized)])
     def controller_readiness() -> dict:
-        counts = {"ready": 0, "unavailable": 0, "unknown": 0}
-        for account in configured_accounts:
-            view = safe_lifecycle_view(account)
-            counts[view["readiness"]] += 1
+        api_metrics["readiness_queries"] += 1
+        counts, _ = aggregate_account_availability()
         return {"version": 1, "controller": "responsive", "accounts": counts,
                 "observation_enabled": lifecycle_source is not None}
+
+    @app.get("/api/v1/metrics", dependencies=[Depends(authorized)])
+    def component_metrics() -> dict:
+        """Bounded, sanitized per-component metrics; no secrets or account IDs."""
+        counts, availability = aggregate_account_availability()
+        lifecycle_counts = (
+            recovery_store.lifecycle_metrics()
+            if recovery_store is not None
+            else {"published": 0, "rejected_stale": 0, "invalidated": 0}
+        )
+        return {
+            "version": 1,
+            "service": "daedalus-owner",
+            "controller": "responsive",
+            "observation_enabled": lifecycle_source is not None,
+            "accounts": counts,
+            "availability": availability,
+            "components": {
+                "api": dict(api_metrics),
+                "lifecycle": lifecycle_counts,
+            },
+        }
 
     @app.get("/api/v1/accounts", dependencies=[Depends(authorized)])
     def accounts() -> dict[str, object]:
@@ -656,9 +697,11 @@ def create_app(
         account = account_by_id.get(account_id)
         if account is None:
             raise HTTPException(status_code=404, detail="Account not found")
+        api_metrics["lifecycle_queries"] += 1
         try:
             view = lifecycle_view(account)
         except Exception as exc:
+            api_metrics["lifecycle_errors"] += 1
             raise HTTPException(status_code=503, detail="Lifecycle observation unavailable") from exc
         return {"account_id": account_id, **view}
 

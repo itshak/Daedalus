@@ -814,6 +814,10 @@ class MainWindow(FluentWindow):
         self.titleBar.hBoxLayout.insertWidget(2, self.scope_button)
         self.home_page = HomePage(self)
         self.accounts_page = AccountsPage(self)
+        self._lifecycle_freshness_timer = QTimer(self)
+        self._lifecycle_freshness_timer.setInterval(10_000)
+        self._lifecycle_freshness_timer.timeout.connect(self._refresh_lifecycle_freshness)
+        self._lifecycle_freshness_timer.start()
         self.warehouses_page = WarehousesPage(self)
         self.military_page = MilitaryPage(self)
         self.production_page = ProductionPage(self)
@@ -2086,6 +2090,10 @@ class MainWindow(FluentWindow):
         self.connection_page.set_token_saved(False)
         self.connection_page.remember_checkbox.setChecked(False)
         self._notice("Saved preference cleared", "The current in-memory connection is unchanged.")
+
+    def _refresh_lifecycle_freshness(self) -> None:
+        self.accounts_page.refresh_freshness()
+        self.home_page.refresh_freshness()
 
     def _poll_pending_assistance(self) -> None:
         # Native handoff and Selenium share the single HTTP request slot.

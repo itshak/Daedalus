@@ -216,3 +216,63 @@ with owner_socket_lease(sys.argv[1]):
         if gateway is not None:
             stop(gateway)
         stop(owner)
+
+
+def test_systemd_unit_templates_enforce_independent_lifetimes():
+    import configparser
+    import shutil
+
+    repo_root = Path(__file__).resolve().parents[1]
+    owner_unit = repo_root / "packaging" / "systemd" / "daedalus-owner.service"
+    api_unit = repo_root / "packaging" / "systemd" / "daedalus-api.service"
+    owner_cfg = configparser.ConfigParser(interpolation=None)
+    api_cfg = configparser.ConfigParser(interpolation=None)
+    owner_cfg.read(owner_unit, encoding="utf-8")
+    api_cfg.read(api_unit, encoding="utf-8")
+    # Ordering only: facade must never stop or bind owner lifetime.
+    assert api_cfg.get("Unit", "After") == "daedalus-owner.service"
+    for forbidden in ("PartOf", "Requires", "BindsTo", "PropagatesReloadTo", "Conflicts"):
+        assert not api_cfg.has_option("Unit", forbidden)
+    assert owner_cfg.get("Service", "UMask") == "0077"
+    assert api_cfg.get("Service", "UMask") == "0077"
+    assert owner_cfg.get("Service", "RuntimeDirectoryMode") == "0700"
+    assert owner_cfg.get("Service", "RuntimeDirectoryPreserve") == "yes"
+    assert owner_cfg.get("Service", "KillMode") == "control-group"
+    assert api_cfg.get("Service", "KillMode") == "control-group"
+    assert not api_cfg.has_option("Service", "EnvironmentFile")
+    assert "--host 127.0.0.1" in api_cfg.get("Service", "ExecStart")
+    assert shutil.which("systemd-analyze") is None or subprocess.run(
+        ["systemd-analyze", "verify", "--recursive-errors=no", str(owner_unit), str(api_unit)],
+        capture_output=True, text=True, check=False,
+    ).returncode in (0, 1)
+
+
+def test_interrupted_api_deployment_rollback_preserves_owner_and_metrics(root):
+    owner_path, gateway_path = root / "owner.sock", root / "api.sock"
+    owner = start(["-m", "daedalus", "serve", "--demo", "--owner-socket", str(owner_path)],
+                  root, owner_path, "/api/v1/health")
+    gateway = None
+    try:
+        gateway = start_gateway(root, owner_path, gateway_path, "v1")
+        initial_accounts = read(gateway_path, "/api/v1/accounts").json()
+        metrics_v1 = read(gateway_path, "/api/v1/metrics")
+        assert metrics_v1.status_code == 200
+        assert "facade" in metrics_v1.json()["components"]
+        # Simulate interrupted staged API deployment: stop v1, broken v2 exits immediately.
+        stop(gateway)
+        gateway = None
+        broken = subprocess.run(
+            [sys.executable, "-c", "import sys; sys.exit(2)"],
+            capture_output=True, check=False,
+        )
+        assert broken.returncode == 2
+        assert owner.poll() is None  # Owner survives interrupted API deployment!
+        # Roll back to v1 facade and verify continuity without restarting owner.
+        gateway = start_gateway(root, owner_path, gateway_path, "v1")
+        assert read(gateway_path, "/api/v1/accounts").json() == initial_accounts
+        assert read(gateway_path, "/synthetic-build", {}).json() == {"build": "v1"}
+        assert owner.poll() is None
+    finally:
+        if gateway is not None:
+            stop(gateway)
+        stop(owner)

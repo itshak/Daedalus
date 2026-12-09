@@ -99,7 +99,6 @@ const INVENTORIES: Record<string, { resource: string; scope: "account" | "city";
 };
 function name(a: Account) { return a.email || a.name || a.player || a.id; }
 function readable(text: string) { if(text==="fillCityWarehouse")return "Fill city warehouse"; return text.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_-]/g, " ").replace(/\b\w/g, c => c.toUpperCase()); }
-function isConnected(a: Account) { return sessionDisplay(a) === "authenticated"; }
 function accountWorld(a: Account) { return a.world || "Unknown world"; }
 function safeCsv(value: unknown) { const str=String(value??""); const protectedValue=/^[=+@-]/.test(str)?"'"+str:str;return '"'+protectedValue.replace(/"/g,'""')+'"'; }
 async function controller<T>(path: string, init?: RequestInit): Promise<T> {
@@ -120,9 +119,9 @@ function Status({ ok, label }: { ok: boolean | null; label: string }) {
     <span className="status-dot" /> {label}
   </span>;
 }
-function LifecycleDetails({account}:{account:Account}) {
+function LifecycleDetails({account, receivedAge}:{account:Account; receivedAge?: number}) {
   const {t:tr,locale}=useLanguage();
-  const view=lifecycleDisplay(account);
+  const view=lifecycleDisplay(account, receivedAge !== undefined ? { receivedAge } : {});
   if(!view)return null;
   return <div className="muted"><small>{tr("Worker")}: {tr(readable(view.worker))} · {tr("Recovery")}: {tr(readable(view.policy))} · {tr("Readiness")}: {tr(readable(view.readiness))}</small><small style={{display:"block"}}>{tr(readable(view.freshness))}{view.observed_at!==null?" · "+formatDate(new Date(view.observed_at*1000).toISOString(),locale):""}</small></div>;
 }
@@ -188,6 +187,8 @@ function ScopedControlCenter({email,role,webVersion,webRevision,scope,changeScop
   const [search, setSearch] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [accountsReceivedAt, setAccountsReceivedAt] = useState<number | null>(null);
+  const [freshnessNow, setFreshnessNow] = useState<number>(() => Date.now());
   const [health, setHealth] = useState<Result | null>(null);
   const [capabilities, setCapabilities] = useState<Result | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -288,8 +289,11 @@ function ScopedControlCenter({email,role,webVersion,webRevision,scope,changeScop
         const next=reconcileScope(scope,rows.map(a=>a.id));
         if(next!==scope){changeScope(next);return;}
         setAccounts(rows);
+        const stamped = Date.now();
+        setAccountsReceivedAt(stamped);
+        setFreshnessNow(stamped);
       }
-      else { setAccounts([]); warehouseCache.current.clear(); setWarehouseMap({}); setWarehouseUpdated(null); setLoadError(results[0].reason instanceof Error ? results[0].reason.message : "Backend unavailable"); }
+      else { setAccounts([]); setAccountsReceivedAt(null); warehouseCache.current.clear(); setWarehouseMap({}); setWarehouseUpdated(null); setLoadError(results[0].reason instanceof Error ? results[0].reason.message : "Backend unavailable"); }
       setHealth(results[1].status==="fulfilled"?results[1].value:null);
       setCapabilities(results[2].status==="fulfilled"?results[2].value:null);
       setBusy(false);
@@ -416,7 +420,14 @@ function ScopedControlCenter({email,role,webVersion,webRevision,scope,changeScop
   const warehouseTable=useReactTable({data:filteredRows,columns,state:{sorting:warehouseSorting},onSortingChange:setWarehouseSorting,getCoreRowModel:getCoreRowModel(),getSortedRowModel:getSortedRowModel(),getRowId:c=>c.account_id+":"+c.city_id});
   const displayedRows=warehouseTable.getRowModel().rows.map(row=>row.original);
   const resourceTotals=Object.fromEntries(RESOURCES.map(k=>[k,{value:filteredRows.reduce((sum,c)=>sum+(c.resources?.unsecured?.[k]??0),0),complete:filteredRows.every(c=>typeof c.resources?.unsecured?.[k]==="number") && Object.keys(warehouseErrors).length===0 && !reportLoading}])) as Record<(typeof RESOURCES)[number], {value:number;complete:boolean}>;
-  const countConnected=workingAccounts.filter(isConnected).length;
+  useEffect(() => {
+    if (accountsReceivedAt === null) return;
+    const timer = window.setInterval(() => setFreshnessNow(Date.now()), 10_000);
+    return () => window.clearInterval(timer);
+  }, [accountsReceivedAt]);
+  const receivedAge = accountsReceivedAt !== null ? Math.max(0, (freshnessNow - accountsReceivedAt) / 1000) : undefined;
+  const freshnessOpts = receivedAge !== undefined ? { receivedAge } : {};
+  const countConnected=workingAccounts.filter(a=>sessionDisplay(a, freshnessOpts)==="authenticated").length;
   const errorCount=Object.keys(warehouseErrors).length;
   const pageInfo=NAV.find(n=>n.id===page)!;
   const refresh=()=>{warehouseCache.current.clear();setWarehouseMap({});setWarehouseUpdated(null);setReload(v=>v+1);};
@@ -472,12 +483,12 @@ function ScopedControlCenter({email,role,webVersion,webRevision,scope,changeScop
             <section className="metric-card"><div className="metric-top"><span>{tr("Task controller")}</span><Workflow size={19}/></div><strong className="metric-text">{health?.mode==="task_control_opt_in"?tr("Enabled"):health?tr("Read-only"):tr("Unknown")}</strong><small>{tr("Execution is verified per account")}</small></section>
             <section className="metric-card"><div className="metric-top"><span>{tr("Controller")}</span><Activity size={19}/></div><strong className="metric-text">{health?tr("Online"):tr("Not observed")}</strong><small>{health? "Version "+String(health.version??tr("unknown")):tr("Refresh to check reachability")}</small></section>
           </div>
-          <div className="two-column"><section className="panel"><div className="panel-heading"><div><h3>{tr("Account readiness")}</h3><p>{tr("Session status reported by the authoritative controller")}</p></div><button className="text-button" onClick={()=>go("accounts")}>{tr("View all")} <ArrowRight size={14}/></button></div>{workingAccounts.length?<div className="simple-list">{workingAccounts.slice(0,6).map(a=><div className="list-row" key={a.id}><div className="row-avatar">{name(a).charAt(0).toUpperCase()}</div><div className="list-main"><strong>{name(a)}</strong><span>{tr(accountWorld(a))} · {a.player||tr("Player not named")}</span></div><Status ok={sessionIndicator(a)} label={tr(readable(sessionDisplay(a)))}/></div>)}</div>:<Empty title={tr("Accounts unavailable")} description={tr("Connect the backend to display actual configured accounts.")} icon={UsersRound}/>}</section>
+          <div className="two-column"><section className="panel"><div className="panel-heading"><div><h3>{tr("Account readiness")}</h3><p>{tr("Session status reported by the authoritative controller")}</p></div><button className="text-button" onClick={()=>go("accounts")}>{tr("View all")} <ArrowRight size={14}/></button></div>{workingAccounts.length?<div className="simple-list">{workingAccounts.slice(0,6).map(a=><div className="list-row" key={a.id}><div className="row-avatar">{name(a).charAt(0).toUpperCase()}</div><div className="list-main"><strong>{name(a)}</strong><span>{tr(accountWorld(a))} · {a.player||tr("Player not named")}</span></div><Status ok={sessionIndicator(a, freshnessOpts)} label={tr(readable(sessionDisplay(a, freshnessOpts)))}/></div>)}</div>:<Empty title={tr("Accounts unavailable")} description={tr("Connect the backend to display actual configured accounts.")} icon={UsersRound}/>}</section>
             <section className="panel"><div className="panel-heading"><div><h3>{tr("Quick access")}</h3><p>{tr("Jump into your everyday operations")}</p></div></div><div className="quick-actions">{([{id:"warehouses",label:tr("Combined warehouses"),desc:tr("See unsecured stock across accounts"),icon:Warehouse},{id:"automations",label:tr("Configure automations"),desc:tr("Review prerequisites before action"),icon:Workflow},{id:"activity",label:tr("Monitor activity"),desc:tr("Inspect tasks and uncertain results"),icon:Activity}] as const).map(a=><button onClick={()=>go(a.id)} className="quick-action" key={a.id}><span><a.icon size={20}/></span><div><strong>{tr(a.label)}</strong><small>{tr(a.desc)}</small></div><ChevronRight size={16}/></button>)}</div></section></div>
         </div>}
         {page==="accounts"&&<div className="content-stack"><section className="panel">
           <div className="panel-heading"><div><h3>{tr("Managed accounts")} <span className="muted-count">{managedAccounts.length}</span></h3><p>{tr("Identities, worlds and authenticated game sessions")}</p></div><button className="secondary-button" onClick={()=>setManageAll(v=>!v)}>{manageAll?tr("Use working scope"):tr("Manage all accounts")}</button><div className="mini-search"><Search size={16}/><input aria-label={tr("Filter accounts")} placeholder={tr("Find an account…")} value={accountQuery} onChange={e=>setAccountQuery(e.target.value)}/></div></div>
-          {filteredAccounts.length?<div className="table-scroll"><table><thead><tr><th>{tr("Account")}</th><th>{tr("World")}</th><th>{tr("Player")}</th><th>{tr("Game session")}</th><th>{tr("Status")}</th></tr></thead><tbody>{filteredAccounts.map(a=><tr key={a.id}><td><div className="table-account"><div className="row-avatar">{name(a).charAt(0).toUpperCase()}</div><span><strong>{name(a)}</strong><small>{a.id}</small></span></div></td><td><div className="world-cell">🌐 {tr(accountWorld(a))}</div></td><td>{a.player||"—"}</td><td><Status ok={sessionIndicator(a)} label={tr(readable(sessionDisplay(a)))}/><LifecycleDetails account={a}/></td><td><Status ok={a.enabled!==false} label={a.enabled===false?tr("Disabled"):tr("Configured")}/></td></tr>)}</tbody></table></div>:<Empty title={accounts.length?tr("No matching accounts"):tr("No accounts observed")} description={tr("Your controller owns account configuration. The browser does not create game logins.")} icon={UsersRound}/>}
+          {filteredAccounts.length?<div className="table-scroll"><table><thead><tr><th>{tr("Account")}</th><th>{tr("World")}</th><th>{tr("Player")}</th><th>{tr("Game session")}</th><th>{tr("Status")}</th></tr></thead><tbody>{filteredAccounts.map(a=><tr key={a.id}><td><div className="table-account"><div className="row-avatar">{name(a).charAt(0).toUpperCase()}</div><span><strong>{name(a)}</strong><small>{a.id}</small></span></div></td><td><div className="world-cell">🌐 {tr(accountWorld(a))}</div></td><td>{a.player||"—"}</td><td><Status ok={sessionIndicator(a, freshnessOpts)} label={tr(readable(sessionDisplay(a, freshnessOpts)))}/><LifecycleDetails account={a} receivedAge={receivedAge}/></td><td><Status ok={a.enabled!==false} label={a.enabled===false?tr("Disabled"):tr("Configured")}/></td></tr>)}</tbody></table></div>:<Empty title={accounts.length?tr("No matching accounts"):tr("No accounts observed")} description={tr("Your controller owns account configuration. The browser does not create game logins.")} icon={UsersRound}/>}
           <div className="panel-footer"><LockKeyhole size={16}/><span>{tr("Gameforge authentication, Selenium and CAPTCHA recovery stay exclusively in the Daedalus macOS app. No passwords are accepted here.")}</span></div>
         </section><RecoveryPanel key={String(manageAll)+":"+JSON.stringify(managedAccounts.map(a=>[a.id,a.enabled]))} accounts={managedAccounts} role={role}/></div>}
         {page==="warehouses"&&<div className="content-stack">

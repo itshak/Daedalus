@@ -47,3 +47,55 @@ def test_actual_accounts_table_fresh_stale_legacy():
     finally:
         page.close()
         app.processEvents()
+
+
+def test_client_freshness_decay_multi_account_isolation_and_warehouse_retention():
+    pytest.importorskip("PySide6")
+    pytest.importorskip("qfluentwidgets")
+    from PySide6.QtWidgets import QApplication
+
+    from daedalus.desktop.home_page import HomePage
+    from daedalus.desktop.pages import AccountsPage
+
+    # Pure adapter freshness decay via now and received_age.
+    account_a = {"id": "alpha", "world": "s1-en", "player": "Alpha", "enabled": True,
+                 "session_status": "authenticated", "lifecycle": ready()}
+    assert display_session(account_a, now=1025) == "authenticated"
+    assert display_session(account_a, now=1031) == "unknown"
+    assert lifecycle_display(account_a, received_age=31)["freshness"] == "stale"
+
+    # Real desktop views: unavailable account does not invalidate unrelated account,
+    # stale client-side observations degrade to unknown, and warehouse snapshots survive.
+    app = QApplication.instance() or QApplication([])
+    accounts_page = AccountsPage()
+    home_page = HomePage()
+    account_b = {
+        "id": "beta", "world": "s2-en", "player": "Beta", "enabled": True,
+        "session_status": "authenticated",
+        "lifecycle": {**ready(), "process": "stopped", "authentication": "unknown",
+                      "readiness": "unavailable", "reason": "process_stopped"},
+    }
+    try:
+        home_page.set_connected(True, demo=False)
+        home_page.set_accounts([account_a, account_b])
+        home_page.set_warehouse_report(2, 0)
+        accounts_page.set_accounts([account_a, account_b])
+        assert accounts_page.table.item(0, 4).text() == "✓"
+        assert accounts_page.table.item(1, 4).text() == "?"
+        assert "1 of 2 authenticated" in home_page.session_metric.text()
+        assert "2 account reports" in home_page.report_metric.text()
+        # Advance monotonic clock past 30s without a backend refresh -> degrades to unknown!
+        future = accounts_page._accounts_received_at + 45.0
+        accounts_page.refresh_freshness(now=future)
+        home_page.refresh_freshness(now=home_page._accounts_received_at + 45.0)
+        assert accounts_page.table.item(0, 4).text() == "?"
+        assert "stale" in accounts_page.table.item(0, 4).toolTip()
+        assert "0 of 2 authenticated" in home_page.session_metric.text()
+        # Previously retrieved warehouse snapshot note is retained with a stale indicator.
+        degraded_a = {**account_a, "lifecycle": {**ready(), "freshness": "stale"}}
+        home_page.set_accounts([degraded_a, account_b])
+        assert "stale" in home_page.report_metric.text().lower()
+    finally:
+        accounts_page.close()
+        home_page.close()
+        app.processEvents()

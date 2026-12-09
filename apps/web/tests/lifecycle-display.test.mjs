@@ -22,4 +22,17 @@ test("lifecycle routes are read only",()=>{
  assert.equal(allowedRequest("GET",route,new URLSearchParams()),true);
  assert.equal(allowedRequest("POST",route,new URLSearchParams()),false);
  assert.equal(allowedRequest("GET",route,new URLSearchParams("secret=x")),false);
+ assert.equal(allowedRequest("GET",["metrics"],new URLSearchParams()),true);
+ assert.equal(allowedRequest("POST",["metrics"],new URLSearchParams()),false);
+});
+test("stale observations decay on client clock and accounts remain isolated",()=>{
+ assert.equal(sessionDisplay(account,{now:1025}),"authenticated");
+ assert.equal(sessionIndicator(account,{now:1025}),true);
+ assert.equal(sessionDisplay(account,{now:1031}),"unknown");
+ assert.equal(sessionIndicator(account,{now:1031}),null);
+ assert.equal(lifecycleDisplay(account,{receivedAge:31}).freshness,"stale");
+ assert.equal(sessionDisplay(account,{receivedAge:31}),"unknown");
+ const unavailable={session_status:"authenticated",lifecycle:{...ready,process:"stopped",authentication:"unknown",readiness:"unavailable",reason:"process_stopped"}};
+ assert.equal(sessionIndicator(account,{receivedAge:5}),true);
+ assert.equal(sessionIndicator(unavailable,{receivedAge:5}),null);
 });

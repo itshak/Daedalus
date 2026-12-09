@@ -6,7 +6,9 @@ window feeds them typed data from the Daedalus backend API.
 
 from __future__ import annotations
 
+import datetime
 import re
+import time
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QGuiApplication
@@ -810,6 +812,7 @@ class AccountsPage(QWidget):
 
     def set_accounts(self, accounts: list[dict[str, object]]) -> None:
         self._accounts = accounts
+        self._accounts_received_at = time.monotonic()
         self._assistance_ticket = None
         self._assistance_account_id = None
         self._recovery_guide = None
@@ -820,6 +823,22 @@ class AccountsPage(QWidget):
         self._render()
         self._update_assistance_buttons()
         self._emit_report_selection()
+
+    def _lifecycle_age(self, now: float | None = None) -> float | None:
+        received_at = getattr(self, "_accounts_received_at", None)
+        if received_at is None:
+            return None
+        current = time.monotonic() if now is None else now
+        return max(0.0, current - received_at)
+
+    def refresh_freshness(self, now: float | None = None) -> None:
+        """Re-evaluate client-side observation age so stale data cannot persist."""
+        self._freshness_override_now = now
+        try:
+            if any("lifecycle" in account for account in self._accounts):
+                self._render()
+        finally:
+            self._freshness_override_now = None
 
     def set_report_exclusions(self, excluded_ids: set[str]) -> None:
         """Apply backend-scoped, private UI report preferences only."""
@@ -904,11 +923,10 @@ class AccountsPage(QWidget):
                     _status_item("✓", "Account enabled", "#2BAF65") if account.get("enabled")
                     else _status_item("✕", "Account disabled", "#D95455"),
                 )
-                lifecycle = lifecycle_display(account)
-                session_item = _session_status_item(display_session(account))
+                age = self._lifecycle_age(getattr(self, "_freshness_override_now", None))
+                lifecycle = lifecycle_display(account, received_age=age)
+                session_item = _session_status_item(display_session(account, received_age=age))
                 if lifecycle is not None:
-                    import datetime
-
                     observed_at = lifecycle["observed_at"]
                     timestamp = (
                         datetime.datetime.fromtimestamp(observed_at, datetime.UTC).isoformat(timespec="seconds")

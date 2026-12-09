@@ -61,6 +61,9 @@ class RecoveryStore:
         # Caller-injected clock is also used for deterministic fake-time tests.
         self._mono = clock or time.monotonic
         self._anchors: dict[str,tuple[str,float]] = {}
+        self._lifecycle_metrics: dict[str, int] = {
+            "published": 0, "rejected_stale": 0, "invalidated": 0,
+        }
         self._mutex = threading.RLock()
         with self._db() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -212,10 +215,12 @@ class RecoveryStore:
         }
 
     def _invalidate_lifecycle(self, conn, account: Account) -> None:
-        conn.execute(
+        cursor = conn.execute(
             "UPDATE lifecycle_observations SET valid=0 WHERE account_id=? AND identity=?",
             (account.id, identity(account)),
         )
+        if cursor.rowcount > 0:
+            self._lifecycle_metrics["invalidated"] += int(cursor.rowcount)
 
     def policy(self, account: Account) -> dict[str, object]:
         with self._mutex, self._db() as conn:
@@ -445,11 +450,14 @@ class RecoveryStore:
         """Owner startup invalidates old evidence without erasing revision history."""
         with self._mutex, self._db() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            conn.executemany(
-                "UPDATE lifecycle_observations SET valid=0 WHERE account_id=? AND identity=?",
-                [(account.id, identity(account)) for account in accounts],
-            )
+            for account in accounts:
+                self._invalidate_lifecycle(conn, account)
             conn.commit()
+
+    def lifecycle_metrics(self) -> dict[str, int]:
+        """Bounded, sanitized observation counters; no account IDs or secrets."""
+        with self._mutex:
+            return dict(self._lifecycle_metrics)
 
     def publish_lifecycle_observation(
         self, account: Account, *, observed_at: float, desired: Desired,
@@ -477,8 +485,9 @@ class RecoveryStore:
                 revision, observed_at, desired, process, authentication, policy,
                 credentials, reason,
             )
-            if previous is not None and previous["valid"] and observed_at <= previous["observed_at"]:
+            if previous is not None and observed_at <= previous["observed_at"]:
                 conn.rollback()
+                self._lifecycle_metrics["rejected_stale"] += 1
                 return False
             conn.execute("""INSERT OR REPLACE INTO lifecycle_observations
                 (account_id,identity,revision,observed_at,desired,process,
@@ -489,6 +498,7 @@ class RecoveryStore:
                  observation.authentication, observation.policy, observation.credentials,
                  observation.reason))
             conn.commit()
+            self._lifecycle_metrics["published"] += 1
             return True
 
     def lifecycle_observation(self, account: Account) -> Observation | None:

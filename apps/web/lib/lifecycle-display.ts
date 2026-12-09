@@ -4,8 +4,9 @@ export type LifecycleDisplay = {
   session: string; worker: string; policy: string; readiness: string;
   freshness: string; observed_at: number | null; reason: string;
 };
+export type FreshnessOptions = { now?: number; receivedAge?: number; maxAge?: number };
 const choices = (v:unknown, options:string[]): v is string => typeof v==="string"&&options.includes(v);
-export function lifecycleDisplay(account:Account):LifecycleDisplay|null {
+export function lifecycleDisplay(account:Account, opts:FreshnessOptions={}):LifecycleDisplay|null {
   if (!Object.hasOwn(account,"lifecycle")) return null;
   const result:LifecycleDisplay={session:"unknown",worker:"unknown",policy:"unknown",readiness:"unknown",freshness:"missing",observed_at:null,reason:"missing_observation"};
   const raw=account.lifecycle;
@@ -16,6 +17,11 @@ export function lifecycleDisplay(account:Account):LifecycleDisplay|null {
   if(v.freshness==="stale")result.reason="stale_observation";
   if(typeof v.observed_at==="number"&&Number.isFinite(v.observed_at)&&v.observed_at>=0&&v.observed_at<=253402300799)result.observed_at=v.observed_at;
   if(v.freshness!=="fresh"||result.observed_at===null)return result;
+  const maxAge=opts.maxAge??30;
+  if((opts.receivedAge!==undefined&&(!Number.isFinite(opts.receivedAge)||opts.receivedAge<0||opts.receivedAge>maxAge))||
+     (opts.now!==undefined&&(!Number.isFinite(opts.now)||opts.now-result.observed_at<0||opts.now-result.observed_at>maxAge))){
+    result.freshness="stale";result.reason="stale_observation";return result;
+  }
   if(!choices(v.process,["running","stopped","conflict","unknown"])||
      !choices(v.authentication,["verified","rejected","unknown"])||
      !choices(v.policy,["enabled","paused","disabled","unknown"])||
@@ -28,11 +34,11 @@ export function lifecycleDisplay(account:Account):LifecycleDisplay|null {
   result.readiness=v.readiness;
   return result;
 }
-export function sessionDisplay(account:Account):string {
-  return lifecycleDisplay(account)?.session??account.session_status??"unknown";
+export function sessionDisplay(account:Account, opts:FreshnessOptions={}):string {
+  return lifecycleDisplay(account, opts)?.session??account.session_status??"unknown";
 }
-export function sessionIndicator(account:Account):boolean|null {
-  const status=sessionDisplay(account);
+export function sessionIndicator(account:Account, opts:FreshnessOptions={}):boolean|null {
+  const status=sessionDisplay(account, opts);
   if(status==="authenticated")return true;
   if(["unknown","verification_unavailable","validating_session","validating_handoff","assisted_login"].includes(status))return null;
   return false;
