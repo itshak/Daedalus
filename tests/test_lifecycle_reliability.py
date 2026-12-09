@@ -418,7 +418,7 @@ def test_facade_metrics_and_unavailable_owner_separation():
     from pathlib import Path
 
     with tempfile.TemporaryDirectory(prefix="ddm-", dir="/tmp") as directory:
-        sock = Path(directory) / "owner.sock"
+        sock = Path(directory).resolve() / "owner.sock"
         with TestClient(create_gateway(sock)) as client:
             assert client.get("/api/v1/liveness").json() == {"service": "daedalus-api", "live": True}
             assert client.get("/api/v1/accounts").status_code == 401
