@@ -1394,6 +1394,7 @@ def test_assistance_poll_does_not_steal_login_handoff_slot(app, monkeypatch):
     monkeypatch.setattr(window, "_launch", lambda *args, **kwargs: calls.append(args))
     try:
         window.client = object()
+        window._session_monitoring_enabled = True
         window._automatic_login_active = True
         window._poll_pending_assistance()
         assert calls == []
@@ -1403,4 +1404,58 @@ def test_assistance_poll_does_not_steal_login_handoff_slot(app, monkeypatch):
         window.client = None
     finally:
         window.client = None
+        _dispose(window, app)
+
+
+def test_account_status_timer_runs_without_assistance_monitoring(app, monkeypatch):
+    from PySide6.QtTest import QTest
+
+    window = MainWindow()
+    calls = []
+    monkeypatch.setattr(window, "_launch", lambda *args, **kwargs: calls.append(args))
+    try:
+        window.client = object()
+        window._configure_account_poll({"session_monitoring": False, "lifecycle_status_version": 1})
+        assert window._assistance_poll.isActive()
+        assert window._assistance_poll.interval() == 15_000
+        window._assistance_poll.setInterval(10)
+        QTest.qWait(50)
+        assert calls and all(call[1] == "account_status_poll" for call in calls)
+        window._automatic_login_active = True
+        calls.clear()
+        QTest.qWait(30)
+        assert calls == []
+        window._automatic_login_active = False
+        window._worker = object()
+        QTest.qWait(30)
+        assert calls == []
+    finally:
+        window._worker = None
+        window.client = None
+        _dispose(window, app)
+
+
+def test_readonly_poll_updates_lifecycle_symbols_and_clears_stale_status(app, monkeypatch):
+    import time
+
+    window = MainWindow()
+    monkeypatch.setattr(window, "_notice", lambda *_: None)
+    row = accounts(1)[0]
+    row["lifecycle"] = None
+    try:
+        window._show_accounts([row])
+        assert window.accounts_page.table.item(0, 4).text() == "?"
+        fresh = {"version": 1, "revision": 1, "observed_at": time.time(),
+                 "freshness": "fresh", "remaining_ttl": 30, "process": "running",
+                 "desired": "running", "authentication": "verified", "policy": "enabled",
+                 "credentials": "unknown", "readiness": "ready", "reason": "none"}
+        window._on_completed("account_status_poll", {
+            "accounts": [{**row, "lifecycle": fresh}], "connected_accounts": [row["id"]],
+        })
+        assert window.accounts_page.table.item(0, 4).text() == "✓"
+        assert window.accounts_page.table.item(0, 5).text() == "✓"
+        window._on_failed("account_status_poll", "unavailable")
+        assert window.accounts_page.table.item(0, 4).text() == "?"
+        assert window.accounts_page.table.item(0, 5).text() == "?"
+    finally:
         _dispose(window, app)

@@ -273,6 +273,11 @@ class APIWorker(QThread):
                 )
             elif self.action == "monitor_attach" and self.account_id:
                 result = self.client.monitor_existing_account(self.account_id, confirmed=True)
+            elif self.action == "account_status_poll":
+                result = {
+                    "accounts": self.client.accounts(),
+                    "connected_accounts": _known_ikabot_workers(self.client),
+                }
             elif self.action == "assistance_pending":
                 result = {
                     **self.client.pending_assistance(),
@@ -799,6 +804,7 @@ class MainWindow(FluentWindow):
         except GuiPreferenceError:
             self._gui_preferences = GuiPreferences()
             logger.warning("Unsafe or invalid local GUI settings; using safe defaults")
+        self._session_monitoring_enabled = False
         self._assistance_poll = QTimer(self)
         self._assistance_poll.setInterval(30_000)
         self._assistance_poll.timeout.connect(self._poll_pending_assistance)
@@ -2095,14 +2101,25 @@ class MainWindow(FluentWindow):
         self.accounts_page.refresh_freshness()
         self.home_page.refresh_freshness()
 
+    def _configure_account_poll(self, capabilities: dict[str, object]) -> None:
+        """Account observation is independent of optional assistance support."""
+        self._session_monitoring_enabled = bool(capabilities.get("session_monitoring"))
+        self._assistance_poll.setInterval(
+            15_000 if capabilities.get("lifecycle_status_version") == 1 else 30_000
+        )
+        self._assistance_poll.start()
+        QTimer.singleShot(0, self, self._poll_pending_assistance)
+
     def _poll_pending_assistance(self) -> None:
         # Native handoff and Selenium share the single HTTP request slot.
         # Do not consume it while an account has a one-use login ticket.
         if (self.client is not None and self._worker is None
+                and not self._closing_requested
                 and not self._automatic_login_active
                 and self._selenium_worker is None
                 and self._pending_native_login_challenge is None):
-            self._launch(self.client, "assistance_pending")
+            action = "assistance_pending" if self._session_monitoring_enabled else "account_status_poll"
+            self._launch(self.client, action)
 
     def _request_task_monitor(self, action, request):
         if action == "logical_task_manage_action" and not self.log_page.monitor.management_dispatch_current(request):
@@ -2612,13 +2629,8 @@ class MainWindow(FluentWindow):
                 self._syncing_report_preferences = False
             self._persist_working_scope()
             self._show_capabilities(payload["capabilities"])
-            enabled = bool(payload["capabilities"].get("session_monitoring", False))
             self._seen_assistance_ids.clear()
-            if enabled:
-                self._assistance_poll.start()
-                QTimer.singleShot(0, self, self._poll_pending_assistance)
-            else:
-                self._assistance_poll.stop()
+            self._configure_account_poll(payload["capabilities"])
             self.accounts_page.set_editable_config(
                 payload.get("account_config", {"enabled": False})
             )
@@ -2707,13 +2719,14 @@ class MainWindow(FluentWindow):
                 "Existing IkaBot session validated; no new login or task was started.",
             )
             QTimer.singleShot(0, self, lambda: self._request("accounts"))
-        elif action == "assistance_pending":
+        elif action in {"account_status_poll", "assistance_pending"}:
             assert isinstance(payload, dict)
             rows = payload.get("accounts")
             if isinstance(rows, list):
                 self.accounts_page.set_connected_ids(payload.get("connected_accounts"))
                 self._show_accounts(rows)
-                self._recovery_followup = ("recovery_index", "")
+                if action == "assistance_pending":
+                    self._recovery_followup = ("recovery_index", "")
             for ticket in payload.get("tickets", []):
                 ticket_id = ticket.get("ticket_id")
                 if (
@@ -3113,6 +3126,8 @@ class MainWindow(FluentWindow):
             self._persist_working_scope()
 
     def _stale_scope_read(self, action: str) -> bool:
+        if action in {"account_status_poll", "assistance_pending"}:
+            return getattr(self._worker, "client", self.client) is not self.client
         generation = getattr(self._worker, "scope_generation", self._scope_generation)
         if action in {"production_start", "production_reconcile"}:
             return getattr(self._worker, "client", self.client) is not self.client
@@ -3137,7 +3152,7 @@ class MainWindow(FluentWindow):
     def _on_failed(self, action: str, error: str) -> None:
         if self._stale_scope_read(action):
             return
-        if action in {"accounts", "assistance_pending"}:
+        if action in {"accounts", "account_status_poll", "assistance_pending"}:
             self.accounts_page.set_connected_ids(None)
             rows = [dict(row, session_status="unknown", **({"lifecycle": None} if "lifecycle" in row else {}))
                     for row in self._authorized_accounts]
@@ -3386,7 +3401,7 @@ class MainWindow(FluentWindow):
         # reason visible to the owner instead of a generic warning, but never
         # copy an arbitrary server response or browser trace into the log.
         logger.warning("Backend %s request failed (%s)", action, _safe_api_failure(error))
-        if action not in {"assistance_pending", "task_preflight", "task_cities",
+        if action not in {"account_status_poll", "assistance_pending", "task_preflight", "task_cities",
                           "task_buildings", "task_construction_preview", "task_workshop",
                           "task_trainables", "task_market", "task_academies",
                           "task_taverns", "task_miracles", "task_shrine", "task_piracy",
