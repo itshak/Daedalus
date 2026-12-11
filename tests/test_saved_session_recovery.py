@@ -543,6 +543,7 @@ def test_identity_diagnostics_do_not_expose_observed_identity(setup, override, r
     with pytest.raises(SavedSessionUnavailable, match="did not verify") as error:
         verify_restored_identity(session, account)
     assert f"reason={reason}" in caplog.text
+    assert error.value.reason.value == reason
     assert "account_id='alpha'" in caplog.text
     assert "private-email@example.invalid" not in caplog.text + str(error.value)
     assert "DifferentPlayer" not in caplog.text + str(error.value)

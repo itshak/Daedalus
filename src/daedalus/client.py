@@ -29,6 +29,7 @@ from daedalus.reviewed_operations import (
     validated_station_draft,
     validated_worker_draft,
 )
+from daedalus.verification_diagnostics import VERIFICATION_REJECTION_MESSAGES
 
 _ACCOUNT_ID = re.compile(r"[a-z][a-z0-9_-]{0,47}\Z")
 
@@ -137,6 +138,7 @@ class DaedalusClient:
                 except (TypeError, ValueError, AttributeError):
                     detail = None
                 safe_409 = {
+                    *VERIFICATION_REJECTION_MESSAGES,
                     "Configure Telegram or Discord notifications before starting this alert",
                     "A Gameforge email is required for first-time account binding",
                     "This worker is busy or has an uncertain task; reconcile it before login",

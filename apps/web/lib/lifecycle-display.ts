@@ -39,6 +39,9 @@ export function lifecycleDisplay(account:Account, opts:FreshnessOptions={}):Life
   else if(v.process==="running"&&v.authentication==="rejected")result.session="needs_assistance";
   if(v.readiness==="ready"&&(result.session!=="authenticated"||v.policy!=="enabled"||v.reason!=="none"||v.desired!=="running"))return {...result,session:"unknown"};
   result.readiness=v.readiness;
+  if(result.session==="authenticated"&&account.session_status!=null&&account.session_status!=="authenticated"){
+    result.session="unknown";result.readiness="unknown";result.reason="conflicting_session_status";
+  }
   return result;
 }
 export function sessionDisplay(account:Account, opts:FreshnessOptions={}):string {

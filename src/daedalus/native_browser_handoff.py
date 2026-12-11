@@ -31,6 +31,7 @@ from daedalus.browser_cookie_workers import _UPSTREAM_UNREACHABLE
 from daedalus.saved_session_recovery import (
     CredentialStore,
     SavedSessionUnavailable,
+    VerificationRejected,
     _email_binding,
     _validated_world_cookie,
     bind_saved_email,
@@ -39,6 +40,7 @@ from daedalus.saved_session_recovery import (
     unbind_saved_email,
 )
 from daedalus.session_monitor import ExistingSessionRecoveryMonitor, MonitoringUnavailable
+from daedalus.verification_diagnostics import rejection_message
 
 _WORLD = re.compile(r"s[0-9]{1,6}-[a-z]{2,4}\Z")
 _SAFE_B64 = re.compile(r"[A-Za-z0-9_-]+={0,2}\Z")
@@ -365,6 +367,14 @@ class NativeBrowserHandoff:
                         pass  # Report safe failure; do not log account/email
                 if isinstance(exc, NativeHandoffUnavailable):
                     raise
+                # Walk only explicit causes; never serialize arbitrary exception text.
+                cause = exc
+                for _ in range(8):
+                    if isinstance(cause, VerificationRejected):
+                        raise NativeHandoffUnavailable(rejection_message(cause.reason)) from exc
+                    cause = cause.__cause__
+                    if cause is None:
+                        break
                 raise NativeHandoffUnavailable(
                     "Server did not verify the exact game account; login was not accepted"
                 ) from exc

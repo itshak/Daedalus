@@ -526,3 +526,17 @@ def test_fluent_notifications_stack_with_long_closable_lifetime(window, monkeypa
     assert all(args["duration"] >= 60_000 for _, args in calls)
     assert all(args["isClosable"] is True for _, args in calls)
     assert all(args["position"] == desktop.InfoBarPosition.TOP_RIGHT for _, args in calls)
+
+
+def test_explicit_verification_rejection_reports_reason_without_retry(window, monkeypatch):
+    from daedalus.verification_diagnostics import VerificationFailureReason, rejection_message
+
+    notices = []
+    monkeypatch.setattr(window, "_notice", lambda *args: notices.append(args))
+    window._automatic_login_active = True
+    window._automatic_login_current = "account-a"
+    message = rejection_message(VerificationFailureReason.PLAYER_MISMATCH)
+    window._on_failed("native_login_complete", message)
+    assert window._automatic_login_failures == 1
+    assert not window._automatic_login_pending_visible_retry
+    assert any(message in args for args in notices)

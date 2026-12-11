@@ -40,3 +40,13 @@ test("stale observations decay on client clock and accounts remain isolated",()=
  assert.equal(sessionIndicator(account,{receivedAge:5}),true);
  assert.equal(sessionIndicator(unavailable,{receivedAge:5}),null);
 });
+
+test("conflicting current session prevents stale positive readiness",()=>{
+ for(const current of ["needs_assistance","verification_unavailable","not_connected","paused"]){
+   const row={...account,session_status:current};
+   assert.equal(sessionDisplay(row),"unknown");
+   assert.equal(sessionIndicator(row),null);
+   assert.equal(lifecycleDisplay(row).readiness,"unknown");
+   assert.equal(lifecycleDisplay(row).reason,"conflicting_session_status");
+ }
+});
