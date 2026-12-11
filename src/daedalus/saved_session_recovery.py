@@ -14,6 +14,7 @@ from typing import Protocol
 
 from daedalus.account_sessions import AccountSessionCoordinator, SessionBusyError
 from daedalus.accounts import Account
+from daedalus.verification_diagnostics import VerificationFailureReason
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +30,14 @@ _WORLD = re.compile(r"s([0-9]{1,6})-([a-z]{2,4})\Z", re.IGNORECASE)
 
 class SavedSessionUnavailable(RuntimeError):
     """Only generic, nonsecret probe failures are exposed to the caller."""
+
+
+class VerificationRejected(SavedSessionUnavailable):
+    """Typed rejection with no observed identity or credential data."""
+
+    def __init__(self, reason: VerificationFailureReason, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 class CredentialStore(Protocol):
@@ -255,7 +264,9 @@ def verify_restored_identity(session: object, account: Account) -> None:
     # Do not expose the observed identity, email, cookies, or raw responses.
     logger.warning("Session identity verification failed account_id=%r reason=%s",
                    account.id, reason)
-    raise SavedSessionUnavailable("The saved session did not verify the configured identity")
+    raise VerificationRejected(
+        VerificationFailureReason(reason), "The saved session did not verify the configured identity",
+    )
 
 
 def probe_saved_cookies(
@@ -335,9 +346,11 @@ def _verify_and_save_world_cookie(
     """Caller MUST hold the account lease through validation and keyring save."""
     try:
         email = _email_binding(account, credential_store)
-    except SavedSessionUnavailable:
+    except SavedSessionUnavailable as exc:
         logger.warning("Browser verification failed account_id=%r stage=binding_lookup", account.id)
-        raise
+        raise VerificationRejected(
+            VerificationFailureReason.BINDING_LOOKUP, str(exc),
+        ) from exc
     session = None
     try:
         stage = "session_open"
@@ -347,8 +360,9 @@ def _verify_and_save_world_cookie(
             verify_restored_identity(session, account)
         except Exception as exc:
             logger.warning("Browser verification failed account_id=%r stage=%s", account.id, stage)
-            raise SavedSessionUnavailable(
-                "Browser world session could not verify the selected account"
+            reason = exc.reason if isinstance(exc, VerificationRejected) else VerificationFailureReason(stage)
+            raise VerificationRejected(
+                reason, "Browser world session could not verify the selected account",
             ) from exc
         try:
             _store(credential_store).set_password(
@@ -356,7 +370,9 @@ def _verify_and_save_world_cookie(
             )
         except Exception as exc:
             logger.warning("Browser verification failed account_id=%r stage=protected_storage", account.id)
-            raise SavedSessionUnavailable("Unable to store verified world cookie in keyring") from exc
+            raise VerificationRejected(
+                VerificationFailureReason.PROTECTED_STORAGE, "Unable to store verified world cookie in keyring",
+            ) from exc
         return {"account_id": account.id, "status": "world_cookie_bound"}
     finally:
         if session is not None:
@@ -397,9 +413,11 @@ def bind_world_cookie(
     _require_cookie_account(account, coordinator)
     try:
         _email_binding(account, credential_store)
-    except SavedSessionUnavailable:
+    except SavedSessionUnavailable as exc:
         logger.warning("Browser verification failed account_id=%r stage=binding_lookup", account.id)
-        raise
+        raise VerificationRejected(
+            VerificationFailureReason.BINDING_LOOKUP, str(exc),
+        ) from exc
     try:
         with coordinator.acquire(account.id):
             return _verify_and_save_world_cookie(

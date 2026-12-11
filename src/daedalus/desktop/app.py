@@ -70,6 +70,10 @@ from daedalus.native_browser_handoff import (
     NativeHandoffUnavailable,
     encrypt_mac_world_session,
 )
+from daedalus.verification_diagnostics import (
+    IDENTITY_MISMATCH_MESSAGES,
+    VERIFICATION_REJECTION_MESSAGES,
+)
 
 logger = logging.getLogger("daedalus.desktop")
 
@@ -77,6 +81,7 @@ logger = logging.getLogger("daedalus.desktop")
 def _safe_api_failure(reason: str) -> str:
     """Allow reviewed client errors in diagnostics, never arbitrary API bodies."""
     permitted = {
+        *VERIFICATION_REJECTION_MESSAGES,
         "Cannot connect to Daedalus backend",
         "Backend snapshot is not available yet",
         "Invalid military overview response",
@@ -3187,6 +3192,7 @@ class MainWindow(FluentWindow):
             logger.warning("Sign-in handoff failed during %s", action)
             if (action == "native_login_complete" and not self._automatic_login_force_visible
                     and not self._automatic_login_cancelled
+                    and error not in IDENTITY_MISMATCH_MESSAGES
                     and error != "Game world is unreachable from the Daedalus server; saved sessions will retry when connectivity recovers"):
                 # The first one-use server ticket is already consumed. Never
                 # replay its envelope: request a fresh ticket *after* this API
@@ -3409,6 +3415,7 @@ class MainWindow(FluentWindow):
                           "military_overview", "military_movements", "production_cities", "production_inventory"}:
             if action.startswith("native_login_"):
                 known_reason = str(error) if str(error) in {
+                    *VERIFICATION_REJECTION_MESSAGES,
                     "A Gameforge email is required for first-time account binding",
                     "This worker is busy or has an uncertain task; reconcile it before login",
                     "Running or uncertain tasks must be reconciled before login",

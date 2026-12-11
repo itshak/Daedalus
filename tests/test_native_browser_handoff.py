@@ -242,9 +242,11 @@ def test_wrong_player_attestation_rolls_back_new_email_and_never_promotes_cookie
     challenge = _begin(env)
     rejected, _ = _complete(env, challenge, email=EMAIL)
     assert rejected.status_code == 409
+    assert "verified player differs from the configured player" in rejected.json()["detail"]
     assert env.keys.entries == {}
     assert env.owner.status("alpha") == "not_connected"
     assert COOKIE not in rejected.text and EMAIL not in rejected.text
+    assert observed_player not in rejected.text
 
 
 def test_client_uses_opaque_envelope_only_and_requires_exact_https_origin():
