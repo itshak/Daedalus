@@ -36,12 +36,15 @@ def test_actual_accounts_table_fresh_stale_legacy():
         page.set_accounts([account])
         page.set_connected_ids([])
         assert page.table.item(0, 4).text() == "✓"
+        assert page.table.item(0, 5).text() == "?"
+        page.set_connected_ids(["alpha"])
         assert page.table.item(0, 5).text() == "✓"
         assert "Readiness: ready" in page.table.item(0, 4).toolTip()
         page.set_accounts([{**account, "lifecycle": {**ready(), "freshness": "stale"}}])
         assert page.table.item(0, 4).text() == "?"
         assert page.table.item(0, 5).text() == "?"
         page.set_accounts([{key: value for key, value in account.items() if key != "lifecycle"}])
+        page.set_connected_ids([])
         assert page.table.item(0, 4).text() == "✓"
         assert page.table.item(0, 5).text() == "✕"
     finally:
@@ -103,4 +106,38 @@ def test_client_freshness_decay_multi_account_isolation_and_warehouse_retention(
     finally:
         accounts_page.close()
         home_page.close()
+        app.processEvents()
+
+
+@pytest.mark.parametrize("current", ["needs_assistance", "verification_unavailable", "not_connected", "paused"])
+def test_current_negative_session_cannot_be_overruled_by_cached_positive(current):
+    account = {"session_status": current, "lifecycle": ready()}
+    display = lifecycle_display(account)
+    assert display["session"] == "unknown"
+    assert display["readiness"] == "unknown"
+    assert display["reason"] == "conflicting_session_status"
+    assert display["worker"] == "running"
+
+
+def test_conflicting_observations_do_not_show_double_green():
+    pytest.importorskip("PySide6")
+    pytest.importorskip("qfluentwidgets")
+    from PySide6.QtWidgets import QApplication
+
+    from daedalus.desktop.pages import AccountsPage
+
+    app = QApplication.instance() or QApplication([])
+    page = AccountsPage()
+    a = {"id": "alpha", "world": "s1-en", "player": "Alpha", "enabled": True,
+         "session_status": "needs_assistance", "lifecycle": ready()}
+    b = {**a, "id": "beta", "player": "Beta", "session_status": "authenticated"}
+    try:
+        page.set_accounts([a, b])
+        page.set_connected_ids(["beta"])
+        assert page.table.item(0, 4).text() == "?"
+        assert page.table.item(0, 5).text() == "?"
+        assert page.table.item(1, 4).text() == "✓"
+        assert page.table.item(1, 5).text() == "✓"
+    finally:
+        page.close()
         app.processEvents()

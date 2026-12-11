@@ -2870,7 +2870,8 @@ class MainWindow(FluentWindow):
             if successful == len(payload) and successful:
                 logger.info("Multi-account warehouse report updated")
             elif successful:
-                logger.warning("Multi-account warehouse report partial")
+                logger.warning("Multi-account warehouse report partial: %d of %d accounts returned data",
+                               successful, len(payload))
             else:
                 logger.warning("Multi-account warehouse report unavailable")
         elif action in {"production_history", "production_reconcile_plan"}:

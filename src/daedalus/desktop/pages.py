@@ -948,9 +948,13 @@ class AccountsPage(QWidget):
                         "running": ("✓", "#2BAF65"), "stopped": ("✕", "#D95455"),
                         "conflict": ("!", "#D95455"),
                     }.get(process, ("?", "#8D96A3"))
-                    worker_status = _status_item(
-                        symbol, f"Worker process: {process} · {lifecycle['freshness']}", color,
-                    )
+                    details = f"Worker process: {process} · {lifecycle['freshness']}"
+                    if (process == "running" and self._connected_ids is not None
+                            and account.get("id") not in self._connected_ids):
+                        # A running process is not proof of verified attachment.
+                        symbol, color = "?", "#8D96A3"
+                        details += " · Current verified attachment not established"
+                    worker_status = _status_item(symbol, details, color)
                 elif self._connected_ids is None:
                     worker_status = _status_item(
                         "?", "IkaBot worker attachment has not been checked", "#8D96A3",
@@ -1822,6 +1826,8 @@ class WarehousesPage(QWidget):
                 account_display_name(self._accounts.get(aid, {"id": aid}))
                 for aid in self._failed_accounts
             ]
+            total = len(self._reports) + len(self._failed_accounts)
+            status += f"; partial report: {len(self._reports)} of {total} accounts returned data"
             status += "; unavailable account snapshots: " + ", ".join(labels[:5])
             if len(labels) > 5:
                 status += f" (+{len(labels) - 5} more)"

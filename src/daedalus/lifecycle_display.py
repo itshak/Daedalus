@@ -68,6 +68,13 @@ def lifecycle_display(
     ):
         return {**result, "session": "unknown", "readiness": "unknown"}
     result["readiness"] = readiness.value
+    # A cached positive observation cannot overrule a contradictory current
+    # account status. Keep process evidence separate from authentication.
+    current = account.get("session_status")
+    if result["session"] == "authenticated" and current is not None and current != "authenticated":
+        result["session"] = "unknown"
+        result["readiness"] = "unknown"
+        result["reason"] = "conflicting_session_status"
     return result
 
 
