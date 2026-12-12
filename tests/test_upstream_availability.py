@@ -178,3 +178,23 @@ def test_stale_positive_evidence_never_clears_existing_stop(tmp_path):
     calls = []
     assert not reopened.preflight("s301-en", lambda: calls.append(True), refresh=True)
     assert calls == []
+
+
+def test_verification_diagnostics_without_optional_engine_http_library(monkeypatch):
+    import builtins
+
+    from daedalus.verification_diagnostics import (
+        VerificationFailureReason,
+        classify_session_failure,
+    )
+
+    original = builtins.__import__
+
+    def no_requests(name, *args, **kwargs):
+        if name == "requests.exceptions":
+            raise ImportError("Optional HTTP dependency absent")
+        return original(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_requests)
+    assert classify_session_failure(TimeoutError()) is VerificationFailureReason.SESSION_NETWORK_FAILURE
+    assert classify_session_failure(RuntimeError()) is VerificationFailureReason.SESSION_OPEN

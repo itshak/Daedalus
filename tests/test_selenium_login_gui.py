@@ -554,6 +554,8 @@ def test_server_transport_failure_does_not_launch_another_browser(window, monkey
     window._automatic_login_current = "account-a"
     message = rejection_message(VerificationFailureReason.SESSION_NETWORK_FAILURE)
     window._on_failed("native_login_complete", message)
-    assert window._automatic_login_failures == 1
+    assert window._automatic_login_failures == 0
+    assert window._automatic_login_skipped == 1
+    assert not window._automatic_login_queue
     assert not window._automatic_login_pending_visible_retry
     assert any(message in args for args in notices)

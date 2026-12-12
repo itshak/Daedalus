@@ -989,6 +989,7 @@ export const RU: Readonly<Record<string, string>> = {
   "Status unknown": "Статус неизвестен",
   "Stop": "Остановить",
   "Stop this managed task? The action may interrupt its running operation.": "Остановить эту задачу? Текущая операция может быть прервана.",
+  "Upstream suspended": "Обращения к игровому серверу приостановлены",
   "Live task status unavailable while upstream activity is suspended.": "Текущий статус задач недоступен: обращения к игровому серверу приостановлены.",
   "No currently reported managed tasks.": "Активных задач не обнаружено.",
   "Request receipts": "Подтверждения запросов",

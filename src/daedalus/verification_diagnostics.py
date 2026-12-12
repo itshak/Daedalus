@@ -3,8 +3,6 @@
 from enum import StrEnum
 from json import JSONDecodeError
 
-from requests.exceptions import HTTPError, RequestException
-
 
 class VerificationFailureReason(StrEnum):
     SESSION_NOT_AUTHENTICATED = "session_not_authenticated"
@@ -64,14 +62,23 @@ _UPSTREAM_REFUSALS = frozenset({
 
 def classify_session_failure(error: Exception) -> VerificationFailureReason:
     """Classify known failures at the adapter boundary without changing authentication."""
-    if isinstance(error, HTTPError) and error.response is not None:
-        if error.response.status_code in (403, 429):
-            return VerificationFailureReason.PROVIDER_RESTRICTED
-        return VerificationFailureReason.SESSION_RESPONSE_INVALID
+    # The server/client-only distribution can be installed without the
+    # optional engine HTTP library. Import it only at classification time.
     if isinstance(error, JSONDecodeError):
         return VerificationFailureReason.SESSION_RESPONSE_INVALID
-    if isinstance(error, (ConnectionError, TimeoutError, RequestException)):
+    if isinstance(error, (ConnectionError, TimeoutError)):
         return VerificationFailureReason.SESSION_NETWORK_FAILURE
+    try:
+        from requests.exceptions import HTTPError, RequestException
+    except ImportError:
+        pass
+    else:
+        if isinstance(error, HTTPError) and error.response is not None:
+            if error.response.status_code in (403, 429):
+                return VerificationFailureReason.PROVIDER_RESTRICTED
+            return VerificationFailureReason.SESSION_RESPONSE_INVALID
+        if isinstance(error, RequestException):
+            return VerificationFailureReason.SESSION_NETWORK_FAILURE
     if isinstance(error, RuntimeError):
         message = str(error)
         if message.startswith("Network/proxy error connecting to "):
