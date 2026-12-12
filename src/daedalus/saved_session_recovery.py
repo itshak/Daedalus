@@ -14,7 +14,10 @@ from typing import Protocol
 
 from daedalus.account_sessions import AccountSessionCoordinator, SessionBusyError
 from daedalus.accounts import Account
-from daedalus.verification_diagnostics import VerificationFailureReason
+from daedalus.verification_diagnostics import (
+    VerificationFailureReason,
+    classify_session_failure,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -359,8 +362,16 @@ def _verify_and_save_world_cookie(
             stage = "identity_check"
             verify_restored_identity(session, account)
         except Exception as exc:
-            logger.warning("Browser verification failed account_id=%r stage=%s", account.id, stage)
-            reason = exc.reason if isinstance(exc, VerificationRejected) else VerificationFailureReason(stage)
+            if isinstance(exc, VerificationRejected):
+                reason = exc.reason
+            elif stage == "session_open":
+                reason = classify_session_failure(exc)
+            else:
+                reason = VerificationFailureReason(stage)
+            logger.warning(
+                "Browser verification failed account_id=%r stage=%s reason=%s",
+                account.id, stage, reason.value,
+            )
             raise VerificationRejected(
                 reason, "Browser world session could not verify the selected account",
             ) from exc
