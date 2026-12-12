@@ -206,6 +206,8 @@ class RecoveryWorkers:
     def start(self, account: Account) -> ManagedAccountWorker:
         """Bounded, one-account trusted refresh; caller serializes login attempts."""
         with self._mutex:
+            if self.owner.upstream.status(account.world)["suspended"]:
+                raise RecoveryWorkerError("Upstream activity suspended")
             prior = self._workers.get(account.id)
             if prior is not None:
                 prior.stop()
@@ -399,10 +401,16 @@ class RecoverySupervisor:
             finally:
                 self._lifecycle_lock.release()
 
+    def _upstream_suspended(self, account: Account) -> bool:
+        owner = getattr(self.workers, "owner", None)
+        return owner is not None and owner.upstream.status(account.world)["suspended"]
+
     def request_now(self, account: Account) -> dict[str,str]:
         """Queue a single forced attempt; HTTP never waits on game networking."""
         if account.id not in self.accounts or self.accounts[account.id]!=account:
             raise RecoveryWorkerError("Unknown configured recovery account")
+        if self._upstream_suspended(account):
+            raise RecoveryWorkerError("Upstream activity suspended")
         if not self.store.policy(account)["enabled"]:
             raise RecoveryWorkerError("Automatic recovery is not enabled")
         if self.workers.get(account) is not None and self.workers.get(account).alive():
@@ -510,7 +518,8 @@ class RecoverySupervisor:
 
     def _resume_jobs(self, account: Account, epoch: str) -> dict[str,int]:
         totals={"restored":0,"completed":0,"skipped":0,"unconfirmed":0}
-        if self._stop.is_set() or not self.store.resume_permitted(account, epoch):
+        if (self._stop.is_set() or self._upstream_suspended(account)
+                or not self.store.resume_permitted(account, epoch)):
             return totals
         if self.controller._ledger.has_unresolved(account.id) or self.store.production_blocked(account):
             totals["skipped"]=len(self.store.desired(account))
@@ -690,7 +699,7 @@ class RecoverySupervisor:
     def tick(self) -> None:
         """One bounded reconciliation cycle; called only in backend thread/tests."""
         for account in self.accounts.values():
-            if not account.enabled:
+            if not account.enabled or self._upstream_suspended(account):
                 self._publish_observation(
                     account, generation=self._observation_generation(account),
                     observed_at=self._clock(), process=Process.UNKNOWN,
@@ -707,6 +716,8 @@ class RecoverySupervisor:
             with self._mutex:
                 force=account.id in self._force
                 self._force.discard(account.id)
+            if self._upstream_suspended(account):
+                continue
             # A pending recovery record is historical state, not proof that
             # the current owner has lost authentication. Never make a second
             # login attempt against an already authenticated owner.
@@ -752,7 +763,7 @@ class RecoverySupervisor:
             policy=self.store.policy(account)
             event=self.store.event(account)
             worker=self.workers.get(account)
-            if (self._stop.is_set() or not policy["enabled"]
+            if (self._stop.is_set() or self._upstream_suspended(account) or not policy["enabled"]
                     or not policy["auto_resume"] or not event
                     or event["phase"]!="restored" or worker is None
                     or not worker.alive()):

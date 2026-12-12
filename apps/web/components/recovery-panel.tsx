@@ -1,12 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import {upstreamSuspended,upstreamReason} from "../lib/lifecycle-display";
 import { CheckCircle2, CircleAlert, Clock3, PlayCircle, RefreshCw, ShieldCheck } from "lucide-react";
 
 type Account = { id: string; email?: string | null; player?: string; world?: string; name?: string; enabled?: boolean };
 type Policy = { enabled: boolean; auto_resume: boolean; grace_seconds: number; revision: number; pause_until: number | null; pause_indefinite: boolean };
 type Event = { phase: string; lost_at: number; due_at: number; attempts: number; last_reason: string | null } | null;
-type Recovery = { account_id: string; policy: Policy; event: Event; desired_jobs: number; auto_resume_eligible: number; manual_review: number; server_token_available: boolean; session_status: string };
+type Recovery = { account_id: string; policy: Policy; event: Event; desired_jobs: number; auto_resume_eligible: number; manual_review: number; server_token_available: boolean; session_status: string; upstream?: unknown };
 type Index = { enabled: boolean; supervisor_enabled: boolean; accounts: Recovery[] };
 type TransferProgress = { dispatched?:number[][]; remaining?:number[][]; uncertain:boolean; completed?:boolean };
 type SavedJob = {id:string;task:string;restart_class:string;desired_state:string;transfer_progress?:TransferProgress;recovery_reason?:string;observed_status?:string};
@@ -136,6 +137,7 @@ export function RecoveryPanel({ accounts, role }: { accounts: Account[]; role: s
             <div><small>Countdown</small><strong>{paused?"Paused":deadline(r.event,now)||"—"}</strong></div>
             <div><small>Desired / restartable</small><strong>{r.desired_jobs} / {r.auto_resume_eligible}</strong></div>
           </div>
+          {upstreamSuspended(r)&&<p className="recovery-hint">Upstream suspended · {label(upstreamReason(r))}. New activity is blocked.</p>}
           {r.event?.last_reason&&<p className="recovery-hint">{label(r.event.last_reason)} · {r.event.attempts} attempt(s)</p>}
           {r.manual_review>0&&<p className="recovery-hint">{r.manual_review} ongoing task(s) require review, not automatic replay.</p>}
           <div className="recovery-account-actions">
@@ -149,7 +151,7 @@ export function RecoveryPanel({ accounts, role }: { accounts: Account[]; role: s
                 <option value="1800">30 minutes</option><option value="3600">60 minutes</option>
                 <option value="indefinite">Until I resume</option>
               </select>
-              <button className="secondary-button" disabled={!!working||!data.supervisor_enabled} onClick={()=>void resume(r)}><PlayCircle size={15}/> Resume now</button>
+              <button className="secondary-button" disabled={!!working||!data.supervisor_enabled||upstreamSuspended(r)} onClick={()=>void resume(r)}><PlayCircle size={15}/> Resume now</button>
             </>}
             <button className="secondary-button" onClick={()=>void review(r.account_id)}>Review jobs</button>
           </div>

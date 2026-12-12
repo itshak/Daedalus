@@ -75,6 +75,7 @@ from daedalus.task_control import (
     TaskUnavailable,
 )
 from daedalus.task_telemetry import SCHEMA_VERSION, TelemetryUnavailable
+from daedalus.upstream_availability import UPSTREAM_SUSPENDED_MESSAGE
 from daedalus.warehouse import CityWarehouseSnapshot
 
 logger = logging.getLogger("daedalus.api")
@@ -243,7 +244,19 @@ def create_app(
             response.headers["Referrer-Policy"] = "no-referrer"
         return response
 
-    def authorized(authorization: str | None = Header(default=None)) -> None:
+    local_while_suspended = frozenset({
+        "account_session", "account_lifecycle", "account_upstream",
+        "auth_assistance_status", "recovery_guide", "account_recovery",
+        "set_account_recovery_policy", "pause_account_recovery", "unpause_account_recovery",
+        "desired_account_jobs", "account_activity", "logical_tasks", "logical_task_detail",
+        "logical_task_events", "list_account_tasks", "production_runs",
+        "account_task_queue", "move_queued_request", "cancel_queued_request",
+        "stop_account_task", "acknowledge_task_request", "cancel_native_browser_login",
+        "start_native_browser_login", "complete_native_browser_login",
+        "task_preflight",
+    })
+
+    def authorized(request: Request, authorization: str | None = Header(default=None)) -> None:
         if (
             not authorization
             or not authorization.startswith("Bearer ")
@@ -254,6 +267,12 @@ def create_app(
                 detail="Unauthorized",
                 headers={"WWW-Authenticate": "Bearer"},
             )
+        account = account_by_id.get(request.path_params.get("account_id"))
+        if account is not None and owner.upstream.status(account.world)["suspended"]:
+            endpoint = getattr(request.scope.get("endpoint"), "__name__", "")
+            cached_warehouses = endpoint == "warehouses" and snapshot_provider is not None
+            if endpoint not in local_while_suspended and not cached_warehouses:
+                raise HTTPException(status_code=409, detail=UPSTREAM_SUSPENDED_MESSAGE)
 
     @app.get("/api/v1/health")
     def health() -> dict[str, object]:
@@ -277,6 +296,7 @@ def create_app(
             ),
             "authenticated_workers": sum(
                 owner.status(account.id) == SessionPhase.AUTHENTICATED.value
+                and not owner.upstream.status(account.world)["suspended"]
                 for account in configured_accounts
             ),
         }
@@ -585,6 +605,8 @@ def create_app(
     def verified_game_status(account: Account) -> str:
         """Report current evidence, without changing ownership or triggering recovery."""
         phase = owner.status(account.id)
+        if owner.upstream.status(account.world)["suspended"]:
+            return "verification_unavailable" if account.enabled else phase
         if not account.enabled or phase != SessionPhase.AUTHENTICATED.value or ipc_client is None:
             return phase
         try:
@@ -598,7 +620,10 @@ def create_app(
         observation = lifecycle_source(account) if lifecycle_source is not None else None
         if observation is not None and not isinstance(observation, Observation):
             raise TypeError("Invalid lifecycle observation")
-        return project(observation, now=time.time(), max_age=30)
+        view = project(observation, now=time.time(), max_age=30)
+        if owner.upstream.status(account.world)["suspended"]:
+            view.update(authentication="unknown", readiness="unknown", reason="verification_unavailable")
+        return view
 
     def safe_lifecycle_view(account: Account) -> dict:
         try:
@@ -658,6 +683,13 @@ def create_app(
             },
         }
 
+    @app.get("/api/v1/accounts/{account_id}/upstream", dependencies=[Depends(authorized)])
+    def account_upstream(account_id: str) -> dict[str, object]:
+        account = account_by_id.get(account_id)
+        if account is None:
+            raise HTTPException(status_code=404, detail="Account not found")
+        return {"account_id": account_id, **owner.upstream.status(account.world)}
+
     @app.get("/api/v1/accounts", dependencies=[Depends(authorized)])
     def accounts() -> dict[str, object]:
         if browser_cookie_workers is not None:
@@ -666,6 +698,7 @@ def create_app(
         for account in configured_accounts:
             entry = account.to_dict()
             entry["session_status"] = verified_game_status(account)
+            entry["upstream"] = owner.upstream.status(account.world)
             if lifecycle_source is not None:
                 entry["lifecycle"] = safe_lifecycle_view(account)
             if not demo_mode:
@@ -744,6 +777,8 @@ def create_app(
         ]
         verified = []
         for aid in attached:
+            if owner.upstream.status(account_by_id[aid].world)["suspended"]:
+                continue
             try:
                 if ipc_client.validate_account(account_by_id[aid]) is True:
                     verified.append(aid)
@@ -1739,7 +1774,9 @@ def create_app(
                 "accounts": [{
                     **recovery_store.summary(account),
                     **recovery_credential_status(account),
-                    "session_status": owner.status(account.id),
+                    "session_status": ("verification_unavailable" if owner.upstream.status(account.world)["suspended"]
+                                       else owner.status(account.id)),
+                    "upstream": owner.upstream.status(account.world),
                 } for account in configured_accounts]}
 
     @app.get("/api/v1/accounts/{account_id}/recovery", dependencies=[Depends(authorized)])
@@ -1749,7 +1786,9 @@ def create_app(
         return {**journal.summary(account),
                 **recovery_credential_status(account),
                 "supervisor_enabled": recovery_supervisor is not None,
-                "session_status": owner.status(account.id)}
+                "session_status": ("verification_unavailable" if owner.upstream.status(account.world)["suspended"]
+                                   else owner.status(account.id)),
+                "upstream": owner.upstream.status(account.world)}
 
     @app.put("/api/v1/accounts/{account_id}/recovery/policy",
              dependencies=[Depends(authorized)])
@@ -2361,6 +2400,8 @@ def create_app(
                 snapshots = snapshot_provider(account_id)
             else:
                 account = account_by_id[account_id]
+                if owner.upstream.status(account.world)["suspended"]:
+                    raise EngineIPCUnavailable("Upstream activity suspended")
                 if not account.enabled or (owner.active_lease(account_id) is not None
                         and owner.status(account_id) != SessionPhase.AUTHENTICATED.value):
                     raise EngineIPCUnavailable("Account session unavailable")

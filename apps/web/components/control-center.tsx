@@ -1,6 +1,6 @@
 "use client";
 import {parseScope,scopedAccounts,reconcileScope,eligibleTarget,type AccountScope} from "../lib/account-scope";
-import {lifecycleDisplay,sessionDisplay,sessionIndicator} from "../lib/lifecycle-display";
+import {lifecycleDisplay,sessionDisplay,sessionIndicator,upstreamReason,upstreamSuspended} from "../lib/lifecycle-display";
 import {AccountScopeSelector} from "./account-scope-selector";
 import {ReleasePanel} from "./release-panel";
 import {AdminStatusPanel} from "./admin-status-panel";
@@ -42,7 +42,7 @@ import {
   ShieldCheck, Ship, Sun, UsersRound, Warehouse, Workflow, X
 } from "lucide-react";
 
-type Account = { id: string; email?: string | null; world?: string; player?: string; label?: string; name?: string; enabled?: boolean; session_status?: string; lifecycle?: unknown; synthetic?: boolean };
+type Account = { id: string; email?: string | null; world?: string; player?: string; label?: string; name?: string; enabled?: boolean; session_status?: string; lifecycle?: unknown; upstream?: unknown; synthetic?: boolean };
 type Page = DashboardPage;
 type Result = Record<string, unknown>;
 const NAV: { id: Page; title: string; icon: typeof LayoutDashboard; subtitle: string }[] = [
@@ -122,8 +122,8 @@ function Status({ ok, label }: { ok: boolean | null; label: string }) {
 function LifecycleDetails({account, receivedAge}:{account:Account; receivedAge?: number}) {
   const {t:tr,locale}=useLanguage();
   const view=lifecycleDisplay(account, receivedAge !== undefined ? { receivedAge } : {});
-  if(!view)return null;
-  return <div className="muted"><small>{tr("Worker")}: {tr(readable(view.worker))} · {tr("Recovery")}: {tr(readable(view.policy))} · {tr("Readiness")}: {tr(readable(view.readiness))}</small><small style={{display:"block"}}>{tr(readable(view.freshness))}{view.observed_at!==null?" · "+formatDate(new Date(view.observed_at*1000).toISOString(),locale):""}</small></div>;
+  if(!view&&!upstreamSuspended(account))return null;
+  return <div className="muted">{upstreamSuspended(account)&&<small style={{display:"block"}}>{tr("Upstream suspended")} · {tr(readable(upstreamReason(account)))}</small>}{view&&<><small>{tr("Worker")}: {tr(readable(view.worker))} · {tr("Recovery")}: {tr(readable(view.policy))} · {tr("Readiness")}: {tr(readable(view.readiness))}</small><small style={{display:"block"}}>{tr(readable(view.freshness))}{view.observed_at!==null?" · "+formatDate(new Date(view.observed_at*1000).toISOString(),locale):""}</small></>}</div>;
 }
 function Empty({ title, description, icon: Icon = CircleHelp }: { title: string; description: string; icon?: typeof CircleHelp }) {
   return <div className="empty-state"><div className="empty-glyph"><Icon size={24}/></div><strong>{title}</strong><p>{description}</p></div>;

@@ -129,3 +129,43 @@ def test_readiness_distinguishes_responsive_owner_from_account_availability(acco
         }
         assert all(row["session_status"] == "not_connected" for row in rows)
         assert "synthetic unavailable database" not in result.text
+
+
+def test_suspended_owner_keeps_authenticated_status_local_and_blocks_game_reads(account_file, tmp_path):
+    from daedalus.account_sessions import AccountSessionCoordinator, SessionPhase
+    from daedalus.accounts import load_accounts
+
+    rows = load_accounts(account_file)
+    owner = AccountSessionCoordinator(rows, state_dir=tmp_path / "owner")
+    calls = []
+
+    class IPC:
+        def validate_account(self, account):
+            calls.append(account.id)
+            raise AssertionError("No external verification while suspended")
+
+    def source(account):
+        return Observation(
+            1, time.time(), Desired.RUNNING, Process.RUNNING,
+            Authentication.VERIFIED, Policy.ENABLED, CredentialAvailability.UNKNOWN,
+        )
+
+    app = create_app(accounts_path=account_file, api_token=TOKEN, session_coordinator=owner,
+                     ipc_client=IPC(), lifecycle_source=source)
+    with owner.acquire("alpha") as lease:
+        lease.transition(SessionPhase.AUTHENTICATED)
+        owner.upstream.suspend(rows[0].world, "provider_restricted")
+        client = TestClient(app)
+        path = "/api/v1/accounts/alpha/upstream"
+        assert client.get(path).status_code == 401
+        for _ in range(3):
+            status = client.get(path, headers=HEADERS).json()
+            assert status["suspended"] is True
+            assert status["availability"] == "restricted"
+            row = client.get("/api/v1/accounts", headers=HEADERS).json()["accounts"][0]
+            assert row["session_status"] == "verification_unavailable"
+            assert row["lifecycle"]["authentication"] == "unknown"
+        assert client.get("/api/v1/accounts/alpha/cities", headers=HEADERS).status_code == 409
+        assert client.get("/api/v1/warehouses/alpha", headers=HEADERS).status_code == 409
+        assert client.get("/api/v1/liveness").json()["live"] is True
+        assert calls == []

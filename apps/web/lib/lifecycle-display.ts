@@ -1,5 +1,5 @@
 /** Display-only lifecycle contract; no operation authorization. */
-type Account = { lifecycle?: unknown; session_status?: string };
+type Account = { lifecycle?: unknown; session_status?: string; upstream?: unknown };
 export type LifecycleDisplay = {
   session: string; worker: string; policy: string; readiness: string;
   freshness: string; observed_at: number | null; reason: string;
@@ -44,7 +44,17 @@ export function lifecycleDisplay(account:Account, opts:FreshnessOptions={}):Life
   }
   return result;
 }
+export function upstreamSuspended(account:Account):boolean {
+  const raw=account.upstream;
+  return !!raw&&typeof raw==="object"&&(raw as Record<string,unknown>).suspended===true;
+}
+export function upstreamReason(account:Account):string {
+  if(!upstreamSuspended(account))return "";
+  const reason=(account.upstream as Record<string,unknown>).reason;
+  return choices(reason,["transport_unavailable","inconclusive","provider_restricted","state_unavailable"])?reason:"unknown";
+}
 export function sessionDisplay(account:Account, opts:FreshnessOptions={}):string {
+  if(upstreamSuspended(account))return "unknown";
   return lifecycleDisplay(account, opts)?.session??account.session_status??"unknown";
 }
 export function sessionIndicator(account:Account, opts:FreshnessOptions={}):boolean|null {

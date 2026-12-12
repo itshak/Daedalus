@@ -43,7 +43,7 @@ from qfluentwidgets import (
 from daedalus.account_display import account_display_name
 from daedalus.desktop.design_system import PageHeading, StatusPanel
 from daedalus.desktop.widgets import OpaqueCardWidget, ScrollTableWidget
-from daedalus.lifecycle_display import display_session, lifecycle_display
+from daedalus.lifecycle_display import display_session, lifecycle_display, upstream_suspended
 from daedalus.reporting import (
     RESOURCES,
     report_csv,
@@ -665,11 +665,13 @@ class AccountsPage(QWidget):
             "Disable recovery" if enabled else "Enable recovery"
         )
         selected = aid is not None
+        record = self.account_record(aid) if aid else None
+        suspended = bool(record and upstream_suspended(record))
         self.recovery_import_button.setEnabled(selected and bool(status) and not available)
         self.recovery_policy_button.setEnabled(selected and bool(status) and (enabled or available))
         self.recovery_pause_button.setEnabled(selected and enabled)
         self.recovery_resume_button.setEnabled(
-            selected and enabled and self._recovery_supervisor_enabled
+            selected and enabled and self._recovery_supervisor_enabled and not suspended
         )
         self.recovery_jobs_button.setEnabled(selected and bool(status))
         self.recovery_bulk_button.setEnabled(bool(self._recovery_by_account))
@@ -941,6 +943,13 @@ class AccountsPage(QWidget):
                     )
                     session_item.setToolTip(details)
                     session_item.setData(Qt.AccessibleTextRole, details)
+                upstream = account.get("upstream")
+                if isinstance(upstream, dict) and upstream.get("suspended") is True:
+                    session_item = _status_item(
+                        "?", "Authentication unknown · upstream suspended · "
+                        + str(upstream.get("reason") or "unknown").replace("_", " "),
+                        "#8D96A3",
+                    )
                 self.table.setItem(index, 4, session_item)
                 if lifecycle is not None:
                     process = lifecycle["worker"]
@@ -1075,6 +1084,8 @@ class AccountsPage(QWidget):
                 "not_connected": "No game worker is connected. A verified world cookie may be saved for later attachment; check the Worker column.",
                 "disabled": "Account is disabled on the authoritative backend.",
             }.get(session, "Session: " + session.replace("_", " "))
+            if upstream_suspended(selected):
+                message = "Upstream activity suspended. Authentication is not currently verified. Resolve the upstream issue before new activity."
             self.selected_account_summary.set_status(
                 _account_title(selected),
                 message,
@@ -1096,6 +1107,8 @@ class AccountsPage(QWidget):
                 "validating_handoff": "Verifying login",
                 "assisted_login": "Assisted login",
             }.get(session, "Status unknown")
+            if upstream_suspended(selected):
+                friendly += " · Upstream suspended"
             self.selection_status.setText(f"{label}  ·  {friendly}")
         else:
             self.selection_status.setText(
@@ -1107,16 +1120,18 @@ class AccountsPage(QWidget):
         self.toggle_button.setEnabled(editing)
         self.remove_button.setEnabled(editing)
         allowed = self._native_browser_login_enabled and not self._auto_login_busy
+        suspended = bool(selected and upstream_suspended(selected))
         self.native_browser_login_button.setEnabled(
-            allowed and account_id is not None
+            allowed and not suspended and account_id is not None
             and selected is not None and selected.get("enabled") is True
         )
         self.auto_login_button.setEnabled(
-            allowed and account_id is not None and selected is not None
+            allowed and not suspended and account_id is not None and selected is not None
             and selected.get("enabled") is True
         )
         self.auto_login_all_button.setEnabled(allowed and any(
-            a.get("enabled") is True for a in self._accounts
+            a.get("enabled") is True and not upstream_suspended(a)
+            for a in self._accounts
         ))
         self.auto_login_selected_button.setEnabled(self.auto_login_all_button.isEnabled())
         self.assistance_check_button.setEnabled(account_id is not None)

@@ -196,6 +196,8 @@ class ExistingSessionRecoveryMonitor:
             ) from exc
 
     def _session_valid(self, account) -> bool:
+        if self.broker.coordinator.upstream.status(account.world)["suspended"]:
+            return False
         # ExistingIPCClient performs a fixed allowlisted game page probe. It
         # rejects responses from another account and does not restore sessions.
         try:
@@ -210,6 +212,9 @@ class ExistingSessionRecoveryMonitor:
             for owned in self.controller.owned_sessions():
                 account = owned.account
                 phase = owned.phase
+                if self.broker.coordinator.upstream.status(account.world)["suspended"]:
+                    statuses.append(MonitorStatus(account.id, "verification_unavailable"))
+                    continue
                 try:
                     if phase is SessionPhase.AUTHENTICATED:
                         # A genuine negative validation may indicate rotation

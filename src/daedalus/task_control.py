@@ -716,6 +716,9 @@ class TaskController:
         if task not in self._supported:
             raise ValueError("Unsupported engine task")
         account = self._account(account_id)
+        if self._coordinator.upstream.status(account.world)["suspended"]:
+            return {"account_id": account_id, "ready": False, "reason": "upstream_suspended",
+                    "unresolved_request": self._ledger.has_unresolved(account_id)}
         result = self._ipc.preflight_task(account, task)
         if result["ready"] and queue_lane(task) and (
                 self._execution_conflict(account, task)
@@ -787,6 +790,10 @@ class TaskController:
                     if self._telemetry is not None:
                         # Use the originally bound identity, not the reconfigured account.
                         self._telemetry.submit("observe", aid, row["identity"], rid, task, "rejected")
+                    continue
+                if self._coordinator.upstream.status(account.world)["suspended"]:
+                    self._ledger.cancel_queued(aid, rid, status="canceled")
+                    self._observe_receipt(account, rid, task, "canceled")
                     continue
                 if not account.enabled or self._ledger.has_unresolved(aid):
                     continue
@@ -908,6 +915,8 @@ class TaskController:
                 return existing
             if _queued and existing is None:
                 raise TaskUnavailable("Queued receipt unavailable")
+            if self._coordinator.upstream.status(account.world)["suspended"]:
+                raise TaskUnavailable("Upstream activity suspended")
             if self._recovery_store is not None and self._recovery_store.production_blocked(account):
                 raise TaskUnavailable("Earlier production requires reconciliation")
             lane = queue_lane(task)

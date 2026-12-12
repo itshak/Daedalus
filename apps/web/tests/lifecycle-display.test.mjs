@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {lifecycleDisplay,sessionDisplay,sessionIndicator} from "../lib/lifecycle-display.ts";
+import {lifecycleDisplay,sessionDisplay,sessionIndicator,upstreamSuspended,upstreamReason} from "../lib/lifecycle-display.ts";
 import {allowedRequest} from "../lib/request-policy.ts";
 
 const ready={version:1,revision:2,observed_at:1000,freshness:"fresh",process:"running",
@@ -49,4 +49,15 @@ test("conflicting current session prevents stale positive readiness",()=>{
    assert.equal(lifecycleDisplay(row).readiness,"unknown");
    assert.equal(lifecycleDisplay(row).reason,"conflicting_session_status");
  }
+});
+
+test("persistent suspension overrides fresh authentication without inventing a process failure",()=>{
+ const suspended={...account,upstream:{version:1,suspended:true,reason:"provider_restricted"}};
+ assert.equal(upstreamSuspended(suspended),true);
+ assert.equal(upstreamReason(suspended),"provider_restricted");
+ assert.equal(sessionDisplay(suspended),"unknown");
+ assert.equal(sessionIndicator(suspended),null);
+ assert.equal(lifecycleDisplay(suspended).worker,"running");
+ assert.equal(sessionDisplay(account),"authenticated");
+ assert.equal(upstreamReason({...account,upstream:{suspended:true,reason:"private details"}}),"unknown");
 });

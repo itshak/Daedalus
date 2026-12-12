@@ -240,7 +240,7 @@ def test_unreachable_world_does_not_spawn_children_or_lose_verified_binding(
     assert owner.status(account.id) == "not_connected"
 
 
-def test_canonical_world_preflight_has_short_negative_cache(monkeypatch, account_owner):
+def test_canonical_world_preflight_failure_latches_across_refresh(monkeypatch, account_owner):
     from daedalus import browser_cookie_workers as module
 
     _, owner = account_owner
@@ -263,15 +263,15 @@ def test_canonical_world_preflight_has_short_negative_cache(monkeypatch, account
     assert not workers.world_reachable("s301-en")
     assert not workers.world_reachable("s301-en")  # no extra TCP attempt
     assert len(attempts) == 1
-    assert workers.world_reachable("s301-en", refresh=True)
-    assert workers.world_reachable("s301-en")
-    assert len(attempts) == 2
+    assert not workers.world_reachable("s301-en", refresh=True)
+    assert not workers.world_reachable("s301-en")
+    assert len(attempts) == 1
     assert not workers.world_reachable("not-a-world")
-    assert len(attempts) == 2
+    assert len(attempts) == 1
     assert attempts[0] == (("s301-en.ikariam.gameforge.com", 443), 3.0)
 
 
-def test_saved_worker_auto_retries_after_transient_outage_without_task_replay(
+def test_saved_worker_does_not_retry_after_suspension(
     monkeypatch, tmp_path, account_owner,
 ):
     import threading
@@ -310,9 +310,10 @@ def test_saved_worker_auto_retries_after_transient_outage_without_task_replay(
             __import__("time").sleep(0.01)
         assert probes and not connected.is_set()
         available.set()
-        assert connected.wait(2), "Saved cookie should reattach after route recovers"
-        assert owner.status(account.id) == "authenticated"
-        assert len(leases) == 1
+        assert not connected.wait(0.2), "A changed route must not automatically clear suspension"
+        assert owner.status(account.id) == "not_connected"
+        assert len(leases) == 0
+        assert len(probes) == 1
     finally:
         workers.close()
         for lease in leases:

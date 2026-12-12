@@ -66,10 +66,12 @@ from daedalus.gui_preferences import (
     load_gui_preferences,
     save_gui_preferences,
 )
+from daedalus.lifecycle_display import upstream_suspended
 from daedalus.native_browser_handoff import (
     NativeHandoffUnavailable,
     encrypt_mac_world_session,
 )
+from daedalus.upstream_availability import UPSTREAM_STOP_MESSAGES
 from daedalus.verification_diagnostics import (
     IDENTITY_MISMATCH_MESSAGES,
     SERVER_FAILURE_MESSAGES,
@@ -100,7 +102,7 @@ def _safe_api_failure(reason: str) -> str:
         "Gameforge email differs from the existing account binding",
         "Another worker owns this game account",
         "Browser handoff is expired or already consumed",
-        "Game world is unreachable from the Daedalus server; saved sessions will retry when connectivity recovers",
+        *UPSTREAM_STOP_MESSAGES,
     }
     return reason if reason in permitted else "request failed (unreviewed detail suppressed)"
 
@@ -790,6 +792,7 @@ class MainWindow(FluentWindow):
         self._automatic_login_bound_sessions = 0
         self._automatic_login_worker_recovered = 0
         self._automatic_login_failures = 0
+        self._automatic_login_skipped = 0
         self._automatic_login_report: tuple[str, list[str]] | None = None
         self._recovery_followup: tuple[str, str] | None = None
         self._embedded_demo = None
@@ -1321,8 +1324,12 @@ class MainWindow(FluentWindow):
         if not isinstance(ids, list) or not 1 <= len(ids) <= 100:
             return
         self._automatic_login_queue = []
+        skipped = 0
         for aid in dict.fromkeys(ids):
             record = self.accounts_page.account_record(aid) if isinstance(aid, str) else None
+            if record and upstream_suspended(record):
+                skipped += 1
+                continue
             if (record and record.get("enabled") is True
                     and record.get("session_status") not in {"authenticated", "verification_unavailable"}
                     and isinstance(record.get("world"), str)
@@ -1333,15 +1340,16 @@ class MainWindow(FluentWindow):
         self._automatic_login_bound_sessions = 0
         self._automatic_login_worker_recovered = 0
         self._automatic_login_failures = 0
+        self._automatic_login_skipped = skipped
         self._automatic_login_pending_visible_retry = False
         self._automatic_login_force_visible = False
         self._automatic_login_active = bool(self._automatic_login_queue)
         if not self._automatic_login_active:
             self.accounts_page.set_automatic_login_busy(False,
-                "No eligible sign-ins. Already authenticated accounts are skipped; refresh accounts with unavailable verification."
+                f"No eligible sign-ins. {skipped} upstream-suspended account(s) skipped. Refresh account status."
             )
             report, self._automatic_login_report = self._automatic_login_report, None
-            if report is not None:
+            if report is not None and not skipped:
                 self._perform_warehouse_scope(*report)
             return
         self.accounts_page.set_automatic_login_busy(
@@ -1361,6 +1369,9 @@ class MainWindow(FluentWindow):
             record = self.accounts_page.account_record(aid)
             if not record or record.get("enabled") is not True:
                 self._automatic_login_failures += 1
+                continue
+            if upstream_suspended(record):
+                self._automatic_login_skipped += 1
                 continue
             # Never call macOS Keychain on the GUI event loop. The isolated
             # helper resolves saved logins and launches Chrome in a killable
@@ -1386,6 +1397,7 @@ class MainWindow(FluentWindow):
     def _finish_automatic_logins(self) -> None:
         failures = self._automatic_login_failures
         cancelled = self._automatic_login_cancelled
+        skipped = self._automatic_login_skipped
         self._automatic_login_active = False
         self._automatic_login_cancelled = False
         self._selenium_watchdog.stop()
@@ -1409,11 +1421,11 @@ class MainWindow(FluentWindow):
             f"Automatic sign-in {'cancelled' if cancelled else 'finished'}: "
             f"{self._automatic_login_bound_sessions} verified session(s) saved, "
             f"{self._automatic_login_worker_recovered} worker(s) connected, "
-            f"{failures} unavailable. Only verified, attached workers can "
+            f"{failures} unavailable, {skipped} skipped due to upstream suspension. Only verified, attached workers can "
             "supply live warehouse data.",
         )
         report, self._automatic_login_report = self._automatic_login_report, None
-        if report is not None and not cancelled:
+        if report is not None and not cancelled and not skipped:
             self.switchTo(self.warehouses_page)
             # A successful login binds the verified cookie; a separate
             # authoritative worker is still needed to obtain snapshots.
@@ -1708,6 +1720,9 @@ class MainWindow(FluentWindow):
             return
         account = self.accounts_page.account_record(account_id)
         if account is None or account.get("enabled") is not True:
+            return
+        if upstream_suspended(account):
+            self._notice("Upstream suspended", "Resolve the upstream issue before requesting sign-in.")
             return
         answer = QMessageBox.question(
             self, "Secure Gameforge browser login on your Mac",
@@ -3191,11 +3206,19 @@ class MainWindow(FluentWindow):
                 and self._automatic_login_active and self._automatic_login_current):
             self.log_page.add_login_stage("handoff_failed")
             logger.warning("Sign-in handoff failed during %s", action)
-            if (action == "native_login_complete" and not self._automatic_login_force_visible
+            if error in UPSTREAM_STOP_MESSAGES:
+                # The error does not attest restriction scope. Stop the remaining
+                # batch conservatively rather than cycle accounts or browsers.
+                self._automatic_login_skipped += 1 + len(self._automatic_login_queue)
+                self._automatic_login_queue.clear()
+                self._automatic_login_report = None
+                self._reset_automatic_attempt()
+                self._automatic_login_pending_advance = True
+            elif (action == "native_login_complete" and not self._automatic_login_force_visible
                     and not self._automatic_login_cancelled
                     and error not in IDENTITY_MISMATCH_MESSAGES
                     and error not in SERVER_FAILURE_MESSAGES
-                    and error != "Game world is unreachable from the Daedalus server; saved sessions will retry when connectivity recovers"):
+                    and error not in UPSTREAM_STOP_MESSAGES):
                 # The first one-use server ticket is already consumed. Never
                 # replay its envelope: request a fresh ticket *after* this API
                 # worker finishes, and force the next child to open visible Chrome.
@@ -3425,7 +3448,7 @@ class MainWindow(FluentWindow):
                     "Gameforge email differs from the existing account binding",
                     "Another worker owns this game account",
                     "Browser handoff is expired or already consumed",
-                    "Game world is unreachable from the Daedalus server; saved sessions will retry when connectivity recovers",
+                    *UPSTREAM_STOP_MESSAGES,
                 } else None
                 self._notice(
                     "Mac browser recovery unavailable",
