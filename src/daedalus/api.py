@@ -247,7 +247,7 @@ def create_app(
     local_while_suspended = frozenset({
         "account_session", "account_lifecycle", "account_upstream",
         "auth_assistance_status", "recovery_guide", "account_recovery",
-        "set_account_recovery_policy", "pause_account_recovery", "unpause_account_recovery",
+        "set_account_recovery_policy", "pause_account_recovery",
         "desired_account_jobs", "account_activity", "logical_tasks", "logical_task_detail",
         "logical_task_events", "list_account_tasks", "production_runs",
         "account_task_queue", "move_queued_request", "cancel_queued_request",
@@ -1825,6 +1825,9 @@ def create_app(
                             "expected_revision","confirmed"}
                 or payload.get("confirmed") is not True):
             raise HTTPException(status_code=422, detail="Explicit approved recovery policy required")
+        if (owner.upstream.status(account_by_id[account_id].world)["suspended"]
+                and (payload.get("enabled") is not False or payload.get("auto_resume", False) is not False)):
+            raise HTTPException(status_code=409, detail=UPSTREAM_SUSPENDED_MESSAGE)
         if (payload.get("enabled") is True and (
             recovery_credentials is None or
             not recovery_credentials.available(account_by_id[account_id])
@@ -1918,6 +1921,10 @@ def create_app(
             if account is None:
                 results.append({"account_id":aid,"status":"unknown_account"})
                 continue
+            if (owner.upstream.status(account.world)["suspended"]
+                    and (payload.get("enabled") is not False or payload.get("auto_resume", False) is not False)):
+                results.append({"account_id":aid,"status":"upstream_suspended"})
+                continue
             if (payload.get("enabled") is True and
                     (recovery_credentials is None or not recovery_credentials.available(account))):
                 results.append({"account_id":aid,"status":"token_unavailable"})
@@ -1940,9 +1947,12 @@ def create_app(
         account = account_by_id[account_id]
         jobs = journal.desired(account, include_config=True)
         live = None
-        if any(job["task"] == "fillCityWarehouse" for job in jobs):
+        if (not owner.upstream.status(account.world)["suspended"]
+                and any(job["task"] == "fillCityWarehouse" for job in jobs)):
             try:
-                live = require_task_controller(account_id).list_tasks(account_id)["engine_tasks"]
+                report = require_task_controller(account_id).list_tasks(account_id)
+                if report.get("engine_tasks_status") != "unavailable":
+                    live = report["engine_tasks"]
                 jobs = journal.desired(account, include_config=True)
             except (EngineIPCUnavailable, TaskUnavailable, SessionBusyError, ValueError, HTTPException):
                 pass

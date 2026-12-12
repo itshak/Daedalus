@@ -242,3 +242,53 @@ def test_recovery_status_provider_exception_is_isolated(tmp_path, caplog):
         assert single.json()["server_credential_status"] == "provider_error"
         assert "synthetic-sensitive-provider-detail" not in result.text + single.text
         assert "synthetic-sensitive-provider-detail" not in caplog.text
+
+
+def test_suspension_blocks_recovery_activation_but_allows_disable(tmp_path):
+    config = tmp_path / "accounts.toml"
+    config.write_text(
+        'schema = 1\n[[accounts]]\nid = "a"\nworld = "s301-en"\nplayer = "Player"\n'
+        '[[accounts]]\nid = "b"\nworld = "s302-en"\nplayer = "Other"\n'
+    )
+    from daedalus.accounts import load_accounts
+    accounts = load_accounts(config)
+    owner = AccountSessionCoordinator(accounts, state_dir=tmp_path / "locks")
+    store = RecoveryStore(tmp_path / "recover.sqlite3")
+
+    class Credentials(FakeCredentials):
+        def available(self, account):
+            assert account.id == "b", "Suspended activation must not check credentials"
+            return True
+
+    controller = TaskController(accounts, owner, FakeIPC(), ledger_path=tmp_path / "tasks.sqlite3",
+                                recovery_store=store)
+    app = create_app(accounts_path=config, api_token=TOKEN, session_coordinator=owner,
+                     task_controller=controller, recovery_store=store,
+                     recovery_credentials=Credentials())
+    owner.upstream.suspend(accounts[0].world, "transport_unavailable")
+    root = "/api/v1/accounts/a/recovery"
+    bulk = "/api/v1/recovery/policy/bulk"
+    policy = {"confirmed": True, "enabled": True, "auto_resume": True}
+    prior = store.policy(accounts[0])
+    try:
+        with TestClient(app) as client:
+            for path in (root + "/unpause", root + "/resume-now"):
+                assert client.post(path, json={"confirmed": True}).status_code == 401
+                assert client.post(path, headers=AUTH, json={"confirmed": True}).status_code == 409
+            assert client.put(root + "/policy", json=policy).status_code == 401
+            assert client.put(root + "/policy", headers=AUTH, json=policy).status_code == 409
+            result = client.post(bulk, headers=AUTH, json={**policy, "account_ids": ["a"]})
+            assert result.json()["results"] == [{"account_id": "a", "status": "upstream_suspended"}]
+            assert store.policy(accounts[0]) == prior
+            assert client.post(root + "/pause", headers=AUTH,
+                               json={"confirmed": True, "seconds": 900}).status_code == 200
+            assert client.put(root + "/policy", headers=AUTH, json={
+                "confirmed": True, "enabled": False, "auto_resume": False,
+            }).status_code == 200
+            assert store.policy(accounts[0])["enabled"] is False
+            assert owner.upstream.status(accounts[0].world)["suspended"]
+            assert owner.upstream.status(accounts[1].world)["suspended"] is False
+            # No provider access is needed to retrieve the sanitized stop record.
+            assert client.get("/api/v1/accounts/a/upstream", headers=AUTH).json()["suspended"] is True
+    finally:
+        controller.close()
