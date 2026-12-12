@@ -2367,3 +2367,18 @@ def test_low_wine_observation_is_read_only_account_scoped_and_not_a_trigger_esti
     assert "Port:" not in page.building_note.text()
     page.set_taverns_unavailable("beta")
     assert "unavailable" in page.building_note.text()
+
+
+def test_suspended_task_status_displays_history_not_false_empty_success(page):
+    page.set_capabilities([{"name": "alertAttacks", "kind": "background_task"}], enabled=True)
+    page.set_preflight({"account_id": "alpha", "task": "alertAttacks",
+                        "ready": True, "reason": "none"})
+    assert page.start_button.isEnabled()
+    page.set_tasks({"engine_tasks": [], "engine_tasks_status": "unavailable",
+                    "requests": [{"request_id": str(uuid.uuid4()), "task": "alertAttacks",
+                                  "status": "started", "task_id": "f" * 24}]})
+    assert page.request_table.rowCount() == 1
+    assert not page.start_button.isEnabled()
+    assert not page.stop_button.isEnabled()
+    assert "suspended" in page.prerequisite_label.text()
+    assert "Historical receipts" in page.prerequisite_label.text()

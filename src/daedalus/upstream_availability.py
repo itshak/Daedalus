@@ -5,6 +5,7 @@ deliberately no expiry, retry, or reset operation in this initial implementation
 """
 from __future__ import annotations
 
+import math
 import os
 import sqlite3
 import threading
@@ -12,6 +13,8 @@ import time
 from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
+
+from filelock import FileLock, Timeout
 
 _REASONS = frozenset({"transport_unavailable", "inconclusive", "provider_restricted"})
 UPSTREAM_SUSPENDED_MESSAGE = "Upstream activity is suspended pending operator resolution"
@@ -31,6 +34,8 @@ class UpstreamAvailability:
 
     def __init__(self, directory: Path, *, clock: Callable[[], float] = time.time):
         self.path = directory / "upstream-availability.sqlite3"
+        self._marker = directory / "upstream-availability.initialized"
+        self._init_lock = directory / "upstream-availability.init.lock"
         self.clock = clock
         self._lock = threading.RLock()
         self._failed = False
@@ -38,21 +43,43 @@ class UpstreamAvailability:
     def _db(self):
         directory = self.path.parent
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if directory.is_symlink() or self.path.is_symlink():
+        if any(path.is_symlink() for path in (directory, self.path, self._marker, self._init_lock)):
             raise OSError("Untrusted upstream state path")
         if os.name == "posix":
             os.chmod(directory, 0o700)
-        conn = sqlite3.connect(self.path, timeout=8, isolation_level=None)
-        try:
-            if os.name == "posix":
-                os.chmod(self.path, 0o600)
-            conn.row_factory = sqlite3.Row
-            conn.execute("""CREATE TABLE IF NOT EXISTS upstream_status(
-                scope TEXT PRIMARY KEY, reason TEXT, revision INTEGER NOT NULL,
-                observed_at REAL NOT NULL)""")
-        except BaseException:
-            conn.close()
-            raise
+        # Serialize first initialization across processes. Once initialized,
+        # a missing database is not a first-run state and must not be recreated.
+        with FileLock(str(self._init_lock), timeout=8):
+            initialized = self._marker.exists()
+            if initialized and (
+                not self._marker.is_file() or self._marker.stat().st_size != 2
+                or self._marker.read_bytes() != b"1\n" or not self.path.is_file()
+            ):
+                raise OSError("Upstream state initialization is untrusted")
+            existing = self.path.exists()
+            if existing and not self.path.is_file():
+                raise OSError("Upstream state is not a file")
+            conn = sqlite3.connect(self.path, timeout=8, isolation_level=None)
+            try:
+                if os.name == "posix":
+                    os.chmod(self.path, 0o600)
+                conn.row_factory = sqlite3.Row
+                if not existing:
+                    conn.execute("""CREATE TABLE upstream_status(
+                        scope TEXT PRIMARY KEY, reason TEXT, revision INTEGER NOT NULL,
+                        observed_at REAL NOT NULL)""")
+                # Never silently recreate a missing table in an existing database.
+                conn.execute("SELECT scope,reason,revision,observed_at FROM upstream_status LIMIT 0")
+                if not initialized:
+                    # Adopt an existing valid database without changing its stop rows.
+                    fd = os.open(self._marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    with os.fdopen(fd, "wb") as marker:
+                        marker.write(b"1\n")
+                        marker.flush()
+                        os.fsync(marker.fileno())
+            except BaseException:
+                conn.close()
+                raise
         return closing(conn)
 
     def _status(self, conn, world: str) -> dict:
@@ -64,7 +91,11 @@ class UpstreamAvailability:
         if row is None:
             return dict(_UNKNOWN)
         reason = row["reason"]
-        if reason is not None and reason not in _REASONS:
+        if (reason is not None and reason not in _REASONS
+                or type(row["revision"]) is not int or row["revision"] < 1
+                or not isinstance(row["observed_at"], (int, float))
+                or not math.isfinite(row["observed_at"])
+                or row["scope"] == "*" and reason != "provider_restricted"):
             raise ValueError("Invalid upstream reason")
         fresh = 0 <= self.clock() - row["observed_at"] < 30
         availability = ("restricted" if reason == "provider_restricted" else
@@ -84,7 +115,7 @@ class UpstreamAvailability:
             try:
                 with self._db() as conn:
                     return self._status(conn, world)
-            except (OSError, sqlite3.Error, ValueError):
+            except (OSError, sqlite3.Error, ValueError, Timeout):
                 self._failed = True
                 return dict(_UNTRUSTED)
 
@@ -104,7 +135,7 @@ class UpstreamAvailability:
             try:
                 with self._db() as conn:
                     self._record(conn, scope, reason)
-            except (OSError, sqlite3.Error, ValueError):
+            except (OSError, sqlite3.Error, ValueError, Timeout):
                 self._failed = True
 
     def preflight(self, world: str, check: Callable[[], bool], *, refresh=False) -> bool:
@@ -129,6 +160,6 @@ class UpstreamAvailability:
                     self._record(conn, world.casefold(), reason)
                     conn.commit()
                     return reason is None
-            except (OSError, sqlite3.Error, ValueError):
+            except (OSError, sqlite3.Error, ValueError, Timeout):
                 self._failed = True
                 return False

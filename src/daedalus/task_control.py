@@ -1069,14 +1069,17 @@ class TaskController:
     def list_tasks(self, account_id: str) -> dict[str, object]:
         account = self._account(account_id)
         with self._mutex:
-            # Read can discover an already-running task after a backend restart.
-            active = self._ipc.list_managed_tasks(account)
-            if self._recovery_store is not None and not any(
+            suspended = self._coordinator.upstream.status(account.world)["suspended"]
+            # Do not infer completion from an unavailable worker or contact it
+            # while suspended. Durable receipts remain readable locally.
+            active = [] if suspended else self._ipc.list_managed_tasks(account)
+            if not suspended and self._recovery_store is not None and not any(
                     row.get("task") == "fillCityWarehouse" and row.get("status") in ("running", "stopping")
                     for row in active):
                 self._recovery_store.settle_warehouse_jobs(account)
             return {"account_id": account.id,
                     "engine_tasks": active,
+                    "engine_tasks_status": "unavailable" if suspended else "observed",
                     "requests": self._ledger.entries(account.id),
                     "queue_entries": self.queue_status(account.id)["entries"],
                     **({"production_runs": self._recovery_store.production_progress(account)}

@@ -91,3 +91,42 @@ def test_sanitized_child_stop_signals():
     assert upstream_exit_reason(upstream_failure_exit_code(RuntimeError())) == "inconclusive"
     assert upstream_exit_reason(0) is None
     assert upstream_exit_reason(1) is None
+
+
+def test_missing_initialized_state_cannot_clear_stop(tmp_path):
+    gate = UpstreamAvailability(tmp_path)
+    gate.suspend("s301-en", "provider_restricted")
+    gate.path.unlink()
+    reopened = UpstreamAvailability(tmp_path)
+    assert reopened.status("s302-en")["reason"] == "state_unavailable"
+    calls = []
+    assert not reopened.preflight("s302-en", lambda: calls.append("unexpected"))
+    assert calls == []
+    assert not reopened.path.exists()
+
+
+def test_missing_schema_cannot_be_recreated(tmp_path):
+    import sqlite3
+
+    gate = UpstreamAvailability(tmp_path)
+    gate.suspend("s301-en", "provider_restricted")
+    with sqlite3.connect(gate.path) as conn:
+        conn.execute("DROP TABLE upstream_status")
+    reopened = UpstreamAvailability(tmp_path)
+    assert reopened.status("s301-en")["reason"] == "state_unavailable"
+    with sqlite3.connect(gate.path) as conn:
+        assert conn.execute("SELECT name FROM sqlite_master WHERE name='upstream_status'").fetchone() is None
+
+
+def test_adopts_legacy_register_without_clearing_suspension(tmp_path):
+    import sqlite3
+
+    gate = UpstreamAvailability(tmp_path)
+    with sqlite3.connect(gate.path) as conn:
+        conn.execute("""CREATE TABLE upstream_status(
+            scope TEXT PRIMARY KEY, reason TEXT, revision INTEGER NOT NULL,
+            observed_at REAL NOT NULL)""")
+        conn.execute("INSERT INTO upstream_status VALUES ('*','provider_restricted',7,100)")
+    assert gate.status("s302-en")["revision"] == 7
+    assert gate.status("s302-en")["reason"] == "provider_restricted"
+    assert UpstreamAvailability(tmp_path).status("s301-en")["suspended"] is True

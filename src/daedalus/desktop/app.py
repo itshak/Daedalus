@@ -574,6 +574,7 @@ class APIWorker(QThread):
                             raise ValueError("Task status account mismatch")
                         result.append({"account_id": aid,
                                        "engine_tasks": data.get("engine_tasks", []),
+                                       "engine_tasks_status": data.get("engine_tasks_status"),
                                        "requests": data.get("requests", [])})
                     except (ValueError, APIConnectionError):
                         result.append({"account_id": aid, "error": True})
@@ -3057,6 +3058,7 @@ class MainWindow(FluentWindow):
                 view.set_batch_status(payload)
             successful = sum(
                 isinstance(item, dict) and not item.get("error")
+                and item.get("engine_tasks_status") != "unavailable"
                 and isinstance(item.get("engine_tasks"), list) for item in payload
             )
             self.home_page.set_task_report(successful, len(payload) - successful)
