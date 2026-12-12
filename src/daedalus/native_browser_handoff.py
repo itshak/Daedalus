@@ -40,7 +40,7 @@ from daedalus.saved_session_recovery import (
     unbind_saved_email,
 )
 from daedalus.session_monitor import ExistingSessionRecoveryMonitor, MonitoringUnavailable
-from daedalus.verification_diagnostics import rejection_message
+from daedalus.verification_diagnostics import rejection_message, suspension_reason
 
 _WORLD = re.compile(r"s[0-9]{1,6}-[a-z]{2,4}\Z")
 _SAFE_B64 = re.compile(r"[A-Za-z0-9_-]+={0,2}\Z")
@@ -189,6 +189,8 @@ class NativeBrowserHandoff:
             raise NativeHandoffUnavailable("An enabled exact game account is required")
         with self._lock:
             self._cleanup()
+            if self.owner.upstream.status(account.world)["suspended"]:
+                raise NativeHandoffUnavailable(_UPSTREAM_UNREACHABLE)
             if self.cookie_workers is not None:
                 # A crashed child must not leave stale X/X dashboard state or
                 # block an explicitly requested retry indefinitely.
@@ -199,9 +201,8 @@ class NativeBrowserHandoff:
                 raise NativeHandoffUnavailable("Too many pending browser logins")
             preflight = getattr(self.cookie_workers, "world_reachable", None)
             if callable(preflight) and not preflight(account.world, refresh=True):
-                # Do not launch repeated Chrome sign-ins when the worker host
-                # cannot reach the exact game world. The saved-cookie retry
-                # daemon will reconnect after a transient outage.
+                # Do not launch repeated Chrome sign-ins after a shared outage.
+                self.owner.upstream.suspend(account.world, "transport_unavailable")
                 raise NativeHandoffUnavailable(_UPSTREAM_UNREACHABLE)
             recovery_ticket = None
             if self.worker is not None and self.worker.account.id == account_id:
@@ -280,6 +281,8 @@ class NativeBrowserHandoff:
             if self.clock() >= pending.deadline:
                 raise NativeHandoffUnavailable("Browser handoff is expired or already consumed")
             account = pending.account
+            if self.owner.upstream.status(account.world)["suspended"]:
+                raise NativeHandoffUnavailable(_UPSTREAM_UNREACHABLE)
             aad = _aad(ticket, account)
             key = _session_key(pending.private,
                                _decode(payload["client_key"], limit=60), aad)
@@ -305,6 +308,7 @@ class NativeBrowserHandoff:
             # one-time ticket is already burned; no replay is permitted.
             preflight = getattr(self.cookie_workers, "world_reachable", None)
             if callable(preflight) and not preflight(account.world, refresh=True):
+                self.owner.upstream.suspend(account.world, "transport_unavailable")
                 raise NativeHandoffUnavailable(_UPSTREAM_UNREACHABLE)
             # Avoid leaking any cookie or email to logs, responses or errors.
             new_email_binding = False
@@ -355,7 +359,9 @@ class NativeBrowserHandoff:
                         )
                         return {
                             "account_id": account_id, "status": result["status"],
-                            "worker_status": "start_failed",
+                            "worker_status": ("upstream_suspended"
+                                              if self.owner.upstream.status(account.world)["suspended"]
+                                              else "start_failed"),
                         }
                     return {"account_id": account_id, "status": "worker_started_verified"}
                 return {"account_id": account_id, "status": result["status"]}
@@ -371,6 +377,9 @@ class NativeBrowserHandoff:
                 cause = exc
                 for _ in range(8):
                     if isinstance(cause, VerificationRejected):
+                        reason = suspension_reason(cause.reason)
+                        if reason is not None:
+                            self.owner.upstream.suspend(account.world, reason)
                         raise NativeHandoffUnavailable(rejection_message(cause.reason)) from exc
                     cause = cause.__cause__
                     if cause is None:

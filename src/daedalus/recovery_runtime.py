@@ -44,6 +44,7 @@ from daedalus.recovery_reconcile import (
 )
 from daedalus.recovery_state import RecoveryConflict, RecoveryStore, identity
 from daedalus.task_control import TRANSPORT_TASKS, TaskController, TaskUnavailable
+from daedalus.verification_diagnostics import upstream_exit_reason
 
 logger = logging.getLogger("daedalus.recovery_runtime")
 
@@ -169,6 +170,23 @@ class RecoveryWorkers:
                 self.broker.verified_auto_reconnect(worker.lease, confirmed=True)
             self._workers[account.id] = worker
 
+    def quiesce_suspended(self, account: Account) -> bool:
+        """Stop only our own managed process; retain its lease and receipts.
+
+        No game request, new authentication or reconciliation is performed.
+        A failed local cleanup never grants permission to replace the worker.
+        """
+        with self._mutex:
+            if not self.owner.upstream.status(account.world)["suspended"]:
+                return False
+            worker = self._workers.get(account.id)
+            if worker is None:
+                return False
+            if worker.lease.phase is SessionPhase.AUTHENTICATED:
+                worker.lease.transition(SessionPhase.NEEDS_ASSISTANCE)
+            worker.stop()
+            return True
+
     def release_stopped_for_manual_login(self, account: Account) -> None:
         """Explicit native handoff may replace only a confirmed stopped owner."""
         with self._mutex:
@@ -206,6 +224,8 @@ class RecoveryWorkers:
     def start(self, account: Account) -> ManagedAccountWorker:
         """Bounded, one-account trusted refresh; caller serializes login attempts."""
         with self._mutex:
+            if self.owner.upstream.status(account.world)["suspended"]:
+                raise RecoveryWorkerError("Upstream activity suspended")
             prior = self._workers.get(account.id)
             if prior is not None:
                 prior.stop()
@@ -240,6 +260,8 @@ class RecoveryWorkers:
                     except EngineIPCUnavailable:
                         pass
                     descriptor.unlink()
+                if self.owner.upstream.status(account.world)["suspended"]:
+                    raise RecoveryWorkerError("Upstream activity suspended")
                 env = os.environ.copy()
                 env["DAEDALUS_ACCOUNT_IPC_FILE"] = str(descriptor)
                 child = subprocess.Popen(
@@ -258,11 +280,19 @@ class RecoveryWorkers:
                 deadline=time.monotonic()+self.launch_timeout
                 candidate=ControlledIPCClient(descriptor)
                 while time.monotonic()<deadline:
-                    if child.poll() is not None:
+                    if self.owner.upstream.status(account.world)["suspended"]:
+                        break
+                    exit_code = child.poll()
+                    if exit_code is not None:
+                        reason = upstream_exit_reason(exit_code)
+                        if reason is not None:
+                            self.owner.upstream.suspend(account.world, reason)
                         break
                     if descriptor.exists():
                         try:
-                            if candidate.validate_account(account):
+                            if candidate.validate_account(account) is True:
+                                if self.owner.upstream.status(account.world)["suspended"]:
+                                    break
                                 self.router.use(account.id,descriptor)
                                 self._promote(account,lease)
                                 worker=ManagedAccountWorker(account,descriptor,child,lease,self.router)
@@ -271,7 +301,10 @@ class RecoveryWorkers:
                                 return worker
                         except (EngineIPCUnavailable,ValueError,OSError):
                             pass
+                        # Do not repeat an ambiguous verification.
+                        break
                     time.sleep(.2)
+                self.owner.upstream.suspend(account.world, "inconclusive")
                 raise RecoveryWorkerError("Trusted IkaBot account refresh unavailable or unverified")
             except (RecoveryCredentialsUnavailable, SessionBusyError) as exc:
                 raise RecoveryWorkerError("Protected login unavailable or owner busy") from exc
@@ -399,10 +432,16 @@ class RecoverySupervisor:
             finally:
                 self._lifecycle_lock.release()
 
+    def _upstream_suspended(self, account: Account) -> bool:
+        owner = getattr(self.workers, "owner", None)
+        return owner is not None and owner.upstream.status(account.world)["suspended"]
+
     def request_now(self, account: Account) -> dict[str,str]:
         """Queue a single forced attempt; HTTP never waits on game networking."""
         if account.id not in self.accounts or self.accounts[account.id]!=account:
             raise RecoveryWorkerError("Unknown configured recovery account")
+        if self._upstream_suspended(account):
+            raise RecoveryWorkerError("Upstream activity suspended")
         if not self.store.policy(account)["enabled"]:
             raise RecoveryWorkerError("Automatic recovery is not enabled")
         if self.workers.get(account) is not None and self.workers.get(account).alive():
@@ -510,7 +549,8 @@ class RecoverySupervisor:
 
     def _resume_jobs(self, account: Account, epoch: str) -> dict[str,int]:
         totals={"restored":0,"completed":0,"skipped":0,"unconfirmed":0}
-        if self._stop.is_set() or not self.store.resume_permitted(account, epoch):
+        if (self._stop.is_set() or self._upstream_suspended(account)
+                or not self.store.resume_permitted(account, epoch)):
             return totals
         if self.controller._ledger.has_unresolved(account.id) or self.store.production_blocked(account):
             totals["skipped"]=len(self.store.desired(account))
@@ -527,7 +567,7 @@ class RecoverySupervisor:
         jobs=self.store.desired(account,include_config=True)
         uncertain_warehouse=self.store.warehouse_transport_uncertain(account)
         for job in jobs:
-            if self._stop.is_set():
+            if self._stop.is_set() or self._upstream_suspended(account):
                 break
             if job["desired_state"]!="running":
                 continue
@@ -596,7 +636,7 @@ class RecoverySupervisor:
             # receipt; a recovery racing a policy change cannot revive a job.
             latest=next((row for row in self.store.desired(account)
                         if row["id"]==job["id"]),None)
-            if (not self.store.resume_permitted(account, epoch)
+            if (self._upstream_suspended(account) or not self.store.resume_permitted(account, epoch)
                     or latest is None or latest["desired_state"]!="running"
                     or latest["revision"]!=prepared["revision"]):
                 self.store.finish_resume(
@@ -690,6 +730,20 @@ class RecoverySupervisor:
     def tick(self) -> None:
         """One bounded reconciliation cycle; called only in backend thread/tests."""
         for account in self.accounts.values():
+            if self._upstream_suspended(account):
+                process = Process.UNKNOWN
+                try:
+                    quiesce = getattr(self.workers, "quiesce_suspended", None)
+                    if callable(quiesce) and quiesce(account):
+                        process = Process.STOPPED
+                except (RecoveryWorkerError, OSError):
+                    logger.warning("Suspended worker cleanup is uncertain; lease retained")
+                self._publish_observation(
+                    account, generation=self._observation_generation(account),
+                    observed_at=self._clock(), process=process,
+                    reason=Reason.VERIFICATION_UNAVAILABLE,
+                )
+                continue
             if not account.enabled:
                 self._publish_observation(
                     account, generation=self._observation_generation(account),
@@ -707,6 +761,8 @@ class RecoverySupervisor:
             with self._mutex:
                 force=account.id in self._force
                 self._force.discard(account.id)
+            if self._upstream_suspended(account):
+                continue
             # A pending recovery record is historical state, not proof that
             # the current owner has lost authentication. Never make a second
             # login attempt against an already authenticated owner.
@@ -737,6 +793,9 @@ class RecoverySupervisor:
             except Exception:  # noqa: BLE001 - unknown startup failure is terminal, not replayed
                 self._record_failed_attempt(account, attempt["epoch"], "worker_start_error")
                 continue
+            if self._upstream_suspended(account):
+                self._record_failed_attempt(account, attempt["epoch"], "needs_assistance")
+                continue
             try:
                 self.store.outcome(account,attempt["epoch"],success=True)
             except RecoveryConflict:
@@ -752,7 +811,7 @@ class RecoverySupervisor:
             policy=self.store.policy(account)
             event=self.store.event(account)
             worker=self.workers.get(account)
-            if (self._stop.is_set() or not policy["enabled"]
+            if (self._stop.is_set() or self._upstream_suspended(account) or not policy["enabled"]
                     or not policy["auto_resume"] or not event
                     or event["phase"]!="restored" or worker is None
                     or not worker.alive()):

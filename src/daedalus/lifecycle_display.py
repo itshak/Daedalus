@@ -78,9 +78,16 @@ def lifecycle_display(
     return result
 
 
+def upstream_suspended(account: dict[str, object]) -> bool:
+    raw = account.get("upstream")
+    return isinstance(raw, dict) and raw.get("suspended") is True
+
+
 def display_session(
     account: dict[str, object], *, now: float | None = None,
     received_age: float | None = None, max_age: float = 30.0,
 ) -> str:
+    if upstream_suspended(account):
+        return "unknown"
     view = lifecycle_display(account, now=now, received_age=received_age, max_age=max_age)
     return str(view["session"] if view is not None else account.get("session_status") or "unknown")

@@ -2411,6 +2411,10 @@ class TasksPage(QWidget):
                 and item.get("status") in {"dispatching", "unconfirmed"}
                 for item in requests
             )
+            if row.get("engine_tasks_status") == "unavailable":
+                error_count += 1
+                data.append([label, "—", unresolved, "Live status unavailable · suspended"])
+                continue
             data.append([label, running, unresolved,
                          "Needs review" if unresolved else
                          "Disabled account" if not account.get("enabled") else
@@ -4046,7 +4050,13 @@ class TasksPage(QWidget):
         ])
         for index, row in enumerate(requests):
             self.request_table.item(index, 0).setData(Qt.UserRole, row)
-        if self._unresolved:
+        if data.get("engine_tasks_status") == "unavailable":
+            self._prereq_ready = False
+            self.prerequisite_label.setText(
+                "Live task status unavailable while upstream activity is suspended. "
+                "Historical receipts remain available."
+            )
+        elif self._unresolved:
             self.prerequisite_label.setText(
                 "A previous request is unconfirmed. Check game state, then "
                 "reconcile it below before starting another task."

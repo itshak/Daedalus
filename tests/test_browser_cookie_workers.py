@@ -240,7 +240,7 @@ def test_unreachable_world_does_not_spawn_children_or_lose_verified_binding(
     assert owner.status(account.id) == "not_connected"
 
 
-def test_canonical_world_preflight_has_short_negative_cache(monkeypatch, account_owner):
+def test_canonical_world_preflight_failure_latches_across_refresh(monkeypatch, account_owner):
     from daedalus import browser_cookie_workers as module
 
     _, owner = account_owner
@@ -263,15 +263,15 @@ def test_canonical_world_preflight_has_short_negative_cache(monkeypatch, account
     assert not workers.world_reachable("s301-en")
     assert not workers.world_reachable("s301-en")  # no extra TCP attempt
     assert len(attempts) == 1
-    assert workers.world_reachable("s301-en", refresh=True)
-    assert workers.world_reachable("s301-en")
-    assert len(attempts) == 2
+    assert not workers.world_reachable("s301-en", refresh=True)
+    assert not workers.world_reachable("s301-en")
+    assert len(attempts) == 1
     assert not workers.world_reachable("not-a-world")
-    assert len(attempts) == 2
+    assert len(attempts) == 1
     assert attempts[0] == (("s301-en.ikariam.gameforge.com", 443), 3.0)
 
 
-def test_saved_worker_auto_retries_after_transient_outage_without_task_replay(
+def test_saved_worker_does_not_retry_after_suspension(
     monkeypatch, tmp_path, account_owner,
 ):
     import threading
@@ -310,9 +310,10 @@ def test_saved_worker_auto_retries_after_transient_outage_without_task_replay(
             __import__("time").sleep(0.01)
         assert probes and not connected.is_set()
         available.set()
-        assert connected.wait(2), "Saved cookie should reattach after route recovers"
-        assert owner.status(account.id) == "authenticated"
-        assert len(leases) == 1
+        assert not connected.wait(0.2), "A changed route must not automatically clear suspension"
+        assert owner.status(account.id) == "not_connected"
+        assert len(leases) == 0
+        assert len(probes) == 1
     finally:
         workers.close()
         for lease in leases:
@@ -364,3 +365,129 @@ def test_restore_diagnostics_distinguish_supervisor_and_missing_binding(
     assert "private-fixture@example.invalid" not in caplog.text
     assert "secret-fixture" not in caplog.text
     assert all(owner.status(row.id) == "not_connected" for row in accounts)
+
+
+def test_restricted_child_exit_stops_other_world_workers(monkeypatch, tmp_path, account_owner):
+    from daedalus import browser_cookie_workers as module
+
+    account, owner = account_owner
+    calls = []
+    monkeypatch.setattr(module.RecoveryWorkers, "_descriptor",
+                        staticmethod(lambda _account: tmp_path / "unused.json"))
+
+    class RestrictedChild:
+        def __init__(self, *args, **kwargs):
+            self.stdin = __import__("io").BytesIO()
+            self.pid = 1001
+            calls.append("spawn")
+
+        def poll(self):
+            return 20
+
+    monkeypatch.setattr(module.subprocess, "Popen", RestrictedChild)
+    monkeypatch.setattr(module.ManagedAccountWorker, "stop", lambda worker: None)
+    workers = BrowserCookieWorkers(owner, SimpleNamespace(
+        fallback=SimpleNamespace(has_account=lambda _a: False)),
+        launch_timeout=0.1)
+    with pytest.raises(RecoveryWorkerError):
+        workers.start(account)
+    assert owner.upstream.status("s302-en")["reason"] == "provider_restricted"
+    assert owner.status(account.id) == "not_connected"
+    with pytest.raises(RecoveryWorkerError, match="suspended"):
+        workers.start(account)
+    assert calls == ["spawn"]
+
+
+@pytest.mark.parametrize("during_verification", [False, True])
+def test_startup_uncertainty_or_concurrent_stop_never_repeats_verification(
+    monkeypatch, tmp_path, account_owner, during_verification,
+):
+    from daedalus import browser_cookie_workers as module
+    from daedalus.engine_ipc import EngineIPCUnavailable
+
+    account, owner = account_owner
+    descriptor = tmp_path / "private.json"
+    calls = []
+    monkeypatch.setattr(module.RecoveryWorkers, "_descriptor",
+                        staticmethod(lambda _account: descriptor))
+
+    class Child:
+        def __init__(self, *args, **kwargs):
+            self.stdin = __import__("io").BytesIO()
+            self.pid = 1000
+            descriptor.write_text("synthetic")
+            calls.append("spawn")
+
+        def poll(self):
+            return None
+
+    class PrivateIPC:
+        def __init__(self, path):
+            assert path == descriptor
+
+        def validate_account(self, selected):
+            calls.append("verify")
+            if during_verification:
+                owner.upstream.suspend(selected.world, "provider_restricted")
+                return True
+            raise EngineIPCUnavailable("synthetic ambiguous reply")
+
+    monkeypatch.setattr(module.subprocess, "Popen", Child)
+    monkeypatch.setattr(module, "ControlledIPCClient", PrivateIPC)
+    monkeypatch.setattr(module.ManagedAccountWorker, "stop",
+                        lambda worker: calls.append("stopped"))
+    router = SimpleNamespace(
+        fallback=SimpleNamespace(has_account=lambda _a: False),
+        use=lambda *_: pytest.fail("Uncertain worker must not attach"),
+    )
+    workers = BrowserCookieWorkers(owner, router, launch_timeout=1)
+    with pytest.raises(RecoveryWorkerError):
+        workers.start(account)
+    assert calls == ["spawn", "verify", "stopped"]
+    assert owner.status(account.id) == "not_connected"
+    assert owner.upstream.status(account.world)["reason"] == (
+        "provider_restricted" if during_verification else "inconclusive")
+    with pytest.raises(RecoveryWorkerError, match="suspended"):
+        workers.start(account)
+    assert calls == ["spawn", "verify", "stopped"]
+
+
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+def test_standalone_cookie_worker_suspension_retains_lease(
+    account_owner, monkeypatch, cleanup_fails,
+):
+    import daedalus.saved_session_recovery as saved
+    from daedalus.account_sessions import SessionPhase
+
+    account, owner = account_owner
+    workers = BrowserCookieWorkers(owner, SimpleNamespace())
+    lease = owner.acquire(account.id)
+    lease.transition(SessionPhase.AUTHENTICATED)
+    calls = []
+
+    def stop():
+        calls.append("local_stop")
+        if cleanup_fails:
+            raise RecoveryWorkerError("Synthetic cleanup failure")
+
+    worker = SimpleNamespace(
+        account=account, lease=lease, stop=stop,
+        alive=lambda: pytest.fail("Suspended cleanup must not depend on liveness"),
+    )
+    workers._workers[account.id] = worker
+    monkeypatch.setattr(saved, "_email_binding",
+                        lambda *_: pytest.fail("No credential access while suspended"))
+    monkeypatch.setattr(workers, "world_reachable",
+                        lambda *_: pytest.fail("No transport check while suspended"))
+    owner.upstream.suspend(account.world, "provider_restricted")
+    try:
+        result = workers.restore_saved([account], confirmed=True)
+        assert result == {"connected": 0, "missing_binding": 0, "unavailable": 1}
+        assert calls
+        assert workers._workers[account.id] is worker
+        assert owner.active_lease(account.id) is lease
+        assert lease.phase is SessionPhase.NEEDS_ASSISTANCE
+        assert owner.upstream.status(account.world)["suspended"]
+    finally:
+        workers._workers.clear()
+        lease.close()

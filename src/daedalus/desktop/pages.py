@@ -43,7 +43,7 @@ from qfluentwidgets import (
 from daedalus.account_display import account_display_name
 from daedalus.desktop.design_system import PageHeading, StatusPanel
 from daedalus.desktop.widgets import OpaqueCardWidget, ScrollTableWidget
-from daedalus.lifecycle_display import display_session, lifecycle_display
+from daedalus.lifecycle_display import display_session, lifecycle_display, upstream_suspended
 from daedalus.reporting import (
     RESOURCES,
     report_csv,
@@ -655,6 +655,13 @@ class AccountsPage(QWidget):
         account_id = self._selected_visible_id()
         return account_id, self._recovery_by_account.get(account_id) if account_id else None
 
+    def _recovery_suspended(self, aid: str | None) -> bool:
+        if not aid:
+            return False
+        return upstream_suspended(self.account_record(aid) or {}) or upstream_suspended(
+            self._recovery_by_account.get(aid) or {}
+        )
+
     def _update_recovery_controls(self) -> None:
         aid, status = self._recovery_selection()
         policy = status.get("policy") if isinstance(status, dict) else None
@@ -665,11 +672,14 @@ class AccountsPage(QWidget):
             "Disable recovery" if enabled else "Enable recovery"
         )
         selected = aid is not None
-        self.recovery_import_button.setEnabled(selected and bool(status) and not available)
-        self.recovery_policy_button.setEnabled(selected and bool(status) and (enabled or available))
+        suspended = self._recovery_suspended(aid)
+        self.recovery_import_button.setEnabled(selected and bool(status) and not available and not suspended)
+        self.recovery_policy_button.setEnabled(
+            selected and bool(status) and (enabled or (available and not suspended))
+        )
         self.recovery_pause_button.setEnabled(selected and enabled)
         self.recovery_resume_button.setEnabled(
-            selected and enabled and self._recovery_supervisor_enabled
+            selected and enabled and self._recovery_supervisor_enabled and not suspended
         )
         self.recovery_jobs_button.setEnabled(selected and bool(status))
         self.recovery_bulk_button.setEnabled(bool(self._recovery_by_account))
@@ -681,6 +691,12 @@ class AccountsPage(QWidget):
         if not status:
             self.recovery_status_label.setText(
                 "Recovery status not yet loaded. Select Refresh recovery."
+            )
+            return
+        if suspended:
+            self.recovery_status_label.setText(
+                "Upstream suspended · New activity blocked. Contact official game support. "
+                "No automatic retry is scheduled; saved job history remains available."
             )
             return
         event = status.get("event")
@@ -711,7 +727,7 @@ class AccountsPage(QWidget):
 
     def _recovery_import(self) -> None:
         aid, _ = self._recovery_selection()
-        if aid is None:
+        if aid is None or self._recovery_suspended(aid):
             return
         if QMessageBox.question(
             self, "Import saved Gameforge lobby token",
@@ -728,6 +744,8 @@ class AccountsPage(QWidget):
         if not isinstance(policy, dict):
             return
         enabled = policy.get("enabled") is not True
+        if enabled and self._recovery_suspended(aid):
+            return
         question = (
             "Enable automatic game login five minutes after confirmed loss, "
             "plus restoration of approved restart-safe tasks? The new login "
@@ -747,7 +765,7 @@ class AccountsPage(QWidget):
 
     def _recovery_resume(self) -> None:
         aid, _ = self._recovery_selection()
-        if aid is not None and QMessageBox.question(
+        if aid is not None and not self._recovery_suspended(aid) and QMessageBox.question(
             self, "Reconnect this account now",
             "A new Gameforge login can invalidate the game session open in another "
             "browser. Continue with a verified worker and safe job reconciliation?",
@@ -776,6 +794,10 @@ class AccountsPage(QWidget):
         aids = ([a["id"] for a in self._accounts if a.get("enabled") is True]
                 if all_accounts else self.selected_report_account_ids())
         if not aids:
+            return
+        if enabled and any(self._recovery_suspended(aid) for aid in aids):
+            QMessageBox.information(self, "Recovery suspended",
+                                    "Selected scope contains suspended accounts. Activation is blocked.")
             return
         if QMessageBox.question(
             self, "Confirm bulk recovery",
@@ -941,6 +963,13 @@ class AccountsPage(QWidget):
                     )
                     session_item.setToolTip(details)
                     session_item.setData(Qt.AccessibleTextRole, details)
+                upstream = account.get("upstream")
+                if isinstance(upstream, dict) and upstream.get("suspended") is True:
+                    session_item = _status_item(
+                        "?", "Authentication unknown · upstream suspended · "
+                        + str(upstream.get("reason") or "unknown").replace("_", " "),
+                        "#8D96A3",
+                    )
                 self.table.setItem(index, 4, session_item)
                 if lifecycle is not None:
                     process = lifecycle["worker"]
@@ -1075,6 +1104,8 @@ class AccountsPage(QWidget):
                 "not_connected": "No game worker is connected. A verified world cookie may be saved for later attachment; check the Worker column.",
                 "disabled": "Account is disabled on the authoritative backend.",
             }.get(session, "Session: " + session.replace("_", " "))
+            if upstream_suspended(selected):
+                message = "Upstream activity suspended. Authentication is not currently verified. Resolve the upstream issue before new activity."
             self.selected_account_summary.set_status(
                 _account_title(selected),
                 message,
@@ -1096,6 +1127,8 @@ class AccountsPage(QWidget):
                 "validating_handoff": "Verifying login",
                 "assisted_login": "Assisted login",
             }.get(session, "Status unknown")
+            if upstream_suspended(selected):
+                friendly += " · Upstream suspended"
             self.selection_status.setText(f"{label}  ·  {friendly}")
         else:
             self.selection_status.setText(
@@ -1107,16 +1140,18 @@ class AccountsPage(QWidget):
         self.toggle_button.setEnabled(editing)
         self.remove_button.setEnabled(editing)
         allowed = self._native_browser_login_enabled and not self._auto_login_busy
+        suspended = bool(selected and upstream_suspended(selected))
         self.native_browser_login_button.setEnabled(
-            allowed and account_id is not None
+            allowed and not suspended and account_id is not None
             and selected is not None and selected.get("enabled") is True
         )
         self.auto_login_button.setEnabled(
-            allowed and account_id is not None and selected is not None
+            allowed and not suspended and account_id is not None and selected is not None
             and selected.get("enabled") is True
         )
         self.auto_login_all_button.setEnabled(allowed and any(
-            a.get("enabled") is True for a in self._accounts
+            a.get("enabled") is True and not upstream_suspended(a)
+            for a in self._accounts
         ))
         self.auto_login_selected_button.setEnabled(self.auto_login_all_button.isEnabled())
         self.assistance_check_button.setEnabled(account_id is not None)

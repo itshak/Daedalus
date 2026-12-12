@@ -1,12 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import {upstreamSuspended,upstreamReason} from "../lib/lifecycle-display";
 import { CheckCircle2, CircleAlert, Clock3, PlayCircle, RefreshCw, ShieldCheck } from "lucide-react";
 
 type Account = { id: string; email?: string | null; player?: string; world?: string; name?: string; enabled?: boolean };
 type Policy = { enabled: boolean; auto_resume: boolean; grace_seconds: number; revision: number; pause_until: number | null; pause_indefinite: boolean };
 type Event = { phase: string; lost_at: number; due_at: number; attempts: number; last_reason: string | null } | null;
-type Recovery = { account_id: string; policy: Policy; event: Event; desired_jobs: number; auto_resume_eligible: number; manual_review: number; server_token_available: boolean; session_status: string };
+type Recovery = { account_id: string; policy: Policy; event: Event; desired_jobs: number; auto_resume_eligible: number; manual_review: number; server_token_available: boolean; session_status: string; upstream?: unknown };
 type Index = { enabled: boolean; supervisor_enabled: boolean; accounts: Recovery[] };
 type TransferProgress = { dispatched?:number[][]; remaining?:number[][]; uncertain:boolean; completed?:boolean };
 type SavedJob = {id:string;task:string;restart_class:string;desired_state:string;transfer_progress?:TransferProgress;recovery_reason?:string;observed_status?:string};
@@ -60,6 +61,7 @@ export function RecoveryPanel({ accounts, role }: { accounts: Account[]; role: s
     return () => clearInterval(timer);
   }, []);
   const records = (data?.accounts ?? []).filter(record=>Object.hasOwn(byId,record.account_id));
+  const selectedSuspended = records.some(r=>selected.includes(r.account_id)&&upstreamSuspended(r));
 
   async function act(id: string, success: string, path: string, method: "POST" | "PUT", payload: unknown, confirmText: string) {
     if (!window.confirm(confirmText)) return;
@@ -86,7 +88,7 @@ export function RecoveryPanel({ accounts, role }: { accounts: Account[]; role: s
     "Reconnect NOW, possibly signing your active game browser out? Your exact player must verify before any approved safe job is restored.");
   async function bulk(enabled: boolean) {
     const targets=selected.filter(id=>Object.hasOwn(byId,id));
-    if (!targets.length || !window.confirm((enabled?"Enable":"Disable")+" delayed reconnection for "+targets.length+" selected accounts? This may later log an active game browser out.")) return;
+    if (!targets.length || (enabled&&selectedSuspended) || !window.confirm((enabled?"Enable":"Disable")+" delayed reconnection for "+targets.length+" selected accounts? This may later log an active game browser out.")) return;
     setWorking("bulk");setMessage("");
     try {
       const result=await api<{results:{account_id:string;status:string}[]}>("recovery/policy/bulk","POST",
@@ -116,40 +118,42 @@ export function RecoveryPanel({ accounts, role }: { accounts: Account[]; role: s
         <strong>{records.filter(r=>r.policy.enabled).length} of {records.length} policies enabled</strong>
         <span>{data.supervisor_enabled?"Host supervisor available":"Host supervisor off — no unattended logins"}</span>
         {canWrite && <div className="recovery-actions">
-          <button className="secondary-button" disabled={!selected.length||!!working} onClick={()=>void bulk(true)}>Enable selected</button>
+          <button className="secondary-button" disabled={!selected.length||!!working||selectedSuspended} onClick={()=>void bulk(true)}>Enable selected</button>
           <button className="secondary-button" disabled={!selected.length||!!working} onClick={()=>void bulk(false)}>Disable selected</button>
         </div>}
       </div>
       <div className="recovery-items">{records.map(r=>{
         const a=byId[r.account_id]||{id:r.account_id};
+        const suspended=upstreamSuspended(r);
         const paused=r.policy.pause_indefinite||(r.policy.pause_until!==null&&r.policy.pause_until>now/1000);
         return <article className="recovery-account" key={r.account_id}>
           <div className="recovery-account-top">
             {canWrite&&<label aria-label={"Select "+name(a)}><input type="checkbox" checked={selected.includes(r.account_id)} onChange={e=>setSelected(ids=>e.target.checked?[...ids,r.account_id]:ids.filter(id=>id!==r.account_id))}/></label>}
             <div className="row-avatar">{name(a).charAt(0).toUpperCase()}</div>
             <div className="recovery-account-name"><strong>{name(a)}</strong><small>{a.world||"Unknown world"} · {a.player||"Unknown player"}</small></div>
-            <span className={"recovery-state "+(r.policy.enabled?"recovery-on":"")}>{r.policy.enabled?"Auto recovery on":"Manual only"}</span>
+            <span className={"recovery-state "+(r.policy.enabled?"recovery-on":"")}>{suspended?"Suspended":r.policy.enabled?"Auto recovery on":"Manual only"}</span>
           </div>
           <div className="recovery-metrics">
             <div><small>Game session</small><strong>{label(r.session_status)}</strong></div>
-            <div><small>Recovery</small><strong>{paused?"Paused for browser":label(r.event?.phase||"Idle")}</strong></div>
-            <div><small>Countdown</small><strong>{paused?"Paused":deadline(r.event,now)||"—"}</strong></div>
-            <div><small>Desired / restartable</small><strong>{r.desired_jobs} / {r.auto_resume_eligible}</strong></div>
+            <div><small>Recovery</small><strong>{suspended?"Suspended":paused?"Paused for browser":label(r.event?.phase||"Idle")}</strong></div>
+            <div><small>Countdown</small><strong>{suspended?"Blocked":paused?"Paused":deadline(r.event,now)||"—"}</strong></div>
+            <div><small>Desired / restartable</small><strong>{r.desired_jobs} / {suspended?0:r.auto_resume_eligible}</strong></div>
           </div>
+          {upstreamSuspended(r)&&<p className="recovery-hint">Upstream suspended · {label(upstreamReason(r))}. New activity is blocked. Contact official game support to resolve access restrictions. No automatic retry is scheduled.</p>}
           {r.event?.last_reason&&<p className="recovery-hint">{label(r.event.last_reason)} · {r.event.attempts} attempt(s)</p>}
           {r.manual_review>0&&<p className="recovery-hint">{r.manual_review} ongoing task(s) require review, not automatic replay.</p>}
           <div className="recovery-account-actions">
             {r.server_token_available?<span className="recovery-token"><CheckCircle2 size={15}/> Protected lobby token available</span>:
             <span className="recovery-token recovery-token-missing"><CircleAlert size={15}/> Server lobby token not imported</span>}
-            {canWrite&&!r.server_token_available&&<button className="secondary-button" disabled={!!working} onClick={()=>void importToken(r)}>Import saved token</button>}
-            {canWrite&&<button className="secondary-button" disabled={!!working||!r.server_token_available&&!r.policy.enabled} onClick={()=>void save(r,!r.policy.enabled)}>{r.policy.enabled?"Disable":"Enable recovery"}</button>}
+            {canWrite&&!r.server_token_available&&<button className="secondary-button" disabled={!!working||suspended} onClick={()=>void importToken(r)}>Import saved token</button>}
+            {canWrite&&<button className="secondary-button" disabled={!!working||(!r.policy.enabled&&(suspended||!r.server_token_available))} onClick={()=>void save(r,!r.policy.enabled)}>{r.policy.enabled?"Disable":"Enable recovery"}</button>}
             {canWrite&&r.policy.enabled&&<>
               <select aria-label={"Pause recovery for "+name(a)} disabled={!!working} value="" onChange={e=>{if(e.target.value)void pause(r,e.target.value==="indefinite"?null:Number(e.target.value));e.target.value="";}}>
                 <option value="" disabled>Pause browser use…</option><option value="900">15 minutes</option>
                 <option value="1800">30 minutes</option><option value="3600">60 minutes</option>
                 <option value="indefinite">Until I resume</option>
               </select>
-              <button className="secondary-button" disabled={!!working||!data.supervisor_enabled} onClick={()=>void resume(r)}><PlayCircle size={15}/> Resume now</button>
+              <button className="secondary-button" disabled={!!working||!data.supervisor_enabled||upstreamSuspended(r)} onClick={()=>void resume(r)}><PlayCircle size={15}/> Resume now</button>
             </>}
             <button className="secondary-button" onClick={()=>void review(r.account_id)}>Review jobs</button>
           </div>

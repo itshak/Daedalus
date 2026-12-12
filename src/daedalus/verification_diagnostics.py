@@ -11,6 +11,7 @@ class VerificationFailureReason(StrEnum):
     PLAYER_MISMATCH = "player_mismatch"
     SESSION_OPEN = "session_open"
     SESSION_NETWORK_FAILURE = "session_network_failure"
+    PROVIDER_RESTRICTED = "provider_restricted"
     SESSION_RESPONSE_INVALID = "session_response_invalid"
     SESSION_INPUT_REJECTED = "session_input_rejected"
     SESSION_REFUSED = "session_refused"
@@ -26,6 +27,7 @@ _DETAIL = {
     VerificationFailureReason.WORLD_LANGUAGE_MISMATCH: "the verified world language differs from the configured language",
     VerificationFailureReason.PLAYER_MISMATCH: "the verified player differs from the configured player",
     VerificationFailureReason.SESSION_OPEN: "the server could not establish a session for verification",
+    VerificationFailureReason.PROVIDER_RESTRICTED: "the provider restricted access; supported resolution is required",
     VerificationFailureReason.SESSION_NETWORK_FAILURE: "a server-side network or transport failure interrupted verification",
     VerificationFailureReason.SESSION_RESPONSE_INVALID: "the upstream response could not be interpreted for verification",
     VerificationFailureReason.SESSION_INPUT_REJECTED: "the session initialization encountered an invalid value",
@@ -60,10 +62,23 @@ _UPSTREAM_REFUSALS = frozenset({
 
 def classify_session_failure(error: Exception) -> VerificationFailureReason:
     """Classify known failures at the adapter boundary without changing authentication."""
+    # The server/client-only distribution can be installed without the
+    # optional engine HTTP library. Import it only at classification time.
     if isinstance(error, JSONDecodeError):
         return VerificationFailureReason.SESSION_RESPONSE_INVALID
     if isinstance(error, (ConnectionError, TimeoutError)):
         return VerificationFailureReason.SESSION_NETWORK_FAILURE
+    try:
+        from requests.exceptions import HTTPError, RequestException
+    except ImportError:
+        pass
+    else:
+        if isinstance(error, HTTPError) and error.response is not None:
+            if error.response.status_code in (403, 429):
+                return VerificationFailureReason.PROVIDER_RESTRICTED
+            return VerificationFailureReason.SESSION_RESPONSE_INVALID
+        if isinstance(error, RequestException):
+            return VerificationFailureReason.SESSION_NETWORK_FAILURE
     if isinstance(error, RuntimeError):
         message = str(error)
         if message.startswith("Network/proxy error connecting to "):
@@ -87,3 +102,35 @@ SERVER_FAILURE_MESSAGES = frozenset(rejection_message(reason) for reason in (
     VerificationFailureReason.BINDING_LOOKUP,
     VerificationFailureReason.PROTECTED_STORAGE,
 ))
+
+
+# Stop signals are fixed values only; no raw response or exception is exported.
+def suspension_reason(reason: VerificationFailureReason) -> str | None:
+    if reason is VerificationFailureReason.PROVIDER_RESTRICTED:
+        return "provider_restricted"
+    if reason is VerificationFailureReason.SESSION_NETWORK_FAILURE:
+        return "transport_unavailable"
+    if reason in (
+        VerificationFailureReason.SESSION_RESPONSE_INVALID,
+        VerificationFailureReason.SESSION_OPEN,
+        VerificationFailureReason.IDENTITY_CHECK,
+    ):
+        return "inconclusive"
+    return None
+
+
+_STOP_EXIT_CODES = {20: "provider_restricted", 21: "transport_unavailable", 22: "inconclusive"}
+
+
+def upstream_failure_exit_code(error: Exception) -> int:
+    reason = suspension_reason(classify_session_failure(error))
+    return next((code for code, value in _STOP_EXIT_CODES.items() if value == reason), 1)
+
+
+def upstream_exit_reason(code: int) -> str | None:
+    return _STOP_EXIT_CODES.get(code)
+
+
+UPSTREAM_VERIFICATION_STOP_MESSAGES = frozenset(
+    rejection_message(reason) for reason in VerificationFailureReason if suspension_reason(reason)
+)

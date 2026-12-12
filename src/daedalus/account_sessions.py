@@ -22,6 +22,7 @@ from typing import Self
 from filelock import FileLock, Timeout
 
 from daedalus.accounts import Account
+from daedalus.upstream_availability import UpstreamAvailability
 
 
 class SessionBusyError(RuntimeError):
@@ -175,8 +176,14 @@ class AccountSessionCoordinator:
         self._state_dir = (
             Path(state_dir).expanduser() if state_dir is not None else default_session_state_dir()
         )
+        self.upstream = UpstreamAvailability(self._state_dir)
         self._mutex = threading.RLock()
         self._active: dict[str, OwnedAccountSession] = {}
+
+    @property
+    def configured_worlds(self) -> frozenset[str]:
+        with self._mutex:
+            return frozenset(account.world.casefold() for account in self._accounts.values())
 
     def _ensure_private_directory(self) -> None:
         self._state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)

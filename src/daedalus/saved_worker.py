@@ -30,6 +30,7 @@ from daedalus.saved_session_recovery import (
     _world_cookie_binding,
     verify_restored_identity,
 )
+from daedalus.verification_diagnostics import classify_session_failure, suspension_reason
 
 logger = logging.getLogger(__name__)
 
@@ -76,13 +77,15 @@ class SavedCookieWorker:
             or self.coordinator._accounts[self.account.id] != self.account
         ):
             raise SavedWorkerUnavailable("Worker identity does not match configured account")
+        if self.coordinator.upstream.status(self.account.world)["suspended"]:
+            raise SavedWorkerUnavailable("Upstream activity suspended")
         try:
             self.lease = self.coordinator.acquire(self.account.id)
             email = _email_binding(self.account, self._credentials)
             cookie = _world_cookie_binding(self.account, self._credentials)
             # The maintained engine's cookies_only=True code path must never
             # ask the lobby for a loginLink, password, CAPTCHA or new token.
-            self._session = self._restore(self.account, email, cookie)
+            self._session = self._restore_checked(email, cookie)
             verify_restored_identity(self._session, self.account)
             if self._start_ipc is None:
                 from ikabot.helpers.ipc import start_dedicated_ipc_server
@@ -110,6 +113,17 @@ class SavedCookieWorker:
                 "manual recovery may be required"
             ) from exc
 
+    def _restore_checked(self, email, cookie):
+        if self.coordinator.upstream.status(self.account.world)["suspended"]:
+            raise SavedWorkerUnavailable("Upstream activity suspended")
+        try:
+            return self._restore(self.account, email, cookie)
+        except Exception as exc:
+            reason = suspension_reason(classify_session_failure(exc))
+            if reason is not None:
+                self.coordinator.upstream.suspend(self.account.world, reason)
+            raise
+
     def recover_from_verified_cookie(
         self, controller, *, confirmed: bool, require_staged: bool = False,
     ) -> dict[str, str]:
@@ -124,6 +138,8 @@ class SavedCookieWorker:
         if confirmed is not True:
             raise SavedWorkerUnavailable("Explicit worker recovery approval is required")
         with controller._mutex:
+            if self.coordinator.upstream.status(self.account.world)["suspended"]:
+                raise SavedWorkerUnavailable("Upstream activity suspended")
             if (
                 self.lease is None or self.lease._closed
                 or self._session is None or self._ipc_server is None
@@ -156,7 +172,7 @@ class SavedCookieWorker:
                 cookie = staged if staged is not None else _world_cookie_binding(
                     self.account, self._credentials,
                 )
-                candidate = self._restore(self.account, email, cookie)
+                candidate = self._restore_checked(email, cookie)
                 verify_restored_identity(candidate, self.account)
                 # The real maintained engine's cookies-only restore has
                 # already independently attested the server-rendered player.

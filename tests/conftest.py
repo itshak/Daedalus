@@ -42,6 +42,7 @@ def _isolated_config(tmp_path_factory):
     # connection or account configuration, even when a module imports late.
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("synthetic-config")))
+        patch.setenv("XDG_STATE_HOME", str(tmp_path_factory.mktemp("synthetic-state")))
         yield
 
 

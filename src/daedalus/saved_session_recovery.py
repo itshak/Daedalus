@@ -17,6 +17,7 @@ from daedalus.accounts import Account
 from daedalus.verification_diagnostics import (
     VerificationFailureReason,
     classify_session_failure,
+    suspension_reason,
 )
 
 logger = logging.getLogger(__name__)
@@ -297,6 +298,8 @@ def probe_saved_cookies(
         raise SavedSessionUnavailable(
             "Explicit canonical world identifier required, for example s301-en"
         )
+    if coordinator.upstream.status(account.world)["suspended"]:
+        raise SavedSessionUnavailable("Upstream activity suspended")
     email = _email_binding(account, credential_store)
     current_cookie = (
         _world_cookie_binding(account, credential_store)
@@ -314,6 +317,9 @@ def probe_saved_cookies(
                 except SavedSessionUnavailable:
                     raise
                 except Exception as exc:
+                    reason = suspension_reason(classify_session_failure(exc))
+                    if reason is not None:
+                        coordinator.upstream.suspend(account.world, reason)
                     raise SavedSessionUnavailable(
                         "Saved cookies did not validate; manual recovery is required"
                     ) from exc
@@ -422,6 +428,8 @@ def bind_world_cookie(
         raise SavedSessionUnavailable("Import requires explicit network confirmation")
     cookie = _validated_world_cookie(value)
     _require_cookie_account(account, coordinator)
+    if coordinator.upstream.status(account.world)["suspended"]:
+        raise SavedSessionUnavailable("Upstream activity suspended")
     try:
         _email_binding(account, credential_store)
     except SavedSessionUnavailable as exc:
@@ -435,6 +443,11 @@ def bind_world_cookie(
                 account, cookie, credential_store=credential_store,
                 restore=restore or _real_restore,
             )
+    except VerificationRejected as exc:
+        reason = suspension_reason(exc.reason)
+        if reason is not None:
+            coordinator.upstream.suspend(account.world, reason)
+        raise
     except SessionBusyError as exc:
         raise SavedSessionUnavailable("Another worker owns this account on the host") from exc
 
@@ -458,6 +471,8 @@ def assisted_browser_cookie_login(
     if confirmed is not True:
         raise SavedSessionUnavailable("Explicit browser recovery approval is required")
     _require_cookie_account(account, coordinator)
+    if coordinator.upstream.status(account.world)["suspended"]:
+        raise SavedSessionUnavailable("Upstream activity suspended")
     _email_binding(account, credential_store)
     if browser_open is None:
         import webbrowser
@@ -477,6 +492,11 @@ def assisted_browser_cookie_login(
                 account, cookie, credential_store=credential_store,
                 restore=restore or _real_restore,
             )
+    except VerificationRejected as exc:
+        reason = suspension_reason(exc.reason)
+        if reason is not None:
+            coordinator.upstream.suspend(account.world, reason)
+        raise
     except SessionBusyError as exc:
         raise SavedSessionUnavailable("Another worker owns this account on the host") from exc
 

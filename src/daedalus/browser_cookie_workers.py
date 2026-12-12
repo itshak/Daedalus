@@ -26,13 +26,12 @@ from daedalus.recovery_runtime import (
     RecoveryWorkers,
     RoutedAccountIPC,
 )
+from daedalus.upstream_availability import UPSTREAM_SUSPENDED_MESSAGE
+from daedalus.verification_diagnostics import upstream_exit_reason
 
 logger = logging.getLogger("daedalus.browser_cookie_workers")
 _WORLD = re.compile(r"s[0-9]{1,6}-[a-z]{2,4}\Z")
-_UPSTREAM_UNREACHABLE = (
-    "Game world is unreachable from the Daedalus server; "
-    "saved sessions will retry when connectivity recovers"
-)
+_UPSTREAM_UNREACHABLE = UPSTREAM_SUSPENDED_MESSAGE
 
 
 class BrowserCookieWorkers:
@@ -49,42 +48,30 @@ class BrowserCookieWorkers:
         self.recovery_store = recovery_store
         self._workers: dict[str, ManagedAccountWorker] = {}
         self._mutex = threading.RLock()
-        self._connectivity: dict[str, tuple[float, bool]] = {}
         self._retry_stop = threading.Event()
         self._retry_thread: threading.Thread | None = None
         self._retry_interval = 300.0
 
     def world_reachable(self, world: str, *, refresh: bool = False) -> bool:
-        """Bounded TCP-only upstream preflight, not an identity attestation.
-
-        A world host must be derived solely from a validated configured world
-        name. HTTPS certificate/player/cookie validation still belongs to the
-        authenticated IkaBot session. Negative checks expire quickly so the
-        recovery loop can recover automatically after a temporary outage.
-        """
+        """Use the existing TCP check through the owner's durable stop gate."""
         if not isinstance(world, str) or _WORLD.fullmatch(world) is None:
             return False
-        now = time.monotonic()
-        with self._mutex:
-            cached = self._connectivity.get(world)
-            if not refresh and cached and now - cached[0] < 30:
-                return cached[1]
-        reachable = False
-        try:
-            with socket.create_connection(
-                (f"{world}.ikariam.gameforge.com", 443), timeout=3.0,
-            ):
-                reachable = True
-        except (OSError, ValueError):
-            pass
-        with self._mutex:
-            self._connectivity[world] = (time.monotonic(), reachable)
-        return reachable
+
+        def check():
+            try:
+                with socket.create_connection(
+                    (f"{world}.ikariam.gameforge.com", 443), timeout=3.0,
+                ):
+                    return True
+            except (OSError, ValueError):
+                return False
+
+        return self.owner.upstream.preflight(world, check, refresh=refresh)
 
     def start_auto_restore(
         self, accounts: list[Account], *, confirmed: bool, retry_seconds: float = 300,
     ) -> None:
-        """Retry read-only, previously consented cookies without re-login/tasks.
+        """Restore consented cookies, never retry a suspended world.
 
         This work runs outside Uvicorn startup, so network failure never blocks
         the API. Retry is opt-in through the existing restore-saved-workers CLI
@@ -121,8 +108,8 @@ class BrowserCookieWorkers:
         with self._mutex:
             enabled = self._retry_thread is not None
             unavailable = sum(
-                not ok for checked, ok in self._connectivity.values()
-                if time.monotonic() - checked < self._retry_interval + 30
+                self.owner.upstream.status(world)["suspended"]
+                for world in self.owner.configured_worlds
             )
             return {
                 "enabled": enabled, "retry_seconds": int(self._retry_interval),
@@ -130,9 +117,19 @@ class BrowserCookieWorkers:
             }
 
     def reap(self) -> None:
-        """Release a dead child so a later explicit login can retry."""
+        """Quiesce suspended owned children; otherwise release confirmed dead ones."""
         with self._mutex:
             for aid, worker in list(self._workers.items()):
+                if self.owner.upstream.status(worker.account.world)["suspended"]:
+                    # As with supervisor-managed workers, retain the lease and
+                    # never infer remote task completion from local shutdown.
+                    if worker.lease.phase is SessionPhase.AUTHENTICATED:
+                        worker.lease.transition(SessionPhase.NEEDS_ASSISTANCE)
+                    try:
+                        worker.stop()
+                    except (OSError, RecoveryWorkerError):
+                        logger.warning("Suspended cookie worker cleanup could not be confirmed")
+                    continue
                 if worker.alive():
                     continue
                 try:
@@ -163,6 +160,8 @@ class BrowserCookieWorkers:
         The authenticated flag is set only after a fresh private IPC probe.
         """
         with self._mutex:
+            if self.owner.upstream.status(account.world)["suspended"]:
+                raise RecoveryWorkerError(_UPSTREAM_UNREACHABLE)
             self.reap()
             if account.id in self._workers or self.owner.status(account.id) != "not_connected":
                 raise RecoveryWorkerError("Another worker owns this game account")
@@ -184,6 +183,8 @@ class BrowserCookieWorkers:
                     except EngineIPCUnavailable:
                         pass
                     descriptor.unlink()
+                if self.owner.upstream.status(account.world)["suspended"]:
+                    raise RecoveryWorkerError(_UPSTREAM_UNREACHABLE)
                 env = os.environ.copy()
                 env["DAEDALUS_ACCOUNT_IPC_FILE"] = str(descriptor)
                 child = subprocess.Popen(
@@ -200,15 +201,22 @@ class BrowserCookieWorkers:
                 candidate = ControlledIPCClient(descriptor)
                 deadline = time.monotonic() + self.launch_timeout
                 while time.monotonic() < deadline:
+                    if self.owner.upstream.status(account.world)["suspended"]:
+                        break
                     exit_code = child.poll()
                     if exit_code is not None:
+                        reason = upstream_exit_reason(exit_code)
+                        if reason is not None:
+                            self.owner.upstream.suspend(account.world, reason)
                         # Only a fixed numeric exit code, never stderr or a
                         # game URL/cookie from the isolated engine process.
                         logger.warning("Cookie-only IPC child exited before attestation: code=%d", exit_code)
                         break
                     if descriptor.exists():
                         try:
-                            if candidate.validate_account(account):
+                            if candidate.validate_account(account) is True:
+                                if self.owner.upstream.status(account.world)["suspended"]:
+                                    break
                                 self.router.use(account.id, descriptor)
                                 lease.transition(SessionPhase.AUTHENTICATED)
                                 worker = ManagedAccountWorker(
@@ -225,7 +233,11 @@ class BrowserCookieWorkers:
                                 return
                         except (EngineIPCUnavailable, ValueError, OSError):
                             pass
+                        # Descriptor readiness is not permission to repeat an
+                        # inconclusive game verification. Stop instead.
+                        break
                     time.sleep(0.2)
+                self.owner.upstream.suspend(account.world, "inconclusive")
                 raise RecoveryWorkerError("Verified cookie worker did not become ready")
             except Exception:  # noqa: BLE001 - sanitized worker process boundary
                 logger.warning("Cookie-only worker startup failed without attaching a session")
@@ -261,10 +273,16 @@ class BrowserCookieWorkers:
         report = {"connected": 0, "missing_binding": 0, "unavailable": 0}
         reasons: Counter[str] = Counter()
         warned_worlds: set[str] = set()
+        # All accounts may already be suspended; do not skip local cleanup.
+        self.reap()
         for account in accounts:
             if self._retry_stop.is_set() and self._retry_thread is not None:
                 break
             if not account.enabled:
+                continue
+            if self.owner.upstream.status(account.world)["suspended"]:
+                report["unavailable"] += 1
+                reasons["upstream_suspended"] += 1
                 continue
             self.reap()
             if self.owner.status(account.id) == SessionPhase.AUTHENTICATED.value:
@@ -294,11 +312,12 @@ class BrowserCookieWorkers:
                 reasons["binding_missing"] += 1
                 continue
             if not self.world_reachable(account.world):
+                self.owner.upstream.suspend(account.world, "transport_unavailable")
                 report["unavailable"] += 1
                 reasons["world_unreachable"] += 1
                 if account.world not in warned_worlds:
                     logger.warning(
-                        "Game world unreachable from backend; saved-cookie retry deferred"
+                        "Game world unreachable from backend; upstream activity suspended"
                     )
                     warned_worlds.add(account.world)
                 continue
@@ -311,6 +330,8 @@ class BrowserCookieWorkers:
             else:
                 report["connected"] += 1
                 reasons["worker_attached"] += 1
+        # A stop may have been recorded during the last account's attempt.
+        self.reap()
         logger.info("Saved-cookie restore completed: %s connected, %s missing, %s unavailable",
                     report["connected"], report["missing_binding"], report["unavailable"])
         # Stable bounded reason counts, without account names or binding values.

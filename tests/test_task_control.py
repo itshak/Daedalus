@@ -579,3 +579,18 @@ def test_telemetry_authority_reconciliation_of_lost_queue_notification(fixtures)
         assert not ipc.sent
     finally:
         controller.close()
+
+
+def test_suspended_task_listing_preserves_receipts_without_ipc(fixtures):
+    controller, ipc, owner, _ = fixtures
+    request_id = str(uuid.uuid4())
+    receipt = controller.start("alpha", "alertAttacks", {}, request_id, confirmed=True)
+    before = controller.list_tasks("alpha")["requests"]
+    owner.upstream.suspend("s301-en", "provider_restricted")
+    ipc.list_managed_tasks = lambda _: pytest.fail("Suspended listing must be local")
+    result = controller.list_tasks("alpha")
+    assert result["engine_tasks"] == []
+    assert result["engine_tasks_status"] == "unavailable"
+    assert result["requests"] == before
+    assert controller.start("alpha", "alertAttacks", {}, request_id, confirmed=True) == receipt
+    assert len(ipc.sent) == 1
