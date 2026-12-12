@@ -501,3 +501,32 @@ def test_game_world_drop_during_browser_login_does_not_overwrite_previous_cookie
     )
     assert response.status_code == 409
     assert response.json()["detail"] == "Browser handoff is expired or already consumed"
+
+
+@pytest.mark.parametrize(("failure", "reason"), [
+    (ConnectionError("synthetic-private-response"), "session_network_failure"),
+    (TimeoutError("synthetic-private-response"), "session_network_failure"),
+    (RuntimeError("Network/proxy error connecting to synthetic-private-response"), "session_network_failure"),
+    (RuntimeError("The account is in vacation mode."), "session_account_unavailable"),
+    (RuntimeError("Game login failed (session immediately expired)."), "session_refused"),
+    (json.JSONDecodeError("synthetic-private-response", "synthetic-private-response", 0),
+     "session_response_invalid"),
+    (ValueError("synthetic-private-response"), "session_input_rejected"),
+    (RuntimeError("synthetic-private-response"), "session_open"),
+])
+def test_session_initialization_failures_remain_closed_and_sanitized(env, failure, reason, caplog):
+    from daedalus.verification_diagnostics import VerificationFailureReason, rejection_message
+
+    def reject(*_):
+        raise failure
+
+    env.broker.restore = reject
+    challenge = _begin(env)
+    rejected, _ = _complete(env, challenge, email=EMAIL)
+    assert rejected.status_code == 409
+    assert rejected.json()["detail"] == rejection_message(VerificationFailureReason(reason))
+    assert f"reason={reason}" in caplog.text
+    assert "synthetic-private-response" not in rejected.text + caplog.text
+    assert COOKIE not in rejected.text and EMAIL not in rejected.text
+    assert env.keys.entries == {}
+    assert env.owner.status("alpha") == "not_connected"

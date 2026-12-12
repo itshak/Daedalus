@@ -72,6 +72,7 @@ from daedalus.native_browser_handoff import (
 )
 from daedalus.verification_diagnostics import (
     IDENTITY_MISMATCH_MESSAGES,
+    SERVER_FAILURE_MESSAGES,
     VERIFICATION_REJECTION_MESSAGES,
 )
 
@@ -3193,6 +3194,7 @@ class MainWindow(FluentWindow):
             if (action == "native_login_complete" and not self._automatic_login_force_visible
                     and not self._automatic_login_cancelled
                     and error not in IDENTITY_MISMATCH_MESSAGES
+                    and error not in SERVER_FAILURE_MESSAGES
                     and error != "Game world is unreachable from the Daedalus server; saved sessions will retry when connectivity recovers"):
                 # The first one-use server ticket is already consumed. Never
                 # replay its envelope: request a fresh ticket *after* this API
