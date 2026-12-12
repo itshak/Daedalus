@@ -450,3 +450,44 @@ def test_startup_uncertainty_or_concurrent_stop_never_repeats_verification(
     with pytest.raises(RecoveryWorkerError, match="suspended"):
         workers.start(account)
     assert calls == ["spawn", "verify", "stopped"]
+
+
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+def test_standalone_cookie_worker_suspension_retains_lease(
+    account_owner, monkeypatch, cleanup_fails,
+):
+    import daedalus.saved_session_recovery as saved
+    from daedalus.account_sessions import SessionPhase
+
+    account, owner = account_owner
+    workers = BrowserCookieWorkers(owner, SimpleNamespace())
+    lease = owner.acquire(account.id)
+    lease.transition(SessionPhase.AUTHENTICATED)
+    calls = []
+
+    def stop():
+        calls.append("local_stop")
+        if cleanup_fails:
+            raise RecoveryWorkerError("Synthetic cleanup failure")
+
+    worker = SimpleNamespace(
+        account=account, lease=lease, stop=stop,
+        alive=lambda: pytest.fail("Suspended cleanup must not depend on liveness"),
+    )
+    workers._workers[account.id] = worker
+    monkeypatch.setattr(saved, "_email_binding",
+                        lambda *_: pytest.fail("No credential access while suspended"))
+    monkeypatch.setattr(workers, "world_reachable",
+                        lambda *_: pytest.fail("No transport check while suspended"))
+    owner.upstream.suspend(account.world, "provider_restricted")
+    try:
+        result = workers.restore_saved([account], confirmed=True)
+        assert result == {"connected": 0, "missing_binding": 0, "unavailable": 1}
+        assert calls
+        assert workers._workers[account.id] is worker
+        assert owner.active_lease(account.id) is lease
+        assert lease.phase is SessionPhase.NEEDS_ASSISTANCE
+        assert owner.upstream.status(account.world)["suspended"]
+    finally:
+        workers._workers.clear()
+        lease.close()

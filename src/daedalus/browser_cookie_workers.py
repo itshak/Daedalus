@@ -117,9 +117,19 @@ class BrowserCookieWorkers:
             }
 
     def reap(self) -> None:
-        """Release a dead child so a later explicit login can retry."""
+        """Quiesce suspended owned children; otherwise release confirmed dead ones."""
         with self._mutex:
             for aid, worker in list(self._workers.items()):
+                if self.owner.upstream.status(worker.account.world)["suspended"]:
+                    # As with supervisor-managed workers, retain the lease and
+                    # never infer remote task completion from local shutdown.
+                    if worker.lease.phase is SessionPhase.AUTHENTICATED:
+                        worker.lease.transition(SessionPhase.NEEDS_ASSISTANCE)
+                    try:
+                        worker.stop()
+                    except (OSError, RecoveryWorkerError):
+                        logger.warning("Suspended cookie worker cleanup could not be confirmed")
+                    continue
                 if worker.alive():
                     continue
                 try:
@@ -263,6 +273,8 @@ class BrowserCookieWorkers:
         report = {"connected": 0, "missing_binding": 0, "unavailable": 0}
         reasons: Counter[str] = Counter()
         warned_worlds: set[str] = set()
+        # All accounts may already be suspended; do not skip local cleanup.
+        self.reap()
         for account in accounts:
             if self._retry_stop.is_set() and self._retry_thread is not None:
                 break
@@ -318,6 +330,8 @@ class BrowserCookieWorkers:
             else:
                 report["connected"] += 1
                 reasons["worker_attached"] += 1
+        # A stop may have been recorded during the last account's attempt.
+        self.reap()
         logger.info("Saved-cookie restore completed: %s connected, %s missing, %s unavailable",
                     report["connected"], report["missing_binding"], report["unavailable"])
         # Stable bounded reason counts, without account names or binding values.
