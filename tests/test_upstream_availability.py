@@ -130,3 +130,51 @@ def test_adopts_legacy_register_without_clearing_suspension(tmp_path):
     assert gate.status("s302-en")["revision"] == 7
     assert gate.status("s302-en")["reason"] == "provider_restricted"
     assert UpstreamAvailability(tmp_path).status("s301-en")["suspended"] is True
+
+
+def test_failed_stop_write_is_durable_across_register_instances(tmp_path, monkeypatch):
+    import sqlite3
+
+    gate = UpstreamAvailability(tmp_path)
+    assert gate.preflight("s301-en", lambda: True)
+    other = UpstreamAvailability(tmp_path)
+
+    def failed_write(*args):
+        raise sqlite3.OperationalError("Synthetic disk write failure")
+
+    monkeypatch.setattr(gate, "_record", failed_write)
+    gate.suspend("s301-en", "provider_restricted")
+    for register in (gate, other, UpstreamAvailability(tmp_path)):
+        assert register.status("s302-en")["reason"] == "state_unavailable"
+        calls = []
+        assert not register.preflight("s301-en", lambda calls=calls: calls.append(True))
+        assert calls == []
+
+
+def test_failed_preflight_commit_stops_other_owner_instances(tmp_path, monkeypatch):
+    import sqlite3
+
+    gate = UpstreamAvailability(tmp_path)
+    assert gate.status("s301-en")["suspended"] is False
+
+    def failed_write(*args):
+        raise sqlite3.OperationalError("Synthetic persistence failure")
+
+    monkeypatch.setattr(gate, "_record", failed_write)
+    assert not gate.preflight("s301-en", lambda: False)
+    assert UpstreamAvailability(tmp_path).status("s302-en")["reason"] == "state_unavailable"
+
+
+def test_stale_positive_evidence_never_clears_existing_stop(tmp_path):
+    now = [100.0]
+    gate = UpstreamAvailability(tmp_path, clock=lambda: now[0])
+    assert gate.preflight("s301-en", lambda: True)
+    now[0] += 31
+    assert gate.status("s301-en")["availability"] == "unknown"
+    gate.suspend("s301-en", "transport_unavailable")
+    now[0] += 3600
+    reopened = UpstreamAvailability(tmp_path, clock=lambda: now[0])
+    assert reopened.status("s301-en")["suspended"] is True
+    calls = []
+    assert not reopened.preflight("s301-en", lambda: calls.append(True), refresh=True)
+    assert calls == []

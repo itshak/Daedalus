@@ -36,9 +36,41 @@ class UpstreamAvailability:
         self.path = directory / "upstream-availability.sqlite3"
         self._marker = directory / "upstream-availability.initialized"
         self._init_lock = directory / "upstream-availability.init.lock"
+        self._failure_marker = directory / "upstream-availability.state-unavailable"
         self.clock = clock
         self._lock = threading.RLock()
         self._failed = False
+
+    def _check_failure_marker(self) -> None:
+        # Any existing entry, including an invalid or incomplete marker, is a stop.
+        try:
+            self._failure_marker.lstat()
+        except FileNotFoundError:
+            return
+        raise OSError("Upstream state unavailable")
+
+    def _fail_closed(self) -> None:
+        """Persist owner-wide uncertainty if the primary register cannot be trusted."""
+        self._failed = True
+        directory = self.path.parent
+        try:
+            if directory.is_symlink() or not directory.is_dir():
+                return
+            fd = os.open(self._failure_marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as marker:
+                marker.write(b"1\n")
+                marker.flush()
+                os.fsync(marker.fileno())
+            if os.name == "posix":
+                fd = os.open(directory, os.O_RDONLY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+        except OSError:
+            # Even if storage is completely unavailable, this process stays stopped.
+            # Do not claim a durable write succeeded.
+            pass
 
     def _db(self):
         directory = self.path.parent
@@ -50,6 +82,7 @@ class UpstreamAvailability:
         # Serialize first initialization across processes. Once initialized,
         # a missing database is not a first-run state and must not be recreated.
         with FileLock(str(self._init_lock), timeout=8):
+            self._check_failure_marker()
             initialized = self._marker.exists()
             if initialized and (
                 not self._marker.is_file() or self._marker.stat().st_size != 2
@@ -83,6 +116,7 @@ class UpstreamAvailability:
         return closing(conn)
 
     def _status(self, conn, world: str) -> dict:
+        self._check_failure_marker()
         row = conn.execute(
             "SELECT scope,reason,revision,observed_at FROM upstream_status "
             "WHERE scope IN (?, '*') ORDER BY (scope='*') DESC LIMIT 1",
@@ -116,7 +150,7 @@ class UpstreamAvailability:
                 with self._db() as conn:
                     return self._status(conn, world)
             except (OSError, sqlite3.Error, ValueError, Timeout):
-                self._failed = True
+                self._fail_closed()
                 return dict(_UNTRUSTED)
 
     def _record(self, conn, scope: str, reason: str | None) -> None:
@@ -136,7 +170,7 @@ class UpstreamAvailability:
                 with self._db() as conn:
                     self._record(conn, scope, reason)
             except (OSError, sqlite3.Error, ValueError, Timeout):
-                self._failed = True
+                self._fail_closed()
 
     def preflight(self, world: str, check: Callable[[], bool], *, refresh=False) -> bool:
         """Run the existing check at most once after a shared failure."""
@@ -159,7 +193,8 @@ class UpstreamAvailability:
                         reason = "inconclusive"
                     self._record(conn, world.casefold(), reason)
                     conn.commit()
+                    self._check_failure_marker()
                     return reason is None
             except (OSError, sqlite3.Error, ValueError, Timeout):
-                self._failed = True
+                self._fail_closed()
                 return False
