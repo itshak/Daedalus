@@ -40,7 +40,7 @@ from daedalus.saved_session_recovery import (
     unbind_saved_email,
 )
 from daedalus.session_monitor import ExistingSessionRecoveryMonitor, MonitoringUnavailable
-from daedalus.verification_diagnostics import rejection_message
+from daedalus.verification_diagnostics import rejection_message, suspension_reason
 
 _WORLD = re.compile(r"s[0-9]{1,6}-[a-z]{2,4}\Z")
 _SAFE_B64 = re.compile(r"[A-Za-z0-9_-]+={0,2}\Z")
@@ -359,7 +359,9 @@ class NativeBrowserHandoff:
                         )
                         return {
                             "account_id": account_id, "status": result["status"],
-                            "worker_status": "start_failed",
+                            "worker_status": ("upstream_suspended"
+                                              if self.owner.upstream.status(account.world)["suspended"]
+                                              else "start_failed"),
                         }
                     return {"account_id": account_id, "status": "worker_started_verified"}
                 return {"account_id": account_id, "status": result["status"]}
@@ -375,6 +377,9 @@ class NativeBrowserHandoff:
                 cause = exc
                 for _ in range(8):
                     if isinstance(cause, VerificationRejected):
+                        reason = suspension_reason(cause.reason)
+                        if reason is not None:
+                            self.owner.upstream.suspend(account.world, reason)
                         raise NativeHandoffUnavailable(rejection_message(cause.reason)) from exc
                     cause = cause.__cause__
                     if cause is None:

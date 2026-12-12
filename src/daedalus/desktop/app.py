@@ -75,6 +75,7 @@ from daedalus.upstream_availability import UPSTREAM_STOP_MESSAGES
 from daedalus.verification_diagnostics import (
     IDENTITY_MISMATCH_MESSAGES,
     SERVER_FAILURE_MESSAGES,
+    UPSTREAM_VERIFICATION_STOP_MESSAGES,
     VERIFICATION_REJECTION_MESSAGES,
 )
 
@@ -3206,7 +3207,7 @@ class MainWindow(FluentWindow):
                 and self._automatic_login_active and self._automatic_login_current):
             self.log_page.add_login_stage("handoff_failed")
             logger.warning("Sign-in handoff failed during %s", action)
-            if error in UPSTREAM_STOP_MESSAGES:
+            if error in UPSTREAM_STOP_MESSAGES or error in UPSTREAM_VERIFICATION_STOP_MESSAGES:
                 # The error does not attest restriction scope. Stop the remaining
                 # batch conservatively rather than cycle accounts or browsers.
                 self._automatic_login_skipped += 1 + len(self._automatic_login_queue)

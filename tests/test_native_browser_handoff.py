@@ -530,3 +530,52 @@ def test_session_initialization_failures_remain_closed_and_sanitized(env, failur
     assert COOKIE not in rejected.text and EMAIL not in rejected.text
     assert env.keys.entries == {}
     assert env.owner.status("alpha") == "not_connected"
+
+
+@pytest.mark.parametrize("status", [403, 429])
+def test_provider_denial_latches_without_retry_or_credential_replacement(env, status):
+    from requests import Response
+    from requests.exceptions import HTTPError
+
+    response = Response()
+    response.status_code = status
+    calls = []
+
+    def reject(*_):
+        calls.append("verify")
+        raise HTTPError("synthetic-private-response", response=response)
+
+    env.broker.restore = reject
+    challenge = _begin(env)
+    rejected, _ = _complete(env, challenge, email=EMAIL)
+    assert rejected.status_code == 409
+    assert "synthetic-private-response" not in rejected.text
+    assert env.owner.upstream.status("s301-en")["reason"] == "provider_restricted"
+    assert env.owner.upstream.status("s302-en")["suspended"] is True
+    assert env.keys.entries == {}
+    for _ in range(11):
+        retry = env.api.post("/api/v1/accounts/alpha/browser-login/start",
+                             json={"confirmed": True}, headers=_auth())
+        assert retry.status_code == 409
+    assert calls == ["verify"]
+    assert env.broker._pending == {}
+
+
+def test_worker_stop_preserves_verified_binding_but_refuses_further_login(env):
+    class RestrictedWorker:
+        def reap(self):
+            return None
+
+        def start(self, account):
+            env.owner.upstream.suspend(account.world, "provider_restricted")
+            raise RuntimeError("private synthetic response")
+
+    env.broker.cookie_workers = RestrictedWorker()
+    challenge = _begin(env)
+    result, _ = _complete(env, challenge, email=EMAIL)
+    assert result.status_code == 200
+    assert result.json()["worker_status"] == "upstream_suspended"
+    assert env.keys.get_password(_COOKIE_SERVICE, _account_key(env.account)) == COOKIE
+    assert env.owner.status("alpha") == "not_connected"
+    assert env.api.post("/api/v1/accounts/alpha/browser-login/start",
+                        json={"confirmed": True}, headers=_auth()).status_code == 409

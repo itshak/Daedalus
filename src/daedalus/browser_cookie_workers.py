@@ -27,6 +27,7 @@ from daedalus.recovery_runtime import (
     RoutedAccountIPC,
 )
 from daedalus.upstream_availability import UPSTREAM_SUSPENDED_MESSAGE
+from daedalus.verification_diagnostics import upstream_exit_reason
 
 logger = logging.getLogger("daedalus.browser_cookie_workers")
 _WORLD = re.compile(r"s[0-9]{1,6}-[a-z]{2,4}\Z")
@@ -190,6 +191,9 @@ class BrowserCookieWorkers:
                 while time.monotonic() < deadline:
                     exit_code = child.poll()
                     if exit_code is not None:
+                        reason = upstream_exit_reason(exit_code)
+                        if reason is not None:
+                            self.owner.upstream.suspend(account.world, reason)
                         # Only a fixed numeric exit code, never stderr or a
                         # game URL/cookie from the isolated engine process.
                         logger.warning("Cookie-only IPC child exited before attestation: code=%d", exit_code)

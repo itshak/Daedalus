@@ -607,6 +607,8 @@ class TaskController:
         return account
 
     def _is_validated(self, account: Account) -> bool:
+        if self._coordinator.upstream.status(account.world)["suspended"]:
+            raise TaskUnavailable("Upstream activity suspended")
         if self._active_validation:
             # Requires the extended Daedalus IPC action: an actual read-only
             # game world GET with no loginLink or session restoration.
@@ -614,6 +616,8 @@ class TaskController:
         return self._ipc.has_account(account)
 
     def _lease(self, account: Account) -> tuple[OwnedAccountSession, bool]:
+        if self._coordinator.upstream.status(account.world)["suspended"]:
+            raise TaskUnavailable("Upstream activity suspended")
         owned = self._owned.get(account.id)
         if owned is not None and owned.phase is SessionPhase.CLOSED:
             self._owned.pop(account.id, None)

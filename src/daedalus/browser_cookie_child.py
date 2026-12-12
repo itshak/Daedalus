@@ -11,9 +11,11 @@ import sys
 import time
 
 from daedalus.accounts import Account
+from daedalus.verification_diagnostics import upstream_failure_exit_code
 
 
 def main() -> int:
+    upstream_started = False
     session = None
     server = None
     try:
@@ -40,6 +42,7 @@ def main() -> int:
         cookie = _world_cookie_binding(account, None)
         if cookie is None:
             return 3
+        upstream_started = True
         session = _real_restore(account, email, cookie)
         verify_restored_identity(session, account)
         server = start_dedicated_ipc_server(session)
@@ -49,9 +52,9 @@ def main() -> int:
             time.sleep(1)
     except (KeyboardInterrupt, SystemExit):
         return 0
-    except Exception:  # noqa: BLE001 - sanitize all upstream browser exceptions
+    except Exception as exc:  # noqa: BLE001 - sanitize all upstream browser exceptions
         # Never print upstream exceptions: they may contain private game URLs.
-        return 1
+        return upstream_failure_exit_code(exc) if upstream_started else 1
     finally:
         if server is not None:
             try:

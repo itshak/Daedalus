@@ -44,6 +44,7 @@ from daedalus.recovery_reconcile import (
 )
 from daedalus.recovery_state import RecoveryConflict, RecoveryStore, identity
 from daedalus.task_control import TRANSPORT_TASKS, TaskController, TaskUnavailable
+from daedalus.verification_diagnostics import upstream_exit_reason
 
 logger = logging.getLogger("daedalus.recovery_runtime")
 
@@ -260,7 +261,11 @@ class RecoveryWorkers:
                 deadline=time.monotonic()+self.launch_timeout
                 candidate=ControlledIPCClient(descriptor)
                 while time.monotonic()<deadline:
-                    if child.poll() is not None:
+                    exit_code = child.poll()
+                    if exit_code is not None:
+                        reason = upstream_exit_reason(exit_code)
+                        if reason is not None:
+                            self.owner.upstream.suspend(account.world, reason)
                         break
                     if descriptor.exists():
                         try:
@@ -536,7 +541,7 @@ class RecoverySupervisor:
         jobs=self.store.desired(account,include_config=True)
         uncertain_warehouse=self.store.warehouse_transport_uncertain(account)
         for job in jobs:
-            if self._stop.is_set():
+            if self._stop.is_set() or self._upstream_suspended(account):
                 break
             if job["desired_state"]!="running":
                 continue
@@ -605,7 +610,7 @@ class RecoverySupervisor:
             # receipt; a recovery racing a policy change cannot revive a job.
             latest=next((row for row in self.store.desired(account)
                         if row["id"]==job["id"]),None)
-            if (not self.store.resume_permitted(account, epoch)
+            if (self._upstream_suspended(account) or not self.store.resume_permitted(account, epoch)
                     or latest is None or latest["desired_state"]!="running"
                     or latest["revision"]!=prepared["revision"]):
                 self.store.finish_resume(

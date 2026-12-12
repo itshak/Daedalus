@@ -365,3 +365,34 @@ def test_restore_diagnostics_distinguish_supervisor_and_missing_binding(
     assert "private-fixture@example.invalid" not in caplog.text
     assert "secret-fixture" not in caplog.text
     assert all(owner.status(row.id) == "not_connected" for row in accounts)
+
+
+def test_restricted_child_exit_stops_other_world_workers(monkeypatch, tmp_path, account_owner):
+    from daedalus import browser_cookie_workers as module
+
+    account, owner = account_owner
+    calls = []
+    monkeypatch.setattr(module.RecoveryWorkers, "_descriptor",
+                        staticmethod(lambda _account: tmp_path / "unused.json"))
+
+    class RestrictedChild:
+        def __init__(self, *args, **kwargs):
+            self.stdin = __import__("io").BytesIO()
+            self.pid = 1001
+            calls.append("spawn")
+
+        def poll(self):
+            return 20
+
+    monkeypatch.setattr(module.subprocess, "Popen", RestrictedChild)
+    monkeypatch.setattr(module.ManagedAccountWorker, "stop", lambda worker: None)
+    workers = BrowserCookieWorkers(owner, SimpleNamespace(
+        fallback=SimpleNamespace(has_account=lambda _a: False)),
+        launch_timeout=0.1)
+    with pytest.raises(RecoveryWorkerError):
+        workers.start(account)
+    assert owner.upstream.status("s302-en")["reason"] == "provider_restricted"
+    assert owner.status(account.id) == "not_connected"
+    with pytest.raises(RecoveryWorkerError, match="suspended"):
+        workers.start(account)
+    assert calls == ["spawn"]

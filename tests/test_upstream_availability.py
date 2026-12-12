@@ -74,3 +74,20 @@ def test_corrupt_persistence_fails_closed(tmp_path):
     probes = []
     assert not gate.preflight("s301-en", lambda: probes.append(True))
     assert probes == []
+
+
+def test_sanitized_child_stop_signals():
+    from requests import Response
+    from requests.exceptions import HTTPError
+
+    from daedalus.verification_diagnostics import upstream_exit_reason, upstream_failure_exit_code
+
+    for status in (403, 429):
+        response = Response()
+        response.status_code = status
+        assert upstream_exit_reason(upstream_failure_exit_code(
+            HTTPError("private fixture", response=response))) == "provider_restricted"
+    assert upstream_exit_reason(upstream_failure_exit_code(TimeoutError())) == "transport_unavailable"
+    assert upstream_exit_reason(upstream_failure_exit_code(RuntimeError())) == "inconclusive"
+    assert upstream_exit_reason(0) is None
+    assert upstream_exit_reason(1) is None

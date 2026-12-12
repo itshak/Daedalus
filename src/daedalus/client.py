@@ -29,7 +29,7 @@ from daedalus.reviewed_operations import (
     validated_station_draft,
     validated_worker_draft,
 )
-from daedalus.upstream_availability import UPSTREAM_STOP_MESSAGES
+from daedalus.upstream_availability import UPSTREAM_STOP_MESSAGES, UPSTREAM_SUSPENDED_MESSAGE
 from daedalus.verification_diagnostics import VERIFICATION_REJECTION_MESSAGES
 
 _ACCOUNT_ID = re.compile(r"[a-z][a-z0-9_-]{0,47}\Z")
@@ -685,6 +685,8 @@ class DaedalusClient:
                     "worker_started_verified",
                 }):
             raise APIConnectionError("Browser login did not receive a verified server receipt")
+        if reply.get("worker_status") == "upstream_suspended":
+            raise APIConnectionError(UPSTREAM_SUSPENDED_MESSAGE, 409)
         return reply
 
     def cancel_native_browser_login(
