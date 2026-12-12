@@ -3,7 +3,7 @@
 ## 1. Contract and review
 - [ ] 1.1 Inventory all existing upstream-dependent entry points, lifecycle state and retry policy; reconcile active OpenSpec changes.
 - [ ] 1.2 Review provider authorization requirements and stop conditions; remove contradictory automatic-resume semantics for suspended scopes.
-- [ ] 1.3 Define sanitized availability and suspension status, scope and freshness; document compatibility.
+- [x] 1.3 Define sanitized availability and suspension status, scope and freshness; document compatibility.
 
 ## 2. Backend safety
 - [ ] 2.1 Establish owner-authoritative fail-closed suspension state using existing persistence and authorization.
@@ -17,7 +17,7 @@
 - [ ] 3.3 Keep local status and prior snapshots readable without generating external requests.
 
 ## 4. Verification and release
-- [ ] 4.1 Add synthetic 11-account shared-outage, concurrency, restart, restriction and no-replay tests.
+- [x] 4.1 Add synthetic 11-account shared-outage, concurrency, restart, restriction and no-replay tests.
 - [ ] 4.2 Validate legacy API compatibility, safe diagnostics, account isolation and permission boundaries.
 - [ ] 4.3 Run full offline Python, engine, web, desktop, package, lint and OpenSpec gates.
 - [ ] 4.4 Review and obtain separate approval for production changes; preserve existing state and rollback plan.

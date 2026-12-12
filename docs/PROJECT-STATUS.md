@@ -4,6 +4,8 @@ Last reviewed: **2026-11-28**. Published coordinated beta **0.1.1** at `e122bf4`
 
 ## Current engineering backlog
 
+**Active upstream request safety change:** `centralize-upstream-connectivity-and-request-safety` remains under implementation on a separate branch. Persistent protective suspension, managed-worker shutdown, historical receipt preservation and lifecycle-backed local status reads have synthetic regression coverage. Legacy unsuspended status probes, complete provider-signal coverage, supported resolution, full CI/builds and release approval remain outstanding. No live provider verification or production deployment is authorized by this evidence. See [implementation evidence](../openspec/changes/centralize-upstream-connectivity-and-request-safety/implementation-evidence.md).
+
 **Active lifecycle reliability change:** `refactor-lifecycle-reliability` is under implementation on a separate branch. The typed shadow status, durable history and isolated owner/API transport are implemented; full CI, staged release and owner acceptance remain outstanding. See [migration and rollback](LIFECYCLE-MIGRATION.md).
 
 **Active warehouse correctness change:** `verify-live-warehouse-account-status` requires independent game-session verification and rejects empty or foreign reports. Full integrated CI, live production verification, and deployment remain outstanding.
