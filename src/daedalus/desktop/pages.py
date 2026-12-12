@@ -655,6 +655,13 @@ class AccountsPage(QWidget):
         account_id = self._selected_visible_id()
         return account_id, self._recovery_by_account.get(account_id) if account_id else None
 
+    def _recovery_suspended(self, aid: str | None) -> bool:
+        if not aid:
+            return False
+        return upstream_suspended(self.account_record(aid) or {}) or upstream_suspended(
+            self._recovery_by_account.get(aid) or {}
+        )
+
     def _update_recovery_controls(self) -> None:
         aid, status = self._recovery_selection()
         policy = status.get("policy") if isinstance(status, dict) else None
@@ -665,10 +672,11 @@ class AccountsPage(QWidget):
             "Disable recovery" if enabled else "Enable recovery"
         )
         selected = aid is not None
-        record = self.account_record(aid) if aid else None
-        suspended = bool(record and upstream_suspended(record))
-        self.recovery_import_button.setEnabled(selected and bool(status) and not available)
-        self.recovery_policy_button.setEnabled(selected and bool(status) and (enabled or available))
+        suspended = self._recovery_suspended(aid)
+        self.recovery_import_button.setEnabled(selected and bool(status) and not available and not suspended)
+        self.recovery_policy_button.setEnabled(
+            selected and bool(status) and (enabled or (available and not suspended))
+        )
         self.recovery_pause_button.setEnabled(selected and enabled)
         self.recovery_resume_button.setEnabled(
             selected and enabled and self._recovery_supervisor_enabled and not suspended
@@ -683,6 +691,12 @@ class AccountsPage(QWidget):
         if not status:
             self.recovery_status_label.setText(
                 "Recovery status not yet loaded. Select Refresh recovery."
+            )
+            return
+        if suspended:
+            self.recovery_status_label.setText(
+                "Upstream suspended · New activity blocked. Contact official game support. "
+                "No automatic retry is scheduled; saved job history remains available."
             )
             return
         event = status.get("event")
@@ -713,7 +727,7 @@ class AccountsPage(QWidget):
 
     def _recovery_import(self) -> None:
         aid, _ = self._recovery_selection()
-        if aid is None:
+        if aid is None or self._recovery_suspended(aid):
             return
         if QMessageBox.question(
             self, "Import saved Gameforge lobby token",
@@ -730,6 +744,8 @@ class AccountsPage(QWidget):
         if not isinstance(policy, dict):
             return
         enabled = policy.get("enabled") is not True
+        if enabled and self._recovery_suspended(aid):
+            return
         question = (
             "Enable automatic game login five minutes after confirmed loss, "
             "plus restoration of approved restart-safe tasks? The new login "
@@ -749,7 +765,7 @@ class AccountsPage(QWidget):
 
     def _recovery_resume(self) -> None:
         aid, _ = self._recovery_selection()
-        if aid is not None and QMessageBox.question(
+        if aid is not None and not self._recovery_suspended(aid) and QMessageBox.question(
             self, "Reconnect this account now",
             "A new Gameforge login can invalidate the game session open in another "
             "browser. Continue with a verified worker and safe job reconciliation?",
@@ -778,6 +794,10 @@ class AccountsPage(QWidget):
         aids = ([a["id"] for a in self._accounts if a.get("enabled") is True]
                 if all_accounts else self.selected_report_account_ids())
         if not aids:
+            return
+        if enabled and any(self._recovery_suspended(aid) for aid in aids):
+            QMessageBox.information(self, "Recovery suspended",
+                                    "Selected scope contains suspended accounts. Activation is blocked.")
             return
         if QMessageBox.question(
             self, "Confirm bulk recovery",

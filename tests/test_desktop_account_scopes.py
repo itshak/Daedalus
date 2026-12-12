@@ -1459,3 +1459,34 @@ def test_readonly_poll_updates_lifecycle_symbols_and_clears_stale_status(app, mo
         assert window.accounts_page.table.item(0, 5).text() == "?"
     finally:
         _dispose(window, app)
+
+
+def test_suspended_recovery_controls_preserve_disable_and_history(app, monkeypatch):
+    from daedalus.desktop.pages import AccountsPage
+
+    page = AccountsPage()
+    try:
+        row = accounts(1)[0]
+        page.set_accounts([row])
+        aid = row["id"]
+        status = {
+            "account_id": aid, "policy": {"enabled": False, "revision": 1},
+            "server_token_available": True,
+            "upstream": {"suspended": True, "reason": "provider_restricted"},
+        }
+        monkeypatch.setattr(page, "_recovery_selection", lambda: (aid, status))
+        page.set_recovery_status({"enabled": True, "accounts": [status], "supervisor_enabled": True})
+        assert not page.recovery_policy_button.isEnabled()
+        assert not page.recovery_resume_button.isEnabled()
+        assert page.recovery_jobs_button.isEnabled()
+        assert "Upstream suspended" in page.recovery_status_label.text()
+        status["server_token_available"] = False
+        page._update_recovery_controls()
+        assert not page.recovery_import_button.isEnabled()
+        status["policy"]["enabled"] = True
+        page._update_recovery_controls()
+        assert page.recovery_policy_button.isEnabled()
+        assert page.recovery_pause_button.isEnabled()
+        assert not page.recovery_resume_button.isEnabled()
+    finally:
+        _dispose(page, app)
