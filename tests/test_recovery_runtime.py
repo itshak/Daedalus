@@ -677,3 +677,42 @@ def test_shadow_observes_exact_existing_session_without_new_authority(system):
     assert view["process"] is Process.RUNNING
     assert view["readiness"] is Readiness.UNKNOWN
     assert not w.starts and not ctl.started
+
+
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+def test_supervisor_quiesces_suspended_managed_worker_without_game_requests(tmp_path, cleanup_fails):
+    from daedalus.account_sessions import AccountSessionCoordinator
+    from daedalus.recovery_runtime import RecoveryWorkers
+
+    account = Account("alpha", "s301-en", "SyntheticPlayer", "Synthetic", True)
+    owner = AccountSessionCoordinator([account], state_dir=tmp_path / "leases")
+    lease = owner.acquire(account.id)
+    lease.transition(SessionPhase.AUTHENTICATED)
+    store = RecoveryStore(tmp_path / "recovery.sqlite")
+    calls = []
+
+    def stop():
+        calls.append("stop")
+        if cleanup_fails:
+            raise RecoveryWorkerError("Synthetic cleanup uncertainty")
+
+    worker = SimpleNamespace(lease=lease, stop=stop, alive=lambda: cleanup_fails)
+    controller = SimpleNamespace(owned_sessions=lambda: (lease,))
+    router = SimpleNamespace(validate_account=lambda _: pytest.fail("No external verification"))
+    credentials = SimpleNamespace(available=lambda _: pytest.fail("No new login"))
+    workers = RecoveryWorkers(owner, controller, router, credentials)
+    workers._workers[account.id] = worker
+    supervisor = RecoverySupervisor([account], store, workers, controller, credentials)
+    owner.upstream.suspend(account.world, "provider_restricted")
+    try:
+        supervisor.tick()
+        assert calls == ["stop"]
+        assert workers.get(account) is worker
+        assert owner.active_lease(account.id) is lease
+        assert lease.phase is SessionPhase.NEEDS_ASSISTANCE
+        assert store.event(account) is None
+        assert store.receipts(account) == []
+        with pytest.raises(RecoveryWorkerError, match="suspended"):
+            supervisor.request_now(account)
+    finally:
+        lease.close()

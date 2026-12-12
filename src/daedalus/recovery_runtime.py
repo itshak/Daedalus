@@ -170,6 +170,23 @@ class RecoveryWorkers:
                 self.broker.verified_auto_reconnect(worker.lease, confirmed=True)
             self._workers[account.id] = worker
 
+    def quiesce_suspended(self, account: Account) -> bool:
+        """Stop only our own managed process; retain its lease and receipts.
+
+        No game request, new authentication or reconciliation is performed.
+        A failed local cleanup never grants permission to replace the worker.
+        """
+        with self._mutex:
+            if not self.owner.upstream.status(account.world)["suspended"]:
+                return False
+            worker = self._workers.get(account.id)
+            if worker is None:
+                return False
+            if worker.lease.phase is SessionPhase.AUTHENTICATED:
+                worker.lease.transition(SessionPhase.NEEDS_ASSISTANCE)
+            worker.stop()
+            return True
+
     def release_stopped_for_manual_login(self, account: Account) -> None:
         """Explicit native handoff may replace only a confirmed stopped owner."""
         with self._mutex:
@@ -243,6 +260,8 @@ class RecoveryWorkers:
                     except EngineIPCUnavailable:
                         pass
                     descriptor.unlink()
+                if self.owner.upstream.status(account.world)["suspended"]:
+                    raise RecoveryWorkerError("Upstream activity suspended")
                 env = os.environ.copy()
                 env["DAEDALUS_ACCOUNT_IPC_FILE"] = str(descriptor)
                 child = subprocess.Popen(
@@ -261,6 +280,8 @@ class RecoveryWorkers:
                 deadline=time.monotonic()+self.launch_timeout
                 candidate=ControlledIPCClient(descriptor)
                 while time.monotonic()<deadline:
+                    if self.owner.upstream.status(account.world)["suspended"]:
+                        break
                     exit_code = child.poll()
                     if exit_code is not None:
                         reason = upstream_exit_reason(exit_code)
@@ -269,7 +290,9 @@ class RecoveryWorkers:
                         break
                     if descriptor.exists():
                         try:
-                            if candidate.validate_account(account):
+                            if candidate.validate_account(account) is True:
+                                if self.owner.upstream.status(account.world)["suspended"]:
+                                    break
                                 self.router.use(account.id,descriptor)
                                 self._promote(account,lease)
                                 worker=ManagedAccountWorker(account,descriptor,child,lease,self.router)
@@ -278,7 +301,10 @@ class RecoveryWorkers:
                                 return worker
                         except (EngineIPCUnavailable,ValueError,OSError):
                             pass
+                        # Do not repeat an ambiguous verification.
+                        break
                     time.sleep(.2)
+                self.owner.upstream.suspend(account.world, "inconclusive")
                 raise RecoveryWorkerError("Trusted IkaBot account refresh unavailable or unverified")
             except (RecoveryCredentialsUnavailable, SessionBusyError) as exc:
                 raise RecoveryWorkerError("Protected login unavailable or owner busy") from exc
@@ -704,7 +730,21 @@ class RecoverySupervisor:
     def tick(self) -> None:
         """One bounded reconciliation cycle; called only in backend thread/tests."""
         for account in self.accounts.values():
-            if not account.enabled or self._upstream_suspended(account):
+            if self._upstream_suspended(account):
+                process = Process.UNKNOWN
+                try:
+                    quiesce = getattr(self.workers, "quiesce_suspended", None)
+                    if callable(quiesce) and quiesce(account):
+                        process = Process.STOPPED
+                except (RecoveryWorkerError, OSError):
+                    logger.warning("Suspended worker cleanup is uncertain; lease retained")
+                self._publish_observation(
+                    account, generation=self._observation_generation(account),
+                    observed_at=self._clock(), process=process,
+                    reason=Reason.VERIFICATION_UNAVAILABLE,
+                )
+                continue
+            if not account.enabled:
                 self._publish_observation(
                     account, generation=self._observation_generation(account),
                     observed_at=self._clock(), process=Process.UNKNOWN,
@@ -752,6 +792,9 @@ class RecoverySupervisor:
                 continue
             except Exception:  # noqa: BLE001 - unknown startup failure is terminal, not replayed
                 self._record_failed_attempt(account, attempt["epoch"], "worker_start_error")
+                continue
+            if self._upstream_suspended(account):
+                self._record_failed_attempt(account, attempt["epoch"], "needs_assistance")
                 continue
             try:
                 self.store.outcome(account,attempt["epoch"],success=True)

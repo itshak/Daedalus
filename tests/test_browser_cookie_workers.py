@@ -396,3 +396,57 @@ def test_restricted_child_exit_stops_other_world_workers(monkeypatch, tmp_path, 
     with pytest.raises(RecoveryWorkerError, match="suspended"):
         workers.start(account)
     assert calls == ["spawn"]
+
+
+@pytest.mark.parametrize("during_verification", [False, True])
+def test_startup_uncertainty_or_concurrent_stop_never_repeats_verification(
+    monkeypatch, tmp_path, account_owner, during_verification,
+):
+    from daedalus import browser_cookie_workers as module
+    from daedalus.engine_ipc import EngineIPCUnavailable
+
+    account, owner = account_owner
+    descriptor = tmp_path / "private.json"
+    calls = []
+    monkeypatch.setattr(module.RecoveryWorkers, "_descriptor",
+                        staticmethod(lambda _account: descriptor))
+
+    class Child:
+        def __init__(self, *args, **kwargs):
+            self.stdin = __import__("io").BytesIO()
+            self.pid = 1000
+            descriptor.write_text("synthetic")
+            calls.append("spawn")
+
+        def poll(self):
+            return None
+
+    class PrivateIPC:
+        def __init__(self, path):
+            assert path == descriptor
+
+        def validate_account(self, selected):
+            calls.append("verify")
+            if during_verification:
+                owner.upstream.suspend(selected.world, "provider_restricted")
+                return True
+            raise EngineIPCUnavailable("synthetic ambiguous reply")
+
+    monkeypatch.setattr(module.subprocess, "Popen", Child)
+    monkeypatch.setattr(module, "ControlledIPCClient", PrivateIPC)
+    monkeypatch.setattr(module.ManagedAccountWorker, "stop",
+                        lambda worker: calls.append("stopped"))
+    router = SimpleNamespace(
+        fallback=SimpleNamespace(has_account=lambda _a: False),
+        use=lambda *_: pytest.fail("Uncertain worker must not attach"),
+    )
+    workers = BrowserCookieWorkers(owner, router, launch_timeout=1)
+    with pytest.raises(RecoveryWorkerError):
+        workers.start(account)
+    assert calls == ["spawn", "verify", "stopped"]
+    assert owner.status(account.id) == "not_connected"
+    assert owner.upstream.status(account.world)["reason"] == (
+        "provider_restricted" if during_verification else "inconclusive")
+    with pytest.raises(RecoveryWorkerError, match="suspended"):
+        workers.start(account)
+    assert calls == ["spawn", "verify", "stopped"]

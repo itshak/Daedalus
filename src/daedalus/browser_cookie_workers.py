@@ -173,6 +173,8 @@ class BrowserCookieWorkers:
                     except EngineIPCUnavailable:
                         pass
                     descriptor.unlink()
+                if self.owner.upstream.status(account.world)["suspended"]:
+                    raise RecoveryWorkerError(_UPSTREAM_UNREACHABLE)
                 env = os.environ.copy()
                 env["DAEDALUS_ACCOUNT_IPC_FILE"] = str(descriptor)
                 child = subprocess.Popen(
@@ -189,6 +191,8 @@ class BrowserCookieWorkers:
                 candidate = ControlledIPCClient(descriptor)
                 deadline = time.monotonic() + self.launch_timeout
                 while time.monotonic() < deadline:
+                    if self.owner.upstream.status(account.world)["suspended"]:
+                        break
                     exit_code = child.poll()
                     if exit_code is not None:
                         reason = upstream_exit_reason(exit_code)
@@ -200,7 +204,9 @@ class BrowserCookieWorkers:
                         break
                     if descriptor.exists():
                         try:
-                            if candidate.validate_account(account):
+                            if candidate.validate_account(account) is True:
+                                if self.owner.upstream.status(account.world)["suspended"]:
+                                    break
                                 self.router.use(account.id, descriptor)
                                 lease.transition(SessionPhase.AUTHENTICATED)
                                 worker = ManagedAccountWorker(
@@ -217,7 +223,11 @@ class BrowserCookieWorkers:
                                 return
                         except (EngineIPCUnavailable, ValueError, OSError):
                             pass
+                        # Descriptor readiness is not permission to repeat an
+                        # inconclusive game verification. Stop instead.
+                        break
                     time.sleep(0.2)
+                self.owner.upstream.suspend(account.world, "inconclusive")
                 raise RecoveryWorkerError("Verified cookie worker did not become ready")
             except Exception:  # noqa: BLE001 - sanitized worker process boundary
                 logger.warning("Cookie-only worker startup failed without attaching a session")

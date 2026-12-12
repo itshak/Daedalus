@@ -579,3 +579,19 @@ def test_worker_stop_preserves_verified_binding_but_refuses_further_login(env):
     assert env.owner.status("alpha") == "not_connected"
     assert env.api.post("/api/v1/accounts/alpha/browser-login/start",
                         json={"confirmed": True}, headers=_auth()).status_code == 409
+
+
+def test_pending_ticket_is_consumed_on_external_suspension(env):
+    challenge = _begin(env)
+    env.owner.upstream.suspend(env.account.world, "provider_restricted")
+    rejected, envelope = _complete(env, challenge, email=EMAIL)
+    assert rejected.status_code == 409
+    assert env.broker._pending == {}
+    assert env.seen == []
+    assert env.keys.entries == {}
+    replay = env.api.post(
+        f"/api/v1/accounts/alpha/browser-login/{challenge['ticket_id']}/complete",
+        json=envelope, headers=_auth(),
+    )
+    assert replay.status_code == 409
+    assert replay.json()["detail"] == "Browser handoff is expired or already consumed"
