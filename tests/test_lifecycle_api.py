@@ -169,3 +169,47 @@ def test_suspended_owner_keeps_authenticated_status_local_and_blocks_game_reads(
         assert client.get("/api/v1/warehouses/alpha", headers=HEADERS).status_code == 409
         assert client.get("/api/v1/liveness").json()["live"] is True
         assert calls == []
+
+
+@pytest.mark.parametrize(("age", "authentication", "expected"), [
+    (0, Authentication.VERIFIED, "authenticated"),
+    (0, Authentication.REJECTED, "needs_assistance"),
+    (0, Authentication.UNKNOWN, "verification_unavailable"),
+    (60, Authentication.VERIFIED, "verification_unavailable"),
+])
+def test_lifecycle_backed_status_refreshes_do_not_probe_engine(
+    account_file, tmp_path, age, authentication, expected,
+):
+    from daedalus.account_sessions import AccountSessionCoordinator, SessionPhase
+    from daedalus.accounts import load_accounts
+
+    accounts = load_accounts(account_file)
+    owner = AccountSessionCoordinator(accounts, state_dir=tmp_path / "leases")
+
+    class IPC:
+        def validate_account(self, account):
+            pytest.fail("Status refresh must not validate against the game")
+
+        def list_sessions(self):
+            pytest.fail("Status refresh must not query engine sessions")
+
+    observation = Observation(
+        1, time.time() - age, Desired.RUNNING, Process.RUNNING,
+        authentication, Policy.ENABLED, CredentialAvailability.UNKNOWN,
+    )
+    client = TestClient(create_app(
+        accounts_path=account_file, api_token=TOKEN, session_coordinator=owner,
+        ipc_client=IPC(), lifecycle_source=lambda _: observation,
+    ))
+    with owner.acquire("alpha") as lease:
+        lease.transition(SessionPhase.AUTHENTICATED)
+        for _ in range(11):
+            assert client.get("/api/v1/accounts", headers=HEADERS).json()["accounts"][0][
+                "session_status"] == expected
+            assert client.get("/api/v1/accounts/alpha/session", headers=HEADERS).json()[
+                "session_status"] == expected
+            assert client.get("/api/v1/engine/connected-accounts", headers=HEADERS).json()[
+                "connected_account_ids"] == (["alpha"] if expected == "authenticated" else [])
+        owner.upstream.suspend("s301-en", "provider_restricted")
+        assert client.get("/api/v1/engine/connected-accounts", headers=HEADERS).json()[
+            "connected_account_ids"] == []

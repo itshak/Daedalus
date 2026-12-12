@@ -609,6 +609,17 @@ def create_app(
             return "verification_unavailable" if account.enabled else phase
         if not account.enabled or phase != SessionPhase.AUTHENTICATED.value or ipc_client is None:
             return phase
+        if lifecycle_source is not None:
+            # A status refresh is not permission to perform a new verification.
+            # The read model already rejects stale and conflicting observations.
+            authentication = safe_lifecycle_view(account)["authentication"]
+            if authentication == "verified":
+                return phase
+            if authentication == "rejected":
+                return "needs_assistance"
+            return "verification_unavailable"
+        # Preserve the legacy contract for installations without an observation
+        # source. Suspended scopes are blocked above in either mode.
         try:
             return phase if ipc_client.validate_account(account) is True else "needs_assistance"
         except (EngineIPCUnavailable, ValueError, OSError, AttributeError):
@@ -759,6 +770,20 @@ def create_app(
             browser_cookie_workers.reap()
         if ipc_client is None:
             raise HTTPException(status_code=503, detail="Existing IPC attachment is disabled")
+        if lifecycle_source is not None:
+            verified = [
+                account.id for account in configured_accounts
+                if account.enabled
+                and owner.status(account.id) == SessionPhase.AUTHENTICATED.value
+                and not owner.upstream.status(account.world)["suspended"]
+                and safe_lifecycle_view(account)["authentication"] == "verified"
+            ]
+            return {"connected_account_ids": verified, "engine_mode": "existing_session_only",
+                    "observation_source": "owner_lifecycle"}
+        # Legacy installations retain their explicit existing-session probe.
+        if all(not account.enabled or owner.upstream.status(account.world)["suspended"]
+               for account in configured_accounts):
+            return {"connected_account_ids": [], "engine_mode": "existing_session_only"}
         try:
             live = ipc_client.list_sessions()
         except (EngineIPCUnavailable, ValueError) as exc:
