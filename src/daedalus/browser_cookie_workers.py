@@ -144,6 +144,20 @@ class BrowserCookieWorkers:
                 del self._workers[aid]
                 logger.warning("Verified cookie worker exited; account is disconnected")
 
+    def local_process_status(self, account: Account) -> str:
+        """Observe only the exact locally managed process, never game authentication."""
+        with self._mutex:
+            native = self._workers.get(account.id)
+            recovered = self.recovery_workers.get(account) if self.recovery_workers is not None else None
+            if native is not None and recovered is not None and native is not recovered:
+                return "conflict"
+            worker = native if native is not None else recovered
+            if worker is None:
+                return "unknown"
+            if worker.account != account or self.owner.active_lease(account.id) is not worker.lease:
+                return "conflict"
+            return "running" if worker.alive() else "stopped"
+
     def prepare_manual_login(self, account: Account) -> None:
         """Allow explicit fallback after the supervisor has exhausted recovery."""
         if self.recovery_workers is None or self.recovery_store is None:

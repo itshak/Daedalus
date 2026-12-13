@@ -3161,7 +3161,9 @@ class MainWindow(FluentWindow):
             return
         if action in {"accounts", "account_status_poll", "assistance_pending"}:
             self.accounts_page.set_connected_ids(None)
-            rows = [dict(row, session_status="unknown", **({"lifecycle": None} if "lifecycle" in row else {}))
+            rows = [dict(row, session_status="unknown",
+                         **({"lifecycle": None} if "lifecycle" in row else {}),
+                         **({"worker_process": "unknown"} if "worker_process" in row else {}))
                     for row in self._authorized_accounts]
             self._show_accounts(rows)
             self.home_page.mark_reports_stale()

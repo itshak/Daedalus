@@ -1,7 +1,7 @@
 """Contract and actual native table regressions using synthetic lifecycle fields."""
 import pytest
 
-from daedalus.lifecycle_display import display_session, lifecycle_display
+from daedalus.lifecycle_display import display_session, lifecycle_display, local_worker_display
 
 
 def ready():
@@ -138,6 +138,42 @@ def test_conflicting_observations_do_not_show_double_green():
         assert page.table.item(0, 5).text() == "?"
         assert page.table.item(1, 4).text() == "✓"
         assert page.table.item(1, 5).text() == "✓"
+    finally:
+        page.close()
+        app.processEvents()
+
+def test_local_process_is_independent_and_expires():
+    account = {"session_status": "verification_unavailable", "worker_process": "running",
+               "lifecycle": {**ready(), "freshness": "stale"}}
+    assert local_worker_display(account, received_age=1) == "running"
+    assert display_session(account, received_age=1) == "unknown"
+    assert local_worker_display(account, received_age=31) == "unknown"
+    assert local_worker_display({}, received_age=1) is None
+    assert local_worker_display({"worker_process": []}, received_age=1) == "unknown"
+
+
+def test_local_process_table_does_not_claim_authentication():
+    pytest.importorskip("PySide6")
+    pytest.importorskip("qfluentwidgets")
+    from PySide6.QtWidgets import QApplication
+
+    from daedalus.desktop.pages import AccountsPage
+
+    app = QApplication.instance() or QApplication([])
+    page = AccountsPage()
+    try:
+        account = {"id": "alpha", "world": "s1-en", "player": "Synthetic",
+                   "enabled": True, "session_status": "verification_unavailable",
+                   "worker_process": "running",
+                   "lifecycle": {**ready(), "freshness": "stale"}}
+        page.set_accounts([account])
+        page.set_connected_ids([])
+        assert page.table.item(0, 4).text() == "!"
+        assert page.table.item(0, 5).text() == "Running"
+        assert "Local worker process running" in page.table.item(0, 5).toolTip()
+        page.refresh_freshness(now=page._accounts_received_at + 31)
+        assert page.table.item(0, 4).text() == "?"
+        assert page.table.item(0, 5).text() == "?"
     finally:
         page.close()
         app.processEvents()
