@@ -43,7 +43,7 @@ from qfluentwidgets import (
 from daedalus.account_display import account_display_name
 from daedalus.desktop.design_system import PageHeading, StatusPanel
 from daedalus.desktop.widgets import OpaqueCardWidget, ScrollTableWidget
-from daedalus.lifecycle_display import display_session, lifecycle_display
+from daedalus.lifecycle_display import display_session, lifecycle_display, local_worker_display
 from daedalus.reporting import (
     RESOURCES,
     report_csv,
@@ -478,12 +478,12 @@ class AccountsPage(QWidget):
         self.table = _table(["Account", "World", "Player", "Enabled", "Session", "Worker", "Report"])
         self.table.setAccessibleName("Configured accounts and warehouse report inclusion")
         self.table.horizontalHeaderItem(5).setToolTip(
-            "Whether an existing IkaBot worker is attached; not a Gameforge login status"
+            "Local worker process or verified IkaBot attachment; separate from game authentication"
         )
         self.table.setToolTip("Select an account; tick Report to include it in warehouse printing")
         self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.table.setMinimumHeight(140)
-        for col, width in enumerate((180, 115, 140, 68, 75, 70, 64)):
+        for col, width in enumerate((180, 115, 140, 68, 75, 92, 64)):
             self.table.setColumnWidth(col, width)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
@@ -925,7 +925,15 @@ class AccountsPage(QWidget):
                 )
                 age = self._lifecycle_age(getattr(self, "_freshness_override_now", None))
                 lifecycle = lifecycle_display(account, received_age=age)
-                session_item = _session_status_item(display_session(account, received_age=age))
+                session = display_session(account, received_age=age)
+                local_process = local_worker_display(account, received_age=age)
+                session_item = _session_status_item(session)
+                if (session == "unknown" and local_process is not None
+                        and age is not None and age <= 30
+                        and account.get("session_status") == "verification_unavailable"):
+                    session_item = _status_item(
+                        "!", "Game session verification unavailable", "#D69E27",
+                    )
                 if lifecycle is not None:
                     observed_at = lifecycle["observed_at"]
                     timestamp = (
@@ -934,7 +942,7 @@ class AccountsPage(QWidget):
                         else "not observed"
                     )
                     details = (
-                        f"Authentication: {lifecycle['session']} · "
+                        f"Authentication: {lifecycle['session']} · Current check: {account.get('session_status', 'unknown')} · "
                         f"Recovery policy: {lifecycle['policy']} · "
                         f"Readiness: {lifecycle['readiness']} · "
                         f"Evidence: {lifecycle['freshness']} · {timestamp} · {lifecycle['reason']}"
@@ -942,7 +950,29 @@ class AccountsPage(QWidget):
                     session_item.setToolTip(details)
                     session_item.setData(Qt.AccessibleTextRole, details)
                 self.table.setItem(index, 4, session_item)
-                if lifecycle is not None:
+                if local_process is not None:
+                    # Process evidence is separate from the game/IPC verification.
+                    if local_process == "running":
+                        verified = (session == "authenticated"
+                                    and self._connected_ids is not None
+                                    and account.get("id") in self._connected_ids)
+                        worker_status = _status_item(
+                            "✓" if verified else "Running",
+                            "Local worker process running" + (
+                                " · verified attachment" if verified else
+                                " · game session or attachment not currently verified"
+                            ),
+                            "#2BAF65" if verified else "#D69E27",
+                        )
+                    else:
+                        symbol, color = {
+                            "stopped": ("✕", "#D95455"), "conflict": ("!", "#D95455"),
+                            "unknown": ("?", "#8D96A3"),
+                        }[local_process]
+                        worker_status = _status_item(
+                            symbol, f"Local worker process: {local_process}", color,
+                        )
+                elif lifecycle is not None:
                     process = lifecycle["worker"]
                     symbol, color = {
                         "running": ("✓", "#2BAF65"), "stopped": ("✕", "#D95455"),

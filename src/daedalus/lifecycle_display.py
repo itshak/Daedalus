@@ -78,6 +78,19 @@ def lifecycle_display(
     return result
 
 
+def local_worker_display(account: dict[str, object], *, received_age: float | None,
+                         max_age: float = 30.0) -> str | None:
+    """Independent process-only evidence. Never grants session or task readiness."""
+    if "worker_process" not in account:
+        return None
+    if received_age is None or not math.isfinite(received_age) or not 0 <= received_age <= max_age:
+        return "unknown"
+    value = account["worker_process"]
+    return value if isinstance(value, str) and value in {
+        "running", "stopped", "conflict", "unknown",
+    } else "unknown"
+
+
 def display_session(
     account: dict[str, object], *, now: float | None = None,
     received_age: float | None = None, max_age: float = 30.0,

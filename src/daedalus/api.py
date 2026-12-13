@@ -683,6 +683,18 @@ def create_app(
             if demo_mode:
                 entry["synthetic"] = True
             entries.append(entry)
+        # Capture independent, local process evidence after potentially slow
+        # upstream session checks. Never promote process liveness to authentication.
+        observe_process = getattr(browser_cookie_workers, "local_process_status", None)
+        if callable(observe_process):
+            for entry, account in zip(entries, configured_accounts, strict=True):
+                try:
+                    status = observe_process(account)
+                    entry["worker_process"] = status if status in (
+                        "running", "stopped", "conflict", "unknown",
+                    ) else "unknown"
+                except Exception:  # noqa: BLE001 - observation cannot hide account metadata
+                    entry["worker_process"] = "unknown"
         return {"accounts": entries}
 
     @app.get("/api/v1/accounts/{account_id}/session", dependencies=[Depends(authorized)])

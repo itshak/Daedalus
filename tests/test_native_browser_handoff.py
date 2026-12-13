@@ -512,6 +512,10 @@ def test_game_world_drop_during_browser_login_does_not_overwrite_previous_cookie
     (json.JSONDecodeError("synthetic-private-response", "synthetic-private-response", 0),
      "session_response_invalid"),
     (ValueError("synthetic-private-response"), "session_input_rejected"),
+    (ValueError("No saved session found for 'synthetic-private-response'. Please log in interactively first."),
+     "session_local_account_missing"),
+    (ValueError("Multiple saved accounts found (synthetic-private-response); please specify --email."),
+     "session_local_account_ambiguous"),
     (RuntimeError("synthetic-private-response"), "session_open"),
 ])
 def test_session_initialization_failures_remain_closed_and_sanitized(env, failure, reason, caplog):
@@ -530,3 +534,23 @@ def test_session_initialization_failures_remain_closed_and_sanitized(env, failur
     assert COOKIE not in rejected.text and EMAIL not in rejected.text
     assert env.keys.entries == {}
     assert env.owner.status("alpha") == "not_connected"
+
+
+def test_account_response_exposes_independent_local_process_without_authentication(env, tmp_path):
+    from daedalus.browser_cookie_workers import BrowserCookieWorkers
+
+    router = SimpleNamespace()
+    workers = BrowserCookieWorkers(env.owner, router)
+    broker = NativeBrowserHandoff(
+        [env.account], env.owner, credential_store=env.keys, restore=lambda *_: session(),
+        cookie_workers=workers,
+    )
+    config = tmp_path / "accounts.toml"
+    client = TestClient(create_app(
+        accounts_path=config, api_token=TOKEN, session_coordinator=env.owner,
+        ipc_client=router, native_browser_handoff=broker, browser_cookie_workers=workers,
+    ))
+    assert client.get("/api/v1/accounts").status_code == 401
+    row = client.get("/api/v1/accounts", headers=_auth()).json()["accounts"][0]
+    assert row["worker_process"] == "unknown"
+    assert row["session_status"] == "not_connected"

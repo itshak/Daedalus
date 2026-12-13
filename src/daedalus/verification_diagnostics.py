@@ -13,6 +13,8 @@ class VerificationFailureReason(StrEnum):
     SESSION_NETWORK_FAILURE = "session_network_failure"
     SESSION_RESPONSE_INVALID = "session_response_invalid"
     SESSION_INPUT_REJECTED = "session_input_rejected"
+    SESSION_LOCAL_ACCOUNT_MISSING = "session_local_account_missing"
+    SESSION_LOCAL_ACCOUNT_AMBIGUOUS = "session_local_account_ambiguous"
     SESSION_REFUSED = "session_refused"
     SESSION_ACCOUNT_UNAVAILABLE = "session_account_unavailable"
     BINDING_LOOKUP = "binding_lookup"
@@ -29,6 +31,8 @@ _DETAIL = {
     VerificationFailureReason.SESSION_NETWORK_FAILURE: "a server-side network or transport failure interrupted verification",
     VerificationFailureReason.SESSION_RESPONSE_INVALID: "the upstream response could not be interpreted for verification",
     VerificationFailureReason.SESSION_INPUT_REJECTED: "the session initialization encountered an invalid value",
+    VerificationFailureReason.SESSION_LOCAL_ACCOUNT_MISSING: "the server has no matching local account record; operator review is required",
+    VerificationFailureReason.SESSION_LOCAL_ACCOUNT_AMBIGUOUS: "the local account selection is ambiguous; operator review is required",
     VerificationFailureReason.SESSION_REFUSED: "the upstream engine rejected the session",
     VerificationFailureReason.SESSION_ACCOUNT_UNAVAILABLE: "the upstream engine reported that the account is unavailable",
     VerificationFailureReason.BINDING_LOOKUP: "the protected account binding could not be read",
@@ -73,6 +77,16 @@ def classify_session_failure(error: Exception) -> VerificationFailureReason:
         if message in _UPSTREAM_REFUSALS:
             return VerificationFailureReason.SESSION_REFUSED
     if isinstance(error, ValueError):
+        message = str(error)
+        if (
+            message == "No saved accounts found. Please log in interactively first."
+            or (message.startswith("No saved session found for '")
+                and message.endswith("'. Please log in interactively first."))
+        ):
+            return VerificationFailureReason.SESSION_LOCAL_ACCOUNT_MISSING
+        if (message.startswith("Multiple saved accounts found (")
+                and message.endswith("); please specify --email.")):
+            return VerificationFailureReason.SESSION_LOCAL_ACCOUNT_AMBIGUOUS
         return VerificationFailureReason.SESSION_INPUT_REJECTED
     return VerificationFailureReason.SESSION_OPEN
 
@@ -83,6 +97,8 @@ SERVER_FAILURE_MESSAGES = frozenset(rejection_message(reason) for reason in (
     VerificationFailureReason.SESSION_NETWORK_FAILURE,
     VerificationFailureReason.SESSION_RESPONSE_INVALID,
     VerificationFailureReason.SESSION_INPUT_REJECTED,
+    VerificationFailureReason.SESSION_LOCAL_ACCOUNT_MISSING,
+    VerificationFailureReason.SESSION_LOCAL_ACCOUNT_AMBIGUOUS,
     VerificationFailureReason.SESSION_ACCOUNT_UNAVAILABLE,
     VerificationFailureReason.BINDING_LOOKUP,
     VerificationFailureReason.PROTECTED_STORAGE,

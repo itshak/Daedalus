@@ -74,8 +74,10 @@ def test_verified_cookie_worker_attaches_only_after_private_ipc_player_probe(
     workers = BrowserCookieWorkers(owner, router, launch_timeout=1,
                                    recovery_workers=manager)
     assert owner.status("alpha") == "not_connected"
+    assert workers.local_process_status(account) == "unknown"
     workers.start(account)
     assert owner.status("alpha") == "authenticated"
+    assert workers.local_process_status(account) == "running"
     assert calls.index("verified-world-player") < calls.index(
         ("routed", "alpha", descriptor)
     )

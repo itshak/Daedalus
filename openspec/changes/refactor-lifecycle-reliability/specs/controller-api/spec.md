@@ -11,3 +11,9 @@ The API SHALL expose scoped, bounded and versioned process, authentication, poli
 #### Scenario: Stale or unauthorized status query
 - **WHEN** an observation expires or a request exceeds account scope
 - **THEN** stale data SHALL be explicitly identified and unauthorized data SHALL NOT be returned.
+
+
+#### Scenario: Local process evidence independent of the game network
+- **WHEN** the fixed owner supports managed local worker inspection
+- **THEN** the authenticated account listing SHALL provide a scoped process-only status captured without an additional upstream request
+- **AND** SHALL NOT treat local process status as proof of game authentication or automation readiness.
