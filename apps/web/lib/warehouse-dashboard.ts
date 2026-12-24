@@ -47,6 +47,24 @@ export function parseWarehouseResult(value:unknown,accountId:string):WarehouseRe
   });
   return {account_id:accountId,cities,synthetic_demo:value.synthetic_demo===true};
 }
+/** Isolate per-account failures and cap concurrently active read-only requests. */
+export async function settleWarehouseReads<T,R>(
+  items:readonly T[], load:(item:T)=>Promise<R>, active:()=>boolean, complete:(index:number,result:PromiseSettledResult<R>)=>void,
+  concurrency=2,
+):Promise<void> {
+  if(!Number.isInteger(concurrency)||concurrency<1||concurrency>4)throw new Error("Invalid warehouse concurrency");
+  let cursor=0;
+  async function run(){
+    while(active()&&cursor<items.length){
+      const index=cursor++;
+      let result:PromiseSettledResult<R>;
+      try{result={status:"fulfilled",value:await load(items[index])};}
+      catch(reason){result={status:"rejected",reason};}
+      if(active())complete(index,result);
+    }
+  }
+  await Promise.all(Array.from({length:Math.min(concurrency,items.length)},run));
+}
 /** Private, mounted-dashboard memory only. No browser storage or offline replay. */
 export class WarehouseCache {
   private entries = new Map<string, {value: WarehouseResult; at: number}>();

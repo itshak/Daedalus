@@ -38,6 +38,11 @@ class LocalChild:
             elif self.alive():
                 self.process.kill()
             self.process.wait(timeout=timeout)
+            if os.name == "posix":
+                # Parent exit alone is insufficient: an owned descendant
+                # could still hold a game session. Never release its lease
+                # unless the original group is now absent.
+                self._verify_group_absent()
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise LocalProcessError("Owned child termination uncertain") from exc
 

@@ -1,7 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {WarehouseCache, WAREHOUSE_TTL_MS, savedPage, filterWarehouseRows, parseWarehouseResult} from "../lib/warehouse-dashboard.ts";
+import {WarehouseCache, settleWarehouseReads, WAREHOUSE_TTL_MS, savedPage, filterWarehouseRows, parseWarehouseResult} from "../lib/warehouse-dashboard.ts";
 const city=(id,account,wood,island="[1:2]")=>({account_id:account,city_id:id,city_name:id===1?"Athens":"Sparta",island,resources:{unsecured:{wood,wine:0,marble:0,glass:0,sulfur:0},capacity:300000}});
 const response={account_id:"alpha",cities:[city(1,"alpha",250000)]};
 const identity=id=>({name:id,world:id==="alpha"?"s1":"s2"});
@@ -48,4 +48,20 @@ test("warehouse projection rejects malformed resource values, duplicate cities a
   for(const bad of [{...response,cities:[city(1,"beta",12)]},{...response,cities:[city(1,"alpha",1),city(1,"alpha",2)]},{...response,cities:[city(1,"alpha",-1)]},{...response,cities:[city(1,"alpha","100")]}])assert.throws(()=>parseWarehouseResult(bad,"alpha"));
   const projected=parseWarehouseResult({...response,unwanted:"synthetic extra",cities:[{...city(1,"alpha",null),unwanted:"synthetic extra"}]},"alpha");
   assert.equal(projected.cities[0].resources.unsecured.wood,null);assert.equal(projected.unwanted,undefined);assert.equal(projected.cities[0].unwanted,undefined);
+});
+
+
+test("eleven warehouse reads stay bounded, report partial independently, and stop on cancellation",async()=>{
+ let active=0, peak=0, running=true;const complete=[];
+ await settleWarehouseReads(Array.from({length:11},(_,i)=>i),async id=>{
+  active++;peak=Math.max(peak,active);
+  await new Promise(r=>setTimeout(r,2));active--;
+  if(id===3)throw Error("unavailable");
+  return id;
+ },()=>running,(i,r)=>complete.push([i,r.status]));
+ assert.equal(peak,2);assert.equal(complete.length,11);
+ assert.deepEqual(complete.filter(([,status])=>status==="rejected"),[[3,"rejected"]]);
+ const started=[];
+ await settleWarehouseReads([0,1,2,3],async id=>{started.push(id);return id;},()=>running,()=>{running=false;});
+ assert.ok(started.length<=2);
 });

@@ -229,3 +229,16 @@ def test_symlink_lock_directory_is_rejected(tmp_path: Path):
     manager = AccountSessionCoordinator([account()], state_dir=alias)
     with pytest.raises(RuntimeError, match="real directory"):
         manager.acquire("alpha")
+
+
+def test_lease_acquired_and_closed_on_different_threads_releases_real_os_lock(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    manager = AccountSessionCoordinator([account()], state_dir=tmp_path)
+    competitor = AccountSessionCoordinator([account()], state_dir=tmp_path)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        lease = worker.submit(manager.acquire, "alpha").result()
+        with pytest.raises(SessionBusyError):
+            competitor.acquire("alpha")
+        lease.close()
+        with competitor.acquire("alpha"):
+            assert manager.status("alpha") == "not_connected"

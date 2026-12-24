@@ -25,3 +25,23 @@ def test_child_crash_isolated_from_other_child():
             if child.alive():
                 child.process.kill()
                 child.process.wait(timeout=5)
+
+
+def test_parent_exit_does_not_prove_process_group_absent(monkeypatch):
+    from types import SimpleNamespace
+
+    import pytest
+
+    from daedalus.local_process import LocalProcessError
+
+    if os.name != "posix":
+        pytest.skip("POSIX group verification")
+    exited = [False]
+    process = SimpleNamespace(pid=100, poll=lambda: 0 if exited[0] else None,
+                              wait=lambda **_: exited.__setitem__(0, True))
+    monkeypatch.setattr(os, "getpgid", lambda _: 100)
+    signals = []
+    monkeypatch.setattr(os, "killpg", lambda pid, signal: signals.append(signal))
+    with pytest.raises(LocalProcessError, match="group ownership inconclusive"):
+        LocalChild(process).stop()
+    assert exited[0] and signals[-1] == 0

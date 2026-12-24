@@ -55,7 +55,7 @@ test("login, settings, global toolbar and HTML support persisted Russian", () =>
   assert.match(provider, /document\.cookie/);
   assert.match(provider, /document\.documentElement\.lang = locale/);
   assert.doesNotMatch(shell, /tr\("accounts"\)/, "API identifiers must not be localized");
-  assert.match(shell, /controller<\{accounts:Account\[\]\}>\("accounts"\)/);
+  assert.match(shell, /controller<\{accounts:Account\[\],observed_inventory\?:boolean\}>\("accounts\?view=observed"\)/);
 });
 
 test("every static translated UI key used by dashboard or sign-in exists in glossary", () => {

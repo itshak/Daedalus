@@ -129,3 +129,44 @@ def test_readiness_distinguishes_responsive_owner_from_account_availability(acco
         }
         assert all(row["session_status"] == "not_connected" for row in rows)
         assert "synthetic unavailable database" not in result.text
+
+
+def test_observed_inventory_does_not_probe_game_or_read_protected_binding(account_file, tmp_path, monkeypatch):
+    from daedalus.account_sessions import AccountSessionCoordinator, SessionPhase
+    from daedalus.accounts import load_accounts
+
+    def fail(*_args, **_kwargs):
+        raise AssertionError("Observed inventory must not trigger a live probe or binding lookup")
+
+    account = load_accounts(account_file)[0]
+    owner = AccountSessionCoordinator([account], state_dir=tmp_path / "leases")
+    observed_at = time.time()
+    class IPC:
+        validate_account = fail
+
+    def source(_account):
+        return Observation(
+            1, observed_at, Desired.RUNNING, Process.RUNNING,
+            Authentication.VERIFIED, Policy.ENABLED, CredentialAvailability.UNKNOWN,
+        )
+
+    monkeypatch.setattr("daedalus.api._email_binding", fail)
+    client = TestClient(create_app(
+        accounts_path=account_file, api_token=TOKEN, session_coordinator=owner,
+        lifecycle_source=source, ipc_client=IPC(),
+    ))
+    url="/api/v1/accounts?view=observed"
+    assert client.get(url).status_code == 401
+    with owner.acquire(account.id) as lease:
+        lease.transition(SessionPhase.AUTHENTICATED)
+        result=client.get(url,headers=HEADERS)
+        assert result.status_code==200
+        assert result.json()["observed_inventory"] is True
+        row=result.json()["accounts"][0]
+        assert row["session_status"]=="authenticated" and "email" not in row
+        observed_at-=60
+        assert client.get(url,headers=HEADERS).json()["accounts"][0]["session_status"]=="unknown"
+        observed_at=time.time()
+        lease.transition(SessionPhase.NEEDS_ASSISTANCE)
+        assert client.get(url,headers=HEADERS).json()["accounts"][0]["session_status"]=="unknown"
+    assert client.get("/api/v1/accounts?view=invalid",headers=HEADERS).status_code==422

@@ -53,6 +53,7 @@ class BrowserCookieWorkers:
         self._retry_stop = threading.Event()
         self._retry_thread: threading.Thread | None = None
         self._retry_interval = 300.0
+        self._historical_restore_attempted: set[str] = set()
 
     def world_reachable(self, world: str, *, refresh: bool = False) -> bool:
         """Bounded TCP-only upstream preflight, not an identity attestation.
@@ -153,8 +154,11 @@ class BrowserCookieWorkers:
             if ((event and event["phase"] == "failed")
                     or not self.recovery_store.policy(account)["enabled"]):
                 worker = self.recovery_workers.get(account)
-                if worker is not None and not worker.alive():
-                    self.recovery_workers.release_stopped_for_manual_login(account)
+                if worker is not None:
+                    if worker.alive():
+                        self.recovery_workers.prepare_owned_worker_for_manual_login(account)
+                    else:
+                        self.recovery_workers.release_stopped_for_manual_login(account)
 
     def start(self, account: Account) -> None:
         """Requires prior one-time browser consent and a server-bound cookie.
@@ -274,7 +278,14 @@ class BrowserCookieWorkers:
             # A confirmed loss belongs exclusively to the durable supervisor:
             # never let the read-only cookie retry bypass grace or browser pause.
             event = self.recovery_store.event(account) if self.recovery_store is not None else None
-            if event:
+            # A restored epoch is historical evidence, not an outstanding
+            # login attempt. With unattended recovery disabled it must not
+            # forever suppress the owner's opt-in *read-only* cookie restore
+            # after a daemon restart. An enabled supervisor still controls
+            # the grace/recovery sequence.
+            historical = bool(event and event.get("phase") == "restored"
+                              and not self.recovery_store.policy(account)["enabled"])
+            if event and not historical:
                 report["unavailable"] += 1
                 reasons["supervisor_failed" if event.get("phase") == "failed"
                         else "supervisor_owned"] += 1
@@ -302,6 +313,15 @@ class BrowserCookieWorkers:
                     )
                     warned_worlds.add(account.world)
                 continue
+            if historical:
+                # One read-only attempt for a historical success per owner
+                # process. Never repeatedly probe a rejected saved cookie.
+                with self._mutex:
+                    if account.id in self._historical_restore_attempted:
+                        report["unavailable"] += 1
+                        reasons["historical_cookie_already_attempted"] += 1
+                        continue
+                    self._historical_restore_attempted.add(account.id)
             try:
                 self.start(account)
             except (RecoveryWorkerError, SessionBusyError, OSError, ValueError):

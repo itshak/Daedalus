@@ -44,3 +44,9 @@
 - [ ] 7.4 Obtain owner approval for any disruptive migration and use supported human-operated authentication for acceptance if required.
 - [ ] 7.5 Verify before/after operational readiness with read-only observations; report any unavailable account, no false success.
 - [ ] 7.6 Record independent owner acceptance, update canonical specs and archive only verified engineering tasks; release v0.3.0 only after its required gates pass.
+
+## 8. Native worker recovery incident (2026-12-24)
+- [x] 8.1 Reproduce live-but-unauthenticated owner rejection, cross-thread lease retention, and first protected-cookie handoff without legacy metadata in offline tests.
+- [x] 8.2 Implement exclusive idle-worker cleanup and bounded native handoff reservation with cancellation/expiry/failure cleanup; preserve exact attestation and task fences.
+- [ ] 8.3 Complete full offline qualification and hosted synthetic CI on exact revision.
+- [ ] 8.4 With owner-approved maintenance, verify deployment and human-supported recovery for the affected accounts; report unavailable accounts honestly.

@@ -42,3 +42,30 @@ and remains terminal. Recovery approval revocation during either the
 availability check or worker startup is respected. No credential or raw
 exception details are returned, and existing session-ownership, retry and
 task-replay rules remain unchanged.
+
+## Live process with unverified authentication (December 2026)
+
+A running PID is not an authenticated worker. Explicit native browser sign-in
+can recover an owned local idle process whose existing lease is already
+non-authenticated, if automatic recovery is disabled or exhausted. The
+controller checks unresolved dispatch receipts and obtains the old process's
+exact local task list before stopping it. Healthy owners, running/stopping
+tasks, and inconclusive inspection or termination remain protected. The
+browser ticket holds a host-local reservation until completion, cancellation
+or expiry; startup retry cannot own that identity during the exchange.
+Cross-thread lock release is explicitly supported.
+
+A first protected world-cookie handoff no longer requires a legacy IkaBot
+saved user/player record. The engine reuses the existing one-request,
+TLS-verified, non-redirecting cookie-only world attestation and never invents
+identity evidence or writes that cookie to legacy storage. Default upstream
+saved-session behavior remains unchanged. This resolves a tested source-level
+initialization failure; it does not prove that every previously reported
+live rejection had the same cause.
+
+A restored historical epoch is also not a pending recovery attempt. When
+unattended recovery is disabled, the already-approved, read-only saved-cookie
+startup retry must not skip it forever after an owner restart. Failed, grace,
+retry and attempting epochs still remain supervisor-owned; enabled recovery
+policies retain their existing grace sequencing. Parent exit alone does not
+prove an owned process group stopped: cleanup must establish its absence.

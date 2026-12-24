@@ -180,6 +180,39 @@ class RecoveryWorkers:
             worker.lease.close()
             del self._workers[account.id]
 
+    def prepare_owned_worker_for_manual_login(self, account: Account) -> None:
+        """Explicit fallback for an idle, non-authenticated managed process.
+
+        An engine process can remain alive after its game session has failed.
+        Do not confuse PID liveness with authentication, but never replace a
+        verified owner or bypass an unresolved task / unknown local task list.
+        Hold the original lease until the process group has stopped.
+        """
+        with self._mutex, self.controller._mutex:
+            worker = self._workers.get(account.id)
+            if (worker is None or worker.account != account
+                    or self.owner.active_lease(account.id) is not worker.lease
+                    or worker.lease.phase not in {
+                        SessionPhase.NEEDS_ASSISTANCE, SessionPhase.FAILED,
+                        SessionPhase.PAUSED,
+                    }):
+                raise RecoveryWorkerError("No idle unauthenticated local worker to recover")
+            if self.controller._ledger.has_unresolved(account.id):
+                raise RecoveryWorkerError("Running or uncertain tasks must be reconciled before login")
+            if worker.alive():
+                try:
+                    tasks = ControlledIPCClient(worker.descriptor).list_managed_tasks(account)
+                except (EngineIPCUnavailable, OSError, ValueError) as exc:
+                    raise RecoveryWorkerError("Cannot safely inspect the old worker's tasks") from exc
+                if any(item.get("status") in {"running", "stopping"} for item in tasks):
+                    raise RecoveryWorkerError("Running or uncertain tasks must be reconciled before login")
+            worker.stop()
+            # Never release the original lease when cleanup is inconclusive.
+            if worker.alive():
+                raise RecoveryWorkerError("Old worker termination is uncertain")
+            worker.lease.close()
+            del self._workers[account.id]
+
     @staticmethod
     def _descriptor(account: Account) -> Path:
         root = Path.home() / ".local" / "state" / "daedalus" / "account-ipc"
@@ -711,6 +744,11 @@ class RecoverySupervisor:
             # the current owner has lost authentication. Never make a second
             # login attempt against an already authenticated owner.
             worker = self.workers.get(account)
+            owner = getattr(self.workers, "owner", None)
+            if worker is None and owner is not None:
+                reserved = owner.active_lease(account.id)
+                if reserved is not None and reserved.phase is SessionPhase.VALIDATING_SESSION:
+                    continue
             if ((worker is not None and worker.alive()
                     and worker.lease.phase is SessionPhase.AUTHENTICATED)
                     or any(lease.account == account

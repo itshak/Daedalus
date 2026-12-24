@@ -50,3 +50,12 @@ test("conflicting current session prevents stale positive readiness",()=>{
    assert.equal(lifecycleDisplay(row).reason,"conflicting_session_status");
  }
 });
+
+
+test("observed inventory query is exact and read-only",()=>{
+ const route=["accounts"];
+ assert.equal(allowedRequest("GET",route,new URLSearchParams("view=observed")),true);
+ for(const q of ["view=live","view=observed&view=observed","view=observed&secret=x"])
+   assert.equal(allowedRequest("GET",route,new URLSearchParams(q)),false);
+ assert.equal(allowedRequest("POST",route,new URLSearchParams("view=observed")),false);
+});

@@ -282,6 +282,11 @@ class ExistingIPCClient:
             payload.update(validated_shipment_draft(shipment_draft))
         elif shipment_draft is not None:
             raise ValueError("Unexpected shipment draft")
+        # An owned multi-city warehouse read can legitimately exceed the
+        # single-check 8 s budget. Its own bounded deadline fits below the
+        # existing outer owner/web limits; no new retry or login is introduced.
+        if action == "warehouse_snapshots_existing":
+            return self._exchange(payload, read_timeout=90.0)
         return self._exchange(payload, read_timeout=60.0 if action in {
             "preview_shipments_existing", "island_destinations_existing",
             "preview_vacation_existing", "list_attack_units_existing", "preview_attack_existing", "preview_grind_existing", "preview_station_existing",

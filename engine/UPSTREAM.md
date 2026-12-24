@@ -152,3 +152,11 @@ or replacement waits. The upstream request parity regression checks the
 original source after stripping the observation wrappers. Unsupported effects,
 including delivery and actual costs without observed evidence, remain unknown.
 See `docs/TASK-TELEMETRY.md`.
+
+The lifecycle recovery remediation permits an explicitly protected
+`world_cookie_override` with a canonical exact world/player even if the old
+IkaBot saved-user or player metadata is absent. It uses the existing
+cookie-only validation request and independent server-page player
+attestation, not a separate login implementation. No legacy session is
+created or written. Offline regressions cover missing profile, missing player
+record, correct/wrong player, and absence of lobby requests.

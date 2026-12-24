@@ -364,3 +364,126 @@ def test_restore_diagnostics_distinguish_supervisor_and_missing_binding(
     assert "private-fixture@example.invalid" not in caplog.text
     assert "secret-fixture" not in caplog.text
     assert all(owner.status(row.id) == "not_connected" for row in accounts)
+
+
+@pytest.mark.parametrize(("phase", "task_status", "unresolved", "ipc_failure", "stop_failure", "allowed"), [
+    ("needs_assistance", "finished", False, False, False, True),
+    ("authenticated", "finished", False, False, False, False),
+    ("needs_assistance", "running", False, False, False, False),
+    ("needs_assistance", "stopping", False, False, False, False),
+    ("needs_assistance", "finished", True, False, False, False),
+    ("needs_assistance", "finished", False, True, False, False),
+    ("needs_assistance", "finished", False, False, True, False),
+])
+def test_manual_fallback_reclaims_only_idle_non_authenticated_owned_worker(
+    account_owner, tmp_path, monkeypatch, phase, task_status, unresolved,
+    ipc_failure, stop_failure, allowed,
+):
+    import threading
+
+    import daedalus.recovery_runtime as runtime
+    from daedalus.account_sessions import SessionPhase
+    from daedalus.engine_ipc import EngineIPCUnavailable
+    from daedalus.recovery_runtime import RecoveryWorkers
+
+    account, owner = account_owner
+    lease = owner.acquire(account.id)
+    lease.transition(SessionPhase.AUTHENTICATED)
+    if phase != "authenticated":
+        lease.transition(SessionPhase.NEEDS_ASSISTANCE)
+    running = [True]
+    calls = []
+
+    def stop():
+        calls.append("stop")
+        if stop_failure:
+            raise RecoveryWorkerError("cleanup uncertain")
+        running[0] = False
+
+    class LocalIPC:
+        def __init__(self, path):
+            assert path == tmp_path / "private.json"
+        def list_managed_tasks(self, selected):
+            assert selected == account
+            if ipc_failure:
+                raise EngineIPCUnavailable("local synthetic failure")
+            return [{"status": task_status}]
+
+    monkeypatch.setattr(runtime, "ControlledIPCClient", LocalIPC)
+    controller = SimpleNamespace(
+        _mutex=threading.RLock(),
+        _ledger=SimpleNamespace(has_unresolved=lambda aid: unresolved),
+    )
+    router = SimpleNamespace()
+    managed = RecoveryWorkers(owner, controller, router, SimpleNamespace())
+    managed._workers[account.id] = SimpleNamespace(
+        account=account, lease=lease, descriptor=tmp_path / "private.json",
+        alive=lambda: running[0], stop=stop,
+    )
+    journal = SimpleNamespace(event=lambda a: {"phase": "restored"},
+                              policy=lambda a: {"enabled": False})
+    workers = BrowserCookieWorkers(owner, router, recovery_workers=managed,
+                                   recovery_store=journal)
+    if allowed:
+        workers.prepare_manual_login(account)
+        assert calls == ["stop"] and not running[0]
+        assert owner.status(account.id) == "not_connected"
+        assert managed.get(account) is None
+        with owner.acquire(account.id):
+            pass
+    else:
+        with pytest.raises(RecoveryWorkerError):
+            workers.prepare_manual_login(account)
+        assert owner.active_lease(account.id) is lease
+        assert managed.get(account) is not None
+        assert calls == (["stop"] if stop_failure else [])
+        lease.close()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_restored_history_does_not_block_opted_in_cookie_restore_when_policy_disabled(
+    monkeypatch, account_owner, enabled,
+):
+    import daedalus.saved_session_recovery as saved
+    from daedalus.account_sessions import SessionPhase
+
+    account, owner = account_owner
+    journal = SimpleNamespace(event=lambda a: {"phase": "restored"},
+                              policy=lambda a: {"enabled": enabled})
+    workers = BrowserCookieWorkers(owner, SimpleNamespace(), recovery_store=journal)
+    monkeypatch.setattr(saved, "_email_binding", lambda a, store: "synthetic@example.invalid")
+    monkeypatch.setattr(saved, "_world_cookie_binding", lambda a, store: "W" * 48)
+    monkeypatch.setattr(workers, "world_reachable", lambda _: True)
+    leases = []
+    def attach(row):
+        lease = owner.acquire(row.id)
+        lease.transition(SessionPhase.AUTHENTICATED)
+        leases.append(lease)
+    monkeypatch.setattr(workers, "start", attach)
+    try:
+        result = workers.restore_saved([account], confirmed=True)
+        assert result == {"connected": int(not enabled), "missing_binding": 0,
+                          "unavailable": int(enabled)}
+        assert len(leases) == int(not enabled)
+    finally:
+        for lease in leases:
+            lease.close()
+
+
+def test_rejected_historical_cookie_is_not_repeated(monkeypatch, account_owner):
+    import daedalus.saved_session_recovery as saved
+    account, owner = account_owner
+    workers = BrowserCookieWorkers(owner, SimpleNamespace(), recovery_store=SimpleNamespace(
+        event=lambda a: {"phase": "restored"}, policy=lambda a: {"enabled": False},
+    ))
+    monkeypatch.setattr(saved, "_email_binding", lambda a, store: "synthetic@example.invalid")
+    monkeypatch.setattr(saved, "_world_cookie_binding", lambda a, store: "W" * 48)
+    monkeypatch.setattr(workers, "world_reachable", lambda _: True)
+    calls = []
+    def reject(row):
+        calls.append(row.id)
+        raise RecoveryWorkerError("synthetic startup refusal")
+    monkeypatch.setattr(workers, "start", reject)
+    for _ in range(3):
+        assert workers.restore_saved([account], confirmed=True)["unavailable"] == 1
+    assert calls == [account.id]

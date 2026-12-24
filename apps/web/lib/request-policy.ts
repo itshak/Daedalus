@@ -26,6 +26,7 @@ export function allowedRequest(method: string, parts: string[], params: URLSearc
   if (method === "GET") {
     if (extensionRoute(parts)||challengeRoute(parts)||proxyProfileRoute(parts)) return params.size===0;
     if (parts.join("/") === "release-status") return params.size===0;
+    if (parts.length===1 && parts[0]==="accounts") return params.size===0 || (params.size===1 && params.get("view")==="observed");
     if (parts.length === 1 && simpleRead.has(parts[0])) return params.size===0;
     if (parts.length === 2 && parts[0] === "warehouses") return params.size===0;
     if (parts.length === 3 && parts[0] === "accounts" && parts[2] === "world-reports") return params.size===0;
