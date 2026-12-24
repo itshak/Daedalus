@@ -153,7 +153,10 @@ def web_stack(tmp_path):
                 return self.reply({},401)
             counts[path]+=1
             if path=="/api/v1/accounts":
-                rows=[dict(a) for a in accounts if a["id"] not in state["hidden_accounts"]]
+                if state.get("account_inventory_delay"):
+                    time.sleep(state["account_inventory_delay"])
+                inventory=state.get("account_inventory_rows",accounts)
+                rows=[dict(a) for a in inventory if a["id"] not in state["hidden_accounts"]]
                 for row in rows:
                     if row["id"] in state.get("lifecycle", {}):
                         row["lifecycle"]=state["lifecycle"][row["id"]]
@@ -440,6 +443,30 @@ def test_authenticated_dashboard_browser(web_stack):
     state["disabled"]=True
     assert context.request.get(origin+"/api/controller/accounts").status==401
 
+
+
+def test_slow_eleven_account_inventory_in_authenticated_browser(web_stack):
+    context,origin,counts,state=web_stack
+    state["account_inventory_delay"]=13.0
+    state["account_inventory_rows"]=[
+        {"id":f"fixture-{i}","email":f"fixture-{i}@example.invalid",
+         "player":f"Fixture {i}","world":"s1-en","enabled":True,
+         "session_status":"authenticated"}
+        for i in range(11)
+    ]
+    page=context.new_page()
+    page.set_default_timeout(30_000)
+    page.goto(origin+"/login")
+    page.get_by_label("Email address").fill(USER["email"])
+    page.get_by_label("Password",exact=True).fill("fixture-only-password")
+    before=time.monotonic()
+    page.get_by_role("button",name="Sign in securely").click()
+    page.get_by_role("heading",name="Overview",exact=True).wait_for()
+    page.locator(".scope-trigger").get_by_text("All accounts (11)",exact=True).wait_for()
+    assert time.monotonic()-before>=13
+    assert not page.get_by_text("Controller connection unavailable",exact=True).count()
+    assert counts["/api/v1/accounts"]>=1
+    assert sum(value for key,value in counts.items() if key.startswith("POST /api/v1/"))==0
 
 
 def test_working_scope_isolation_and_review_cohort(web_stack):
