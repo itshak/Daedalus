@@ -12,3 +12,14 @@ Daedalus SHALL require current game-world player attestation and nonempty accoun
 - **GIVEN** a game-session verification request fails inconclusively
 - **WHEN** the user requests a warehouse report
 - **THEN** the account is not reported as authenticated or successfully refreshed and no new login is initiated by the probe.
+
+
+### Requirement: Bounded web account inventory retrieval
+The web gateway SHALL allow the read-only account inventory up to 115 seconds, below the owner transport and function ceilings, without weakening membership checks, changing account-session validation or extending unrelated operations.
+
+#### Scenario: Eleven attached accounts require sequential attestation
+- **GIVEN** an authorized web operator and eleven configured accounts whose independent attestations take longer than the ordinary 12-second gateway limit
+- **WHEN** the web gateway requests the account inventory
+- **THEN** it SHALL allow the bounded inventory-specific timeout and display returned account observations
+- **AND** a timeout or unavailable response MUST NOT be represented as verified empty inventory
+- **AND** unrelated reads and writes retain their existing request budgets.

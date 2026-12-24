@@ -7,6 +7,7 @@ Worker presence and empty responses must not be interpreted as live authenticati
 - Independently attest the current game session before accepting an account warehouse report.
 - Exclude empty or mismatched snapshots and distinguish partial reports.
 - Reuse the upstream existing-session validation action; never launch a new login from a status probe.
+- Give the web account inventory a bounded request budget that allows sequential attestation across multiple accounts without relaxing the existing authorization boundary.
 
 ## Impact
 - Affected specs: warehouse-monitoring
