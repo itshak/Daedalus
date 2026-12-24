@@ -208,6 +208,8 @@ def create_app(
                 task_controller.stop_queue()
             if recovery_supervisor is not None:
                 recovery_supervisor.stop()
+            if native_browser_handoff is not None:
+                native_browser_handoff.close()
             if browser_cookie_workers is not None:
                 browser_cookie_workers.close()
             if recovery_monitor is not None:

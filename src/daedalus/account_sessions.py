@@ -198,7 +198,10 @@ class AccountSessionCoordinator:
                 raise SessionBusyError("This account already has a session owner")
             self._ensure_private_directory()
             lock_path = self._state_dir / f"{_identity_key(account)}.lock"
-            file_lock = FileLock(str(lock_path))
+            # The request thread may acquire this lease and the recovery
+            # supervisor may release it. A thread-local FileLock would
+            # silently leave the original OS lock held.
+            file_lock = FileLock(str(lock_path), thread_local=False)
             try:
                 file_lock.acquire(timeout=0)
             except Timeout as exc:

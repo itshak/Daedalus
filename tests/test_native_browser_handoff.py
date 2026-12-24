@@ -440,6 +440,12 @@ def test_native_login_survives_monitor_without_restored_worker(tmp_path):
         )
         assert start.status_code == 200, start.text
         assert start.json()["status"] == "browser_login_ready"
+        assert owner.status("alpha") == "validating_session"
+        response = client.post(
+            f"/api/v1/accounts/alpha/browser-login/{start.json()['ticket_id']}/cancel",
+            headers=_auth(), json={"confirmed": True},
+        )
+        assert response.status_code == 200
         assert owner.status("alpha") == "not_connected"
     finally:
         controller.close()
@@ -529,4 +535,40 @@ def test_session_initialization_failures_remain_closed_and_sanitized(env, failur
     assert "synthetic-private-response" not in rejected.text + caplog.text
     assert COOKIE not in rejected.text and EMAIL not in rejected.text
     assert env.keys.entries == {}
+    assert env.owner.status("alpha") == "not_connected"
+
+
+def test_native_browser_ticket_holds_cross_process_lease_until_cancel(env, tmp_path):
+    challenge = _begin(env)
+    assert env.owner.status("alpha") == "validating_session"
+    from daedalus.account_sessions import SessionBusyError
+    competitor = AccountSessionCoordinator([env.account], state_dir=tmp_path / "locks")
+    with pytest.raises(SessionBusyError):
+        competitor.acquire("alpha")
+    assert env.api.post(
+        f"/api/v1/accounts/alpha/browser-login/{challenge['ticket_id']}/cancel",
+        headers=_auth(), json={"confirmed": True},
+    ).status_code == 200
+    with competitor.acquire("alpha"):
+        pass
+
+
+def test_expired_ticket_releases_reservation_without_new_request(env):
+    challenge = _begin(env)
+    env.broker._expire(challenge["ticket_id"])
+    assert env.owner.status("alpha") == "not_connected"
+    response, _ = _complete(env, challenge, email=EMAIL)
+    assert response.status_code == 409
+    assert env.seen == []
+
+
+def test_corrupt_encrypted_ticket_releases_lease(env):
+    challenge = _begin(env)
+    envelope = encrypt_mac_world_session(challenge, env.account, COOKIE, email=EMAIL)
+    envelope["ciphertext"] = "AAAA"
+    response = env.api.post(
+        f"/api/v1/accounts/alpha/browser-login/{challenge['ticket_id']}/complete",
+        json=envelope, headers=_auth(),
+    )
+    assert response.status_code == 409
     assert env.owner.status("alpha") == "not_connected"

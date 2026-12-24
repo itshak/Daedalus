@@ -171,3 +171,40 @@ def test_manual_cookie_needs_exact_world_and_player_and_opt_in():
                 mail="synthetic@example.invalid",
                 world_cookie_override="A" * 48, **kwargs,
             )
+
+
+@pytest.mark.parametrize("has_user_file", [False, True])
+@pytest.mark.parametrize("observed_player", ["ExamplePlayer", "OtherPlayer"])
+def test_explicit_import_without_legacy_identity_attests_exact_world(
+    prepared_saved_session, has_user_file, observed_player,
+):
+    imported = "B" * 64
+    seen = []
+
+    def get(self, url, **kwargs):
+        seen.append((url, self.cookies.get_dict(), kwargs))
+        return _response(html=f'<span id="avatarName">{observed_player}</span>'
+                         '<input name="actionRequest" value="fake"/>')
+
+    with (
+        patch("ikabot.web.session.find_user_file_for_email",
+              return_value=("/fake", False) if has_user_file else (None, False)),
+        patch("ikabot.web.session.read_json_file", return_value={"players": {}}),
+        patch("ikabot.web.session.requests.Session.get", autospec=True, side_effect=get),
+        patch.object(Session, "_Session__test_lobby_cookie", side_effect=AssertionError("lobby!")),
+        patch("ikabot.web.session.getNewBlackBoxToken", side_effect=AssertionError("blackbox!")),
+    ):
+        kwargs = dict(mail="synthetic@example.invalid", world="s301-en",
+                      player="ExamplePlayer", cookies_only=True, world_cookie_override=imported)
+        if observed_player == "ExamplePlayer":
+            session = Session.from_saved(**kwargs)
+            assert session.logged and session.username == "ExamplePlayer"
+        else:
+            with pytest.raises(RuntimeError, match="no new login was attempted"):
+                Session.from_saved(**kwargs)
+    assert len(seen) == 1
+    assert seen[0] == (
+        "https://s301-en.ikariam.gameforge.com/index.php?",
+        {"ikariam": imported},
+        {"timeout": 12, "verify": True, "allow_redirects": False},
+    )

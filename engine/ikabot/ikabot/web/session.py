@@ -2095,11 +2095,19 @@ class Session:
         if mail and str(mail).strip() and str(mail).strip() != "default_user":
             matching_path, _ = find_user_file_for_email(mail)
             if not matching_path:
-                raise ValueError(
-                    f"No saved session found for '{mail}'. Please log in interactively first."
-                )
-            user_data = read_json_file(matching_path, {})
-            resolved_mail = user_data.get("email") or str(mail).strip()
+                if world_cookie_override is None:
+                    raise ValueError(
+                        f"No saved session found for '{mail}'. Please log in interactively first."
+                    )
+                # An explicitly imported, protected browser cookie is not an
+                # upstream saved-session lookup. Exact live world/player
+                # attestation below remains mandatory even without a legacy
+                # user JSON file; do not fabricate or write saved metadata.
+                user_data = {}
+                resolved_mail = str(mail).strip()
+            else:
+                user_data = read_json_file(matching_path, {})
+                resolved_mail = user_data.get("email") or str(mail).strip()
         else:
             default_path = get_user_file_path("")
             if os.path.exists(default_path):
@@ -2466,6 +2474,25 @@ class Session:
             if world_cookie_override is not None:
                 saved_cookies["ikariam"] = world_cookie_override
             if _try_world_cookies(saved_cookies, session_data):
+                return _finalize()
+
+        # A first native browser handoff may have no legacy IkaBot player
+        # record. The canonical requested identity is already protected by
+        # Daedalus's exact account binding. Use only the explicitly imported
+        # world cookie, never lobby credentials or guessed saved identities.
+        if (world_cookie_override is not None and not matched_stored
+                and want_player and want_mundo and want_servidor
+                and re.fullmatch(r"s[0-9]{1,6}-[a-z]{2,4}", raw_world.lower())):
+            self.username = str(player).strip()
+            self.mundo = want_mundo
+            self.servidor = want_servidor
+            self.login_servidor = want_servidor
+            self.account_group = f"{want_servidor}_{want_mundo}"
+            self.word = f"s{want_mundo}-{want_servidor}"
+            self.host = f"{self.word}.ikariam.gameforge.com"
+            self.urlBase = f"https://{self.host}/index.php?"
+            self.headers = _world_headers()
+            if _try_world_cookies({"ikariam": world_cookie_override}, self.getSessionData()):
                 return _finalize()
 
         if cookies_only:

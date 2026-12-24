@@ -24,7 +24,11 @@ from cryptography.hazmat.primitives.asymmetric import x25519
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from daedalus.account_sessions import AccountSessionCoordinator
+from daedalus.account_sessions import (
+    AccountSessionCoordinator,
+    OwnedAccountSession,
+    SessionBusyError,
+)
 from daedalus.accounts import Account
 from daedalus.auth_assistance import AssistanceConflict
 from daedalus.browser_cookie_workers import _UPSTREAM_UNREACHABLE
@@ -33,9 +37,10 @@ from daedalus.saved_session_recovery import (
     SavedSessionUnavailable,
     VerificationRejected,
     _email_binding,
+    _real_restore,
     _validated_world_cookie,
+    _verify_and_save_world_cookie,
     bind_saved_email,
-    bind_world_cookie,
     stage_world_cookie,
     unbind_saved_email,
 )
@@ -132,6 +137,15 @@ class _Pending:
     private: x25519.X25519PrivateKey
     deadline: float
     recovery_ticket: str | None
+    reservation: OwnedAccountSession | None = None
+    timer: threading.Timer | None = None
+
+    def release(self) -> None:
+        if self.timer is not None:
+            self.timer.cancel()
+        if self.reservation is not None:
+            self.reservation.close()
+            self.reservation = None
 
 
 class NativeBrowserHandoff:
@@ -179,7 +193,19 @@ class NativeBrowserHandoff:
     def _cleanup(self) -> None:
         for tid in tuple(self._pending):
             if self.clock() >= self._pending[tid].deadline:
-                del self._pending[tid]
+                self._pending.pop(tid).release()
+
+    def _expire(self, ticket: str) -> None:
+        with self._lock:
+            pending = self._pending.pop(ticket, None)
+            if pending is not None:
+                pending.release()
+
+    def close(self) -> None:
+        with self._lock:
+            for pending in self._pending.values():
+                pending.release()
+            self._pending.clear()
 
     def start(self, account_id: str, *, confirmed: bool) -> dict[str, object]:
         if confirmed is not True:
@@ -241,8 +267,22 @@ class NativeBrowserHandoff:
                     raise NativeHandoffUnavailable("Another worker owns this game account")
             ticket = str(uuid.uuid4())
             private = x25519.X25519PrivateKey.generate()
-            self._pending[ticket] = _Pending(account, private, self.clock() + self.ttl,
-                                             recovery_ticket)
+            reservation = None
+            if recovery_ticket is None:
+                try:
+                    reservation = self.owner.acquire(account.id)
+                except SessionBusyError as exc:
+                    raise NativeHandoffUnavailable("Another worker owns this game account") from exc
+            pending = _Pending(account, private, self.clock() + self.ttl,
+                               recovery_ticket, reservation)
+            self._pending[ticket] = pending
+            try:
+                pending.timer = threading.Timer(self.ttl, self._expire, args=(ticket,))
+                pending.timer.daemon = True
+                pending.timer.start()
+            except BaseException:
+                self._pending.pop(ticket).release()
+                raise
             return {
                 "status": "browser_login_ready", "account_id": account.id,
                 "world": account.world, "ticket_id": ticket,
@@ -260,7 +300,7 @@ class NativeBrowserHandoff:
             found = self._pending.get(ticket)
             if found is None or found.account.id != account_id:
                 raise NativeHandoffUnavailable("Browser login has expired")
-            del self._pending[ticket]
+            self._pending.pop(ticket).release()
             # A dedicated worker may remain paused; do not automatically resume
             # it or replay tasks after a cancelled human challenge.
             return {"account_id": account_id, "status": "browser_login_cancelled"}
@@ -277,104 +317,118 @@ class NativeBrowserHandoff:
             if pending is None or pending.account.id != account_id:
                 raise NativeHandoffUnavailable("Browser handoff is expired or already consumed")
             del self._pending[ticket]
-            if self.clock() >= pending.deadline:
-                raise NativeHandoffUnavailable("Browser handoff is expired or already consumed")
-            account = pending.account
-            aad = _aad(ticket, account)
-            key = _session_key(pending.private,
-                               _decode(payload["client_key"], limit=60), aad)
-            nonce = _decode(payload["nonce"], limit=20)
-            ciphertext = _decode(payload["ciphertext"], limit=7000)
-            if len(nonce) != 12 or not 32 <= len(ciphertext) <= 5500:
-                raise NativeHandoffUnavailable("Invalid encrypted handoff envelope")
             try:
-                plaintext = AESGCM(key).decrypt(nonce, ciphertext, aad)
-                data = json.loads(plaintext)
-                if not isinstance(data, dict) or set(data) != {"cookie", "email"}:
-                    raise ValueError("Invalid payload")
-                cookie = _validated_world_cookie(data["cookie"])
-                email = data["email"]
-                if not isinstance(email, str) or len(email) > 320:
-                    raise ValueError("Invalid email")
-            except Exception as exc:
-                raise NativeHandoffUnavailable(
-                    "Encrypted session is invalid or belongs to a different account"
-                ) from exc
-            # Even if Chrome completed while the host route was working,
-            # reject an outage before changing the protected binding. The
-            # one-time ticket is already burned; no replay is permitted.
-            preflight = getattr(self.cookie_workers, "world_reachable", None)
-            if callable(preflight) and not preflight(account.world, refresh=True):
-                raise NativeHandoffUnavailable(_UPSTREAM_UNREACHABLE)
-            # Avoid leaking any cookie or email to logs, responses or errors.
-            new_email_binding = False
+                return self._complete_pending(pending, ticket, payload)
+            finally:
+                pending.release()
+
+    def _complete_pending(self, pending: _Pending, ticket: str,
+                          payload: dict[str, object]) -> dict[str, str]:
+        if self.clock() >= pending.deadline:
+            raise NativeHandoffUnavailable("Browser handoff is expired or already consumed")
+        account = pending.account
+        account_id = account.id
+        aad = _aad(ticket, account)
+        key = _session_key(pending.private,
+                           _decode(payload["client_key"], limit=60), aad)
+        nonce = _decode(payload["nonce"], limit=20)
+        ciphertext = _decode(payload["ciphertext"], limit=7000)
+        if len(nonce) != 12 or not 32 <= len(ciphertext) <= 5500:
+            raise NativeHandoffUnavailable("Invalid encrypted handoff envelope")
+        try:
+            plaintext = AESGCM(key).decrypt(nonce, ciphertext, aad)
+            data = json.loads(plaintext)
+            if not isinstance(data, dict) or set(data) != {"cookie", "email"}:
+                raise ValueError("Invalid payload")
+            cookie = _validated_world_cookie(data["cookie"])
+            email = data["email"]
+            if not isinstance(email, str) or len(email) > 320:
+                raise ValueError("Invalid email")
+        except Exception as exc:
+            raise NativeHandoffUnavailable(
+                "Encrypted session is invalid or belongs to a different account"
+            ) from exc
+        # Even if Chrome completed while the host route was working,
+        # reject an outage before changing the protected binding. The
+        # one-time ticket is already burned; no replay is permitted.
+        preflight = getattr(self.cookie_workers, "world_reachable", None)
+        if callable(preflight) and not preflight(account.world, refresh=True):
+            raise NativeHandoffUnavailable(_UPSTREAM_UNREACHABLE)
+        # Avoid leaking any cookie or email to logs, responses or errors.
+        new_email_binding = False
+        try:
             try:
-                try:
-                    bound = _email_binding(account, self.credentials)
-                except SavedSessionUnavailable:
-                    if not email:
-                        raise NativeHandoffUnavailable(
-                            "A Gameforge email is required for first-time account binding"
-                        ) from None
-                    bind_saved_email(account, email, credential_store=self.credentials)
-                    new_email_binding = True
-                    bound = email
-                if email and email.casefold() != bound.casefold():
+                bound = _email_binding(account, self.credentials)
+            except SavedSessionUnavailable:
+                if not email:
                     raise NativeHandoffUnavailable(
-                        "Gameforge email differs from the existing account binding"
-                    )
-                if pending.recovery_ticket is not None:
-                    if self.worker is None or self.worker.account != account:
-                        raise NativeHandoffUnavailable("Worker owner changed during login")
-                    stage_world_cookie(account, cookie, confirmed=True,
-                                       credential_store=self.credentials)
-                    self.monitor.broker.approve(
-                        account_id, pending.recovery_ticket, confirmed=True,
-                    )
-                    outcome = self.monitor.rebind_dedicated_worker(
-                        account_id, pending.recovery_ticket, confirmed=True,
-                    )
-                    return {"account_id": account_id, "status": outcome["status"]}
-                # No dedicated worker: never start one implicitly. Verify on the
-                # server with exactly this account's fresh lease and game page.
-                kwargs = {"restore": self.restore} if self.restore else {}
-                result = bind_world_cookie(
-                    account, self.owner, cookie, confirmed=True,
-                    credential_store=self.credentials, **kwargs,
-                )
-                if self.cookie_workers is not None:
-                    try:
-                        # Browser login already supplied explicit consent. Only
-                        # the server-side OS-keyring cookie is used, and a
-                        # separate IkaBot IPC player probe must pass first.
-                        self.cookie_workers.start(account)
-                    except Exception:  # noqa: BLE001 - preserve saved cookie; sanitize failure
-                        import logging
-                        logging.getLogger("daedalus.native_handoff").warning(
-                            "Verified world cookie saved but the game worker could not start"
-                        )
-                        return {
-                            "account_id": account_id, "status": result["status"],
-                            "worker_status": "start_failed",
-                        }
-                    return {"account_id": account_id, "status": "worker_started_verified"}
-                return {"account_id": account_id, "status": result["status"]}
-            except Exception as exc:
-                if new_email_binding:
-                    try:
-                        unbind_saved_email(account, credential_store=self.credentials)
-                    except SavedSessionUnavailable:
-                        pass  # Report safe failure; do not log account/email
-                if isinstance(exc, NativeHandoffUnavailable):
-                    raise
-                # Walk only explicit causes; never serialize arbitrary exception text.
-                cause = exc
-                for _ in range(8):
-                    if isinstance(cause, VerificationRejected):
-                        raise NativeHandoffUnavailable(rejection_message(cause.reason)) from exc
-                    cause = cause.__cause__
-                    if cause is None:
-                        break
+                        "A Gameforge email is required for first-time account binding"
+                    ) from None
+                bind_saved_email(account, email, credential_store=self.credentials)
+                new_email_binding = True
+                bound = email
+            if email and email.casefold() != bound.casefold():
                 raise NativeHandoffUnavailable(
-                    "Server did not verify the exact game account; login was not accepted"
-                ) from exc
+                    "Gameforge email differs from the existing account binding"
+                )
+            if pending.recovery_ticket is not None:
+                if self.worker is None or self.worker.account != account:
+                    raise NativeHandoffUnavailable("Worker owner changed during login")
+                stage_world_cookie(account, cookie, confirmed=True,
+                                   credential_store=self.credentials)
+                self.monitor.broker.approve(
+                    account_id, pending.recovery_ticket, confirmed=True,
+                )
+                outcome = self.monitor.rebind_dedicated_worker(
+                    account_id, pending.recovery_ticket, confirmed=True,
+                )
+                return {"account_id": account_id, "status": outcome["status"]}
+            # Verify on the server while the reservation from browser
+            # start still owns the exact configured identity.
+            if (pending.reservation is None
+                    or self.owner.active_lease(account.id) is not pending.reservation):
+                raise NativeHandoffUnavailable("Worker owner changed during login")
+            result = _verify_and_save_world_cookie(
+                account, cookie, credential_store=self.credentials,
+                restore=self.restore or _real_restore,
+            )
+            # A new worker acquires its own exclusive lease. If another
+            # authorized restore wins this narrow interval it is never
+            # displaced; startup reports a safe failure instead.
+            pending.release()
+            if self.cookie_workers is not None:
+                try:
+                    # Browser login already supplied explicit consent. Only
+                    # the server-side OS-keyring cookie is used, and a
+                    # separate IkaBot IPC player probe must pass first.
+                    self.cookie_workers.start(account)
+                except Exception:  # noqa: BLE001 - preserve saved cookie; sanitize failure
+                    import logging
+                    logging.getLogger("daedalus.native_handoff").warning(
+                        "Verified world cookie saved but the game worker could not start"
+                    )
+                    return {
+                        "account_id": account_id, "status": result["status"],
+                        "worker_status": "start_failed",
+                    }
+                return {"account_id": account_id, "status": "worker_started_verified"}
+            return {"account_id": account_id, "status": result["status"]}
+        except Exception as exc:
+            if new_email_binding:
+                try:
+                    unbind_saved_email(account, credential_store=self.credentials)
+                except SavedSessionUnavailable:
+                    pass  # Report safe failure; do not log account/email
+            if isinstance(exc, NativeHandoffUnavailable):
+                raise
+            # Walk only explicit causes; never serialize arbitrary exception text.
+            cause = exc
+            for _ in range(8):
+                if isinstance(cause, VerificationRejected):
+                    raise NativeHandoffUnavailable(rejection_message(cause.reason)) from exc
+                cause = cause.__cause__
+                if cause is None:
+                    break
+            raise NativeHandoffUnavailable(
+                "Server did not verify the exact game account; login was not accepted"
+            ) from exc
