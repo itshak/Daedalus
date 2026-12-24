@@ -10,13 +10,13 @@ test("reviewed previews and only the warehouse launch get an extended timeout",(
  assert.equal(controllerTimeout(["accounts","alpha","tasks","shipment-start"],"POST"),25000);
  assert.equal(controllerTimeout(preview,"GET"),12000);
 });
-test("only the account inventory GET gets the bounded multi-account budget",()=>{
+test("only account inventory and warehouse GETs get the bounded read budget",()=>{
  const sequentialElevenAccounts=11*8000;
  assert.ok(controllerTimeout(["accounts"],"GET")>sequentialElevenAccounts);
  assert.equal(controllerTimeout(["accounts"],"GET"),115000);
  assert.ok(controllerTimeout(["accounts"],"GET")<120000);
  assert.equal(controllerTimeout(["accounts","alpha","session"],"GET"),12000);
- assert.equal(controllerTimeout(["warehouses","alpha"],"GET"),12000);
+ assert.equal(controllerTimeout(["warehouses","alpha"],"GET"),115000);
  assert.equal(controllerTimeout(["health"],"GET"),12000);
  assert.equal(controllerTimeout(["accounts"],"POST"),25000);
 });

@@ -15,7 +15,7 @@ import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request, status
@@ -41,6 +41,7 @@ from daedalus.engine_ipc import (
     ProductionAllocationsUnavailable,
 )
 from daedalus.engine_registry import inspect_engine
+from daedalus.lifecycle_display import display_session
 from daedalus.lifecycle_observation import Observation, project
 from daedalus.login_vault import (
     LoginVaultUnavailable,
@@ -661,16 +662,26 @@ def create_app(
         }
 
     @app.get("/api/v1/accounts", dependencies=[Depends(authorized)])
-    def accounts() -> dict[str, object]:
-        if browser_cookie_workers is not None:
+    def accounts(view: Literal["live", "observed"] = "live") -> dict[str, object]:
+        # The observed web inventory is display-only. It never reaps a worker,
+        # performs game IPC or reads the protected login binding. The existing
+        # live endpoint and each game operation retain their own verification.
+        observed = view == "observed" and lifecycle_source is not None
+        if not observed and browser_cookie_workers is not None:
             browser_cookie_workers.reap()
         entries = []
         for account in configured_accounts:
             entry = account.to_dict()
-            entry["session_status"] = verified_game_status(account)
-            if lifecycle_source is not None:
+            if observed:
+                entry["session_status"] = (owner.status(account.id)
+                                           if account.enabled else "not_connected")
                 entry["lifecycle"] = safe_lifecycle_view(account)
-            if not demo_mode:
+                entry["session_status"] = display_session(entry)
+            else:
+                entry["session_status"] = verified_game_status(account)
+                if lifecycle_source is not None:
+                    entry["lifecycle"] = safe_lifecycle_view(account)
+            if not demo_mode and not observed:
                 # Only the already-bound email is exposed to authenticated
                 # clients for identity display and login prefill; no password.
                 credentials = (
@@ -685,7 +696,7 @@ def create_app(
             if demo_mode:
                 entry["synthetic"] = True
             entries.append(entry)
-        return {"accounts": entries}
+        return {"accounts": entries, **({"observed_inventory": True} if observed else {})}
 
     @app.get("/api/v1/accounts/{account_id}/session", dependencies=[Depends(authorized)])
     def account_session(account_id: str) -> dict[str, str]:

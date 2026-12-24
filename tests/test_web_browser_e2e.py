@@ -153,14 +153,15 @@ def web_stack(tmp_path):
                 return self.reply({},401)
             counts[path]+=1
             if path=="/api/v1/accounts":
-                if state.get("account_inventory_delay"):
+                observed=state.get("observed_inventory",False) and parse_qs(urlsplit(self.path).query).get("view")==["observed"]
+                if state.get("account_inventory_delay") and not observed:
                     time.sleep(state["account_inventory_delay"])
                 inventory=state.get("account_inventory_rows",accounts)
                 rows=[dict(a) for a in inventory if a["id"] not in state["hidden_accounts"]]
                 for row in rows:
                     if row["id"] in state.get("lifecycle", {}):
                         row["lifecycle"]=state["lifecycle"][row["id"]]
-                return self.reply({"accounts": rows})
+                return self.reply({"accounts": rows, **({"observed_inventory":True} if observed else {})})
             if path=="/api/v1/health":return self.reply({"mode":"task_control_opt_in","version":"0.1.0"})
             if path=="/api/v1/capabilities":
                 names=["alertAttacks","fillCityWarehouse"]
@@ -209,6 +210,8 @@ def web_stack(tmp_path):
                     "raw_cookie":"synthetic-must-not-leak"})
             if path.startswith("/api/v1/warehouses/"):
                 aid=path.split("/")[-1];is_a=aid=="alpha"
+                if is_a and state.get("warehouse_delay"):
+                    time.sleep(state["warehouse_delay"])
                 if is_a and state["hold_alpha"]:
                     state["alpha_started"].set()
                     state["alpha_release"].wait(5)
@@ -467,6 +470,39 @@ def test_slow_eleven_account_inventory_in_authenticated_browser(web_stack):
     assert not page.get_by_text("Controller connection unavailable",exact=True).count()
     assert counts["/api/v1/accounts"]>=1
     assert sum(value for key,value in counts.items() if key.startswith("POST /api/v1/"))==0
+
+
+def test_observed_inventory_refresh_and_slow_warehouse_in_browser(web_stack):
+    context,origin,counts,state=web_stack
+    state["observed_inventory"]=True
+    state["account_inventory_delay"]=13
+    state["warehouse_delay"]=13
+    fresh={"version":1,"revision":1,"observed_at":time.time(),
+           "freshness":"fresh","process":"running","desired":"running",
+           "authentication":"verified","policy":"enabled","credentials":"unknown",
+           "readiness":"ready","reason":"none","remaining_ttl":30}
+    state["lifecycle"]={"alpha":fresh,"beta":fresh}
+    page=context.new_page();page.set_default_timeout(35_000);page.goto(origin+"/login")
+    page.get_by_label("Email address").fill(USER["email"])
+    page.get_by_label("Password",exact=True).fill("fixture-only-password")
+    page.get_by_role("button",name="Sign in securely").click()
+    page.get_by_role("heading",name="Overview",exact=True).wait_for()
+    page.locator(".scope-trigger").get_by_text("All accounts (2)",exact=True).wait_for()
+    nav=page.get_by_role("navigation",name="Main navigation")
+    nav.get_by_role("button",name="Warehouses").click()
+    page.get_by_role("cell",name="Sparta").wait_for()
+    assert page.get_by_label("Export report").is_disabled()
+    page.get_by_role("cell",name="Athens").wait_for()
+    assert page.get_by_label("Export report").is_enabled()
+    assert counts["/api/v1/accounts"]>=2
+    assert not page.get_by_text("Some accounts could not be retrieved:",exact=False).count()
+    # Background inventory refresh uses fresh observation, not the slow legacy path.
+    state["lifecycle"]["alpha"]={**fresh,"freshness":"stale"}
+    nav.get_by_role("button",name="Accounts").click()
+    alpha=page.locator("tr").filter(has_text="alpha@example.invalid")
+    alpha.locator(".status-neutral").get_by_text("Unknown",exact=True).wait_for()
+    state["lifecycle"]["alpha"]={**fresh,"revision":2,"observed_at":time.time()}
+    alpha.locator(".status-ok").get_by_text("Authenticated",exact=True).wait_for()
 
 
 def test_working_scope_isolation_and_review_cohort(web_stack):

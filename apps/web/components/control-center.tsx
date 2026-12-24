@@ -10,7 +10,7 @@ import { LanguageSelector, useLanguage } from "@/components/language-provider";
 import { formatNumber, formatDate } from "@/lib/i18n";
 import { militaryInventory, type MilitaryRow } from "@/lib/military-inventory";
 import { flexRender, getCoreRowModel, getSortedRowModel, useReactTable, type ColumnDef, type SortingState } from "@tanstack/react-table";
-import { WarehouseCache, WAREHOUSE_TTL_MS, savedPage, filterWarehouseRows, warehouseIsland, type DashboardPage, type WarehouseCity, type WarehouseResult, type WarehouseResource } from "@/lib/warehouse-dashboard";
+import { WarehouseCache, settleWarehouseReads, WAREHOUSE_TTL_MS, savedPage, filterWarehouseRows, warehouseIsland, type DashboardPage, type WarehouseCity, type WarehouseResult, type WarehouseResource } from "@/lib/warehouse-dashboard";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {WorldReportsPanel} from "./world-reports-panel";
@@ -281,25 +281,45 @@ function ScopedControlCenter({email,role,webVersion,webRevision,scope,changeScop
   }, []);
 
   useEffect(() => {
-    let alive = true;setBusy(true);setLoadError("");
-    Promise.allSettled([controller<{accounts:Account[]}>("accounts"), controller<Result>("health"), controller<Result>("capabilities")]).then(results => {
+    let alive=true; let timer:ReturnType<typeof setTimeout>|undefined;
+    setBusy(true);setLoadError("");
+    // Health and capabilities do not block inventory rendering.
+    void Promise.allSettled([controller<Result>("health"),controller<Result>("capabilities")]).then(results=>{
       if(!alive)return;
-      if(results[0].status==="fulfilled") {
-        const rows=results[0].value.accounts ?? [];
+      setHealth(results[0].status==="fulfilled"?results[0].value:null);
+      setCapabilities(results[1].status==="fulfilled"?results[1].value:null);
+    });
+    const load=async(initial:boolean)=>{
+      let repeat=!initial;
+      try{
+        const response=await controller<{accounts:Account[],observed_inventory?:boolean}>("accounts?view=observed");
+        if(!alive)return;
+        if(!Array.isArray(response.accounts))throw new Error("Account inventory unavailable");
+        repeat=response.observed_inventory===true;
+        const rows=response.accounts;
         const next=reconcileScope(scope,rows.map(a=>a.id));
         if(next!==scope){changeScope(next);return;}
         setAccounts(rows);
-        const stamped = Date.now();
-        setAccountsReceivedAt(stamped);
-        setFreshnessNow(stamped);
+        const stamped=Date.now();
+        setAccountsReceivedAt(stamped);setFreshnessNow(stamped);setLoadError("");
+      }catch(error){
+        if(!alive)return;
+        if(initial){setAccounts([]);setAccountsReceivedAt(null);}
+        else setAccounts(previous=>previous.map(a=>({...a,session_status:"unknown",lifecycle:null})));
+        warehouseCache.current.clear();setWarehouseMap({});setWarehouseUpdated(null);
+        setLoadError(error instanceof Error?error.message:"Backend unavailable");
+      }finally{
+        if(alive){
+          setBusy(false);
+          // Only a backend explicitly supporting the inexpensive observation
+          // inventory is polled. Older APIs retain manual live refresh.
+          if(repeat)timer=setTimeout(()=>void load(false),10_000);
+        }
       }
-      else { setAccounts([]); setAccountsReceivedAt(null); warehouseCache.current.clear(); setWarehouseMap({}); setWarehouseUpdated(null); setLoadError(results[0].reason instanceof Error ? results[0].reason.message : "Backend unavailable"); }
-      setHealth(results[1].status==="fulfilled"?results[1].value:null);
-      setCapabilities(results[2].status==="fulfilled"?results[2].value:null);
-      setBusy(false);
-    });
-    return ()=>{alive=false};
-  }, [reload,scope,changeScope]);
+    };
+    void load(true);
+    return ()=>{alive=false;if(timer!==undefined)clearTimeout(timer);};
+  },[reload,scope,changeScope]);
 
   const workingAccounts=useMemo(()=>scopedAccounts(accounts,scope),[accounts,scope]);
   const scopeIds=useMemo(()=>workingAccounts.map(a=>a.id),[workingAccounts]);
@@ -330,14 +350,38 @@ function ScopedControlCenter({email,role,webVersion,webRevision,scope,changeScop
       setWarehouseMap(Object.fromEntries(identities.flatMap(identity=>{const entry=cache.fresh(key(identity));return entry?[[identity[0],entry.value]]:[];})));
       setWarehouseErrors({});
       if(misses)setWarehouseUpdated(null);
-      const results=await Promise.allSettled(identities.map(identity=>cache.read(key(identity),identity[0],async()=>{const result=await controller<WarehouseResult>("warehouses/"+encodeURIComponent(identity[0]));if(result.account_id!==identity[0]||!Array.isArray(result.cities)||!result.cities.length)throw new Error("Warehouse response unavailable");return result;})));
-      if(!live||current!==generation||!navigator.onLine)return;
+      const active=()=>live&&current===generation&&navigator.onLine;
       const data:Record<string,WarehouseResult>={}, errors:Record<string,string>={};
-      results.forEach((r,i)=>{const id=identities[i][0];if(r.status==="fulfilled")data[id]=r.value;else errors[id]=r.reason instanceof Error?r.reason.message:"Unavailable";});
+      await settleWarehouseReads(identities,identity=>cache.read(key(identity),identity[0],async()=>{
+        const result=await controller<WarehouseResult>("warehouses/"+encodeURIComponent(identity[0]));
+        if(result.account_id!==identity[0]||!Array.isArray(result.cities)||!result.cities.length)throw new Error("Warehouse response unavailable");
+        return result;
+      }),active,(i,r)=>{
+        const id=identities[i][0];
+        if(r.status==="fulfilled"){data[id]=r.value;setWarehouseMap(previous=>({...previous,[id]:r.value}));}
+        else {errors[id]=r.reason instanceof Error?r.reason.message:"Unavailable";setWarehouseErrors(previous=>({...previous,[id]:errors[id]}));}
+      });
+      if(!active())return;
       setWarehouseMap(data);setWarehouseErrors(errors);setReportLoading(false);
       const times=identities.flatMap(identity=>{const entry=cache.fresh(key(identity));return entry?[entry.at]:[];});
       setWarehouseUpdated(times.length?Math.min(...times):null);
-      timer=setTimeout(load, times.length?Math.max(1000,Math.min(...times)+WAREHOUSE_TTL_MS-Date.now()):WAREHOUSE_TTL_MS);
+      if(Object.keys(errors).length===0&&times.length){
+        timer=setTimeout(load,Math.max(1000,Math.min(...times)+WAREHOUSE_TTL_MS-Date.now()));
+      }else if(times.length){
+        // Do not retry a failed/partial provider read on a timer. Expire
+        // successes normally and leave explicit refresh to the operator.
+        const expire=()=>{
+          if(!active())return;
+          const fresh=identities.flatMap(identity=>{
+            const entry=cache.fresh(key(identity));
+            return entry?[[identity[0],entry] as const]:[];
+          });
+          setWarehouseMap(Object.fromEntries(fresh.map(([id,entry])=>[id,entry.value])));
+          setWarehouseUpdated(fresh.length?Math.min(...fresh.map(([,entry])=>entry.at)):null);
+          if(fresh.length)timer=setTimeout(expire,Math.max(1000,Math.min(...fresh.map(([,entry])=>entry.at))+WAREHOUSE_TTL_MS-Date.now()));
+        };
+        timer=setTimeout(expire,Math.max(1000,Math.min(...times)+WAREHOUSE_TTL_MS-Date.now()));
+      }
     };
     const offline=()=>{generation++;if(timer!==undefined)clearTimeout(timer);cache.clear();unavailable();};
     window.addEventListener("offline",offline);window.addEventListener("online",load);
@@ -492,7 +536,7 @@ function ScopedControlCenter({email,role,webVersion,webRevision,scope,changeScop
           <div className="panel-footer"><LockKeyhole size={16}/><span>{tr("Gameforge authentication, Selenium and CAPTCHA recovery stay exclusively in the Daedalus macOS app. No passwords are accepted here.")}</span></div>
         </section><RecoveryPanel key={String(manageAll)+":"+JSON.stringify(managedAccounts.map(a=>[a.id,a.enabled]))} accounts={managedAccounts} role={role}/></div>}
         {page==="warehouses"&&<div className="content-stack">
-          <div className="report-toolbar"><div><strong>{tr("Warehouse dashboard")}</strong><span>{reportLoading?tr("Fetching selected accounts…"):tr("{cities} city snapshots · {accounts} accounts reported", {cities: rows.length, accounts: Object.keys(warehouseMap).length})}{errorCount>0&&" · "+errorCount+" "+tr("unavailable")}</span></div><div className="report-tools"><label className="check-label"><input type="checkbox" checked={onlyLarge} onChange={e=>setOnlyLarge(e.target.checked)}/> {tr("≥ 220K unsecured")}</label><div className="export-menu"><Download size={16}/><select aria-label={tr("Export report")} defaultValue="" onChange={e=>{if(e.target.value)exportRows(e.target.value as "csv"|"json"|"txt");e.target.value="";}}><option value="" disabled>{tr("Export report")}</option><option value="csv">CSV</option><option value="json">JSON</option><option value="txt">TXT</option></select></div></div></div>
+          <div className="report-toolbar"><div><strong>{tr("Warehouse dashboard")}</strong><span>{reportLoading?tr("Fetching selected accounts…"):tr("{cities} city snapshots · {accounts} accounts reported", {cities: rows.length, accounts: Object.keys(warehouseMap).length})}{errorCount>0&&" · "+errorCount+" "+tr("unavailable")}</span></div><div className="report-tools"><label className="check-label"><input type="checkbox" checked={onlyLarge} onChange={e=>setOnlyLarge(e.target.checked)}/> {tr("≥ 220K unsecured")}</label><div className="export-menu"><Download size={16}/><select aria-label={tr("Export report")} disabled={reportLoading} defaultValue="" onChange={e=>{if(e.target.value)exportRows(e.target.value as "csv"|"json"|"txt");e.target.value="";}}><option value="" disabled>{tr("Export report")}</option><option value="csv">CSV</option><option value="json">JSON</option><option value="txt">TXT</option></select></div></div></div>
           {Object.keys(warehouseErrors).length>0&&<div role="alert" className="notice"><CircleAlert size={18}/><span>{tr("Some accounts could not be retrieved:")} {Object.keys(warehouseErrors).map(id=>warehouseAccount(id).name).join(", ")}. {tr("Totals may be incomplete.")}</span></div>}
           <div className="warehouse-filters"><label className="field"><span>{tr("Search warehouses")}</span><input value={warehouseQuery} onChange={e=>setWarehouseQuery(e.target.value)} placeholder={tr("City, island or account")}/></label><label className="field"><span>{tr("Island")}</span><select aria-label={tr("Island")} value={islandFilter} onChange={e=>setIslandFilter(e.target.value)}><option value="all">{tr("All islands")}</option>{islands.map(island=><option value={island} key={island}>{island||tr("Island unknown")}</option>)}</select></label><label className="field"><span>{tr("Resource")}</span><select aria-label={tr("Resource")} value={resourceFilter} onChange={e=>{const value=e.target.value as WarehouseResource|"all";setResourceFilter(value);if(value!=="all")setWarehouseSorting([{id:value,desc:true}]);}}><option value="all">{tr("All resources")}</option>{RESOURCES.map(k=><option key={k} value={k}>{tr(readable(k))}</option>)}</select></label><label className="field"><span>{tr("Minimum unsecured stock")}</span><input aria-label={tr("Minimum unsecured stock")} type="number" min={0} step={1000} disabled={resourceFilter==="all"} value={minimumResource} onChange={e=>setMinimumResource(Math.max(0,Number(e.target.value)||0))}/></label><button className="secondary-button" onClick={()=>{setWarehouseQuery("");setIslandFilter("all");setResourceFilter("all");setMinimumResource(0);setOnlyLarge(false);setWarehouseSorting([{id:"island",desc:false},{id:"city",desc:false}]);}}>{tr("Reset filters")}</button></div>
           <div className="resource-grid">{RESOURCES.map(k=><div className="resource-card" key={k}><span className={"resource-gem resource-"+k}><ResourceIcon resource={k}/></span><div><span>{tr(readable(k))} · {tr("unsecured")}</span><strong>{filteredRows.length?format(resourceTotals[k].value):"—"}</strong><small>{resourceTotals[k].complete?tr("Observed total"):tr("Partial / unknown")}</small></div></div>)}</div>
